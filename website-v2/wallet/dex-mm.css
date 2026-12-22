@@ -1,0 +1,27 @@
+/* Swap screen in the style of popular wallets: two cards (you pay / you receive), Max, flip button, Market tab. */
+.mm-swap{max-width:480px;margin:0 auto}
+.mm-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.mm-modes{display:flex;gap:4px;padding:3px;border:1px solid var(--line);border-radius:999px}
+.mm-modes button{all:unset;cursor:pointer;padding:6px 16px;border-radius:999px;font-size:.9rem;color:var(--t2)}
+.mm-modes button.on{background:rgba(127,127,127,.2);color:var(--t);font-weight:600}
+.mm-modes button:disabled{opacity:.4;cursor:not-allowed}
+.mm-slip{font-size:.85rem;color:var(--t2);display:flex;align-items:center;gap:6px}
+.mm-slip select{width:auto;padding:3px 6px;font-size:.85rem}
+.mm-box{border:1px solid var(--line);border-radius:16px;padding:14px 16px;background:rgba(127,127,127,.06)}
+.mm-box+.mm-box{margin-top:4px}
+.mm-lab{font-size:.82rem;color:var(--t2);margin-bottom:6px}
+.mm-line{display:flex;align-items:center;gap:10px}
+.mm-line input{flex:1;min-width:0;border:0!important;background:transparent!important;font-size:1.7rem!important;font-weight:600;padding:0!important;box-shadow:none!important}
+.mm-out{flex:1;min-width:0;font-size:1.7rem;font-weight:600;word-break:break-all;min-height:2.2rem;display:flex;align-items:center}
+.mm-chip{flex-shrink:0;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;font-weight:600;font-size:.95rem;background:rgba(127,127,127,.1)}
+.mm-chip select{all:unset;cursor:pointer;font-weight:600;max-width:150px;text-overflow:ellipsis}
+.mm-foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:.82rem;color:var(--t2)}
+.mm-max{all:unset;cursor:pointer;color:var(--c);font-weight:600;padding:2px 8px;border-radius:8px}
+.mm-max:hover,.mm-max:focus-visible{background:rgba(127,127,127,.18)}
+.mm-flip{display:flex;justify-content:center;margin:-14px 0 -14px;position:relative;z-index:1}
+.mm-flip button{width:38px;height:38px;border-radius:50%;border:4px solid var(--bg,#0b0f17);background:rgba(127,127,127,.28);color:inherit;cursor:pointer;font-size:1.1rem;padding:0}
+.mm-trend{margin-top:18px}
+.mm-trend h4{margin:0 0 8px;font-size:.95rem}
+.mm-trow{all:unset;box-sizing:border-box;cursor:pointer;display:flex;width:100%;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;margin-bottom:6px}
+.mm-trow:hover,.mm-trow:focus-visible{background:rgba(127,127,127,.12)}
+.mm-trow small{color:var(--t2)}

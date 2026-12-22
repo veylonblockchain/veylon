@@ -34,7 +34,7 @@
 .dx-pool,.dx-empty{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px}
 .dx-pool-b{display:flex;gap:6px;flex-shrink:0}
 @media(max-width:560px){.dx-pool{flex-direction:column;align-items:stretch}.dx-pool-b{flex-shrink:1;flex-wrap:wrap}.dx-pool-b .btn{flex:1 1 140px}}
-</style></head><body>
+</style><link rel="stylesheet" href="dex-mm.css"></head><body>
 <main class="wrap"><div class="wl">
  <div id="v-loading" class="card"><h3>Loading wallet engine&hellip;</h3><p class="mut small">Post-quantum keys (ML-DSA-65, ML-KEM-768) are generated in your browser by a WebAssembly module. Your keys stay in this browser. The node you connect to sees only public data and signed transactions.</p><div class="prog"><i style="width:40%"></i></div></div>
 
@@ -161,26 +161,37 @@
    <p class="hidden" id="dx-testlink" style="margin:0 0 12px"><a class="btn sec" href="../dev/wallet.html#dex">Open the testnet wallet: the DEX is live there (test coins)</a></p>
    <div class="dx-subtabs"><button type="button" data-dx="swap" class="on">Swap</button><button type="button" data-dx="pools">Pools</button><button type="button" data-dx="positions">My liquidity</button></div>
    <div class="dx-view" id="dx-swap">
-    <div class="card dx-card">
-     <label>Token</label><select id="dx-token"></select>
-     <label style="margin-top:12px" id="dx-in-label">You pay (VEY)</label>
-     <div class="dx-amtrow"><input id="dx-amt" inputmode="decimal" placeholder="0.0 VEY" autocomplete="off"><button type="button" class="btn sec" id="dx-arrow" title="Switch direction">&#8645;</button></div>
-     <label style="margin-top:10px" id="dx-out-label">You receive</label>
-     <div class="dx-out" id="dx-out">-</div>
-     <p class="small mut" id="dx-bal-line" style="margin:8px 0"></p>
-     <div class="dx-details">
-      <div><span>Rate</span><b id="dx-rate">-</b></div>
-      <div><span>Pool fee (0.30%)</span><b id="dx-fee">-</b></div>
-      <div><span>Price impact</span><b id="dx-impact">-</b></div>
-      <div><span>Slippage limit <select id="dx-slip"><option value="50">0.5%</option><option value="100" selected>1%</option><option value="200">2%</option></select></span><b id="dx-min">-</b></div>
+     <div class="mm-swap">
+      <div class="mm-top">
+       <div class="mm-modes"><button type="button" class="on" id="dx-mode-market">Market</button><button type="button" id="dx-mode-limit" disabled title="Limit orders are not available: the DEX trades against pools at the pool price">Limit</button></div>
+       <label class="mm-slip">Slippage <select id="dx-slip"><option value="50">0.5%</option><option value="100" selected>1%</option><option value="200">2%</option></select></label>
+      </div>
+      <div class="mm-box">
+       <div class="mm-lab" id="dx-in-label">You pay (VEY)</div>
+       <div class="mm-line"><input id="dx-amt" inputmode="decimal" placeholder="0" autocomplete="off" aria-label="Amount you pay"><span class="mm-chip" id="dx-in-chip">VEY</span></div>
+       <div class="mm-foot"><span id="dx-in-bal">Balance: -</span><button type="button" class="mm-max" id="dx-max">Max</button></div>
+      </div>
+      <div class="mm-flip"><button type="button" id="dx-arrow" title="Switch direction" aria-label="Switch direction">&#8645;</button></div>
+      <div class="mm-box">
+       <div class="mm-lab" id="dx-out-label">You receive</div>
+       <div class="mm-line"><div class="mm-out" id="dx-out">-</div><span class="mm-chip" id="dx-out-chip"><select id="dx-token" aria-label="Token"></select></span></div>
+       <div class="mm-foot"><span id="dx-out-bal">Balance: -</span><span></span></div>
+      </div>
+      <div class="dx-details">
+       <div><span>Rate</span><b id="dx-rate">-</b></div>
+       <div><span>Pool fee (0.30%)</span><b id="dx-fee">-</b></div>
+       <div><span>Price impact</span><b id="dx-impact">-</b></div>
+       <div><span>Minimum you receive</span><b id="dx-min">-</b></div>
+      </div>
+      <p class="small mut" id="dx-bal-line" style="margin:8px 0"></p>
+      <p class="small mut" id="dx-pool-info" style="margin:8px 0 0"></p>
+      <p class="small" id="dx-why" style="margin:8px 0 0;color:var(--bad)"></p>
+      <button type="button" class="btn block" id="dx-swap-go" style="margin-top:12px" disabled>Swap</button>
+      <p class="small mut" style="margin:10px 0 0">A price limit is built in: a swap needs a minimum output, and one trade can use at most 30% of the pool's input side. Signed here with your post-quantum account key (ML-DSA-65).</p>
+      <div class="mm-trend"><h4>Trending pools</h4><div id="dx-trending"><p class="small mut">Loading...</p></div></div>
      </div>
-     <p class="small mut" id="dx-pool-info" style="margin:8px 0 0"></p>
-     <p class="small" id="dx-why" style="margin:8px 0 0;color:var(--bad)"></p>
-     <button type="button" class="btn block" id="dx-swap-go" style="margin-top:12px" disabled>Swap</button>
-     <p class="small mut" style="margin:10px 0 0">Price limit is built in: a swap needs a minimum output, and one trade can use at most 30% of the pool's input side. Signed here with your post-quantum account key (ML-DSA-65); paid from your public VEY balance.</p>
     </div>
-   </div>
-   <div class="dx-view hidden" id="dx-pools">
+    <div class="dx-view hidden" id="dx-pools">
     <div id="dx-pools-list"><p class="small mut">Loading...</p></div>
    </div>
    <div class="dx-view hidden" id="dx-positions"><div id="dx-pos-list"></div></div>
@@ -369,6 +380,6 @@
 </div></main>
 <script src="../assets/site.js" data-root="../" data-net="mainnet"></script>
 <script src="boot.js"></script><script type="module" src="apk.js"></script>
-<script src="bip39-en.js"></script>
+<script src="pw-eye.js"></script><script src="bip39-en.js"></script>
 <script type="module" src="app.js"></script>
 </body></html>

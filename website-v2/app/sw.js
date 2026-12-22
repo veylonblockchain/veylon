@@ -1,9 +1,9 @@
 // Veylon app service worker: caches everything the app needs so it opens and signs offline.
 // Node API calls (/api/...) are never cached.
-const CACHE = 'veylon-app-v10-2026-12-22';
+const CACHE = 'veylon-app-v11-2026-12-22';
 const W = '../wallet/';
 const SHELL = ['./', './index.html', './shell.js', './manifest.webmanifest',
-  ...['app.js', 'handles.js', 'apk.js', 'store.js', 'session.js', 'mine.js', 'miner-worker.js', 'miner-pkg/veylon_miner.js', 'miner-pkg/veylon_miner_bg.wasm', 'bip39-en.js', 'pkg/veylon_wasm.js', 'pkg/veylon_wasm_bg.wasm'].map(f => W + f),
+  ...['app.js', 'handles.js', 'apk.js', 'store.js', 'session.js', 'mine.js', 'miner-worker.js', 'miner-pkg/veylon_miner.js', 'miner-pkg/veylon_miner_bg.wasm', 'bip39-en.js', 'pw-eye.js', 'dex-mm.css', 'pkg/veylon_wasm.js', 'pkg/veylon_wasm_bg.wasm'].map(f => W + f),
   '../assets/site.css', '../assets/site.js', '../assets/install.js', '../assets/logo-192.png', '../network.json', '../seedlist-mainnet.json'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, {cache: 'reload'})))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('veylon-app-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
