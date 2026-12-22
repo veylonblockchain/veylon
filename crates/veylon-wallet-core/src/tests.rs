@@ -477,3 +477,48 @@ fn dex_builders_sign_account_transactions() {
     assert_eq!(txs[0].kind(), "pool_create");
     assert_eq!(txs[4].account_fee(), Some(10_000));
 }
+
+#[test]
+fn merge_rounds_make_many_small_notes_payable_at_once() {
+    let mut e = Env::new();
+    let bob_addr = e.bob.address().unwrap();
+    // bob receives 9 small notes (3 per transaction)
+    for _ in 0..3 {
+        let rs: Vec<Recipient> = (0..3).map(|_| Recipient { address: bob_addr.clone(), amount: UNIT, memo: "dust".into() }).collect();
+        let tx = e.alice.build_send(&rs, 100_000).unwrap();
+        e.alice.mark_pending(&tx);
+        e.block(vec![tx]).unwrap();
+        e.alice.clear_pending();
+    }
+    assert_eq!(e.bob.free_notes(), 9);
+    assert_eq!(e.bob.balance().spendable, 9 * UNIT);
+    // 9 UNIT are in 9 notes: one transaction can use only 4 of them
+    assert_eq!(e.bob.payable(), 4 * UNIT);
+    assert!(e.bob.build_send(&[Recipient { address: e.alice.address().unwrap(), amount: 8 * UNIT, memo: String::new() }], 100_000).is_err());
+    // round 1: 9 notes -> two merges (4 + 4), one note stays alone
+    let fee = 100_000;
+    let txs = e.bob.build_merge_round(fee, 50).unwrap();
+    assert_eq!(txs.len(), 2);
+    for t in &txs {
+        e.bob.mark_pending(t);
+    }
+    assert_eq!(e.bob.free_notes(), 1);
+    e.block(txs).unwrap();
+    e.bob.clear_pending();
+    assert_eq!(e.bob.free_notes(), 3);
+    assert_eq!(e.bob.balance().spendable, 9 * UNIT - 2 * fee);
+    // round 2: 3 notes -> one merge
+    let txs = e.bob.build_merge_round(fee, 50).unwrap();
+    assert_eq!(txs.len(), 1);
+    e.block(txs).unwrap();
+    e.bob.clear_pending();
+    assert_eq!(e.bob.free_notes(), 1);
+    assert_eq!(e.bob.balance().spendable, 9 * UNIT - 3 * fee);
+    // now the whole balance moves in one go
+    let amt = 9 * UNIT - 4 * fee;
+    let tx = e.bob.build_send(&[Recipient { address: e.alice.address().unwrap(), amount: amt, memo: String::new() }], fee).unwrap();
+    e.block(vec![tx]).unwrap();
+    assert_eq!(e.bob.balance().spendable, 0);
+    // nothing left to merge
+    assert!(e.bob.build_merge_round(fee, 50).unwrap().is_empty());
+}

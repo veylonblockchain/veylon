@@ -232,7 +232,23 @@ impl Wallet {
     }
 
     fn build_bundle(&self, recipients: &[Recipient], fee: u64, public_out: u64, kind: &str, extra: &[u8]) -> Result<ShieldedBundle, String> {
+        let mut needed: u128 = fee as u128 + public_out as u128;
+        for r in recipients {
+            needed += r.amount as u128;
+        }
+        if needed > u64::MAX as u128 {
+            return Err("amount overflow".into());
+        }
+        let inputs = self.select(needed as u64)?;
+        self.build_bundle_from(inputs, recipients, fee, public_out, kind, extra)
+    }
+
+    /// Like `build_bundle`, but spends exactly the given notes (at most MAX_INPUTS).
+    fn build_bundle_from(&self, inputs: Vec<OwnedNote>, recipients: &[Recipient], fee: u64, public_out: u64, kind: &str, extra: &[u8]) -> Result<ShieldedBundle, String> {
         let keys = self.spend.as_ref().ok_or("view-only wallet cannot spend")?;
+        if inputs.is_empty() || inputs.len() > MAX_INPUTS {
+            return Err(format!("a transaction spends 1 to {MAX_INPUTS} notes"));
+        }
         let mut parsed = vec![];
         let mut needed: u128 = fee as u128 + public_out as u128;
         for r in recipients {
@@ -240,10 +256,10 @@ impl Wallet {
             needed += r.amount as u128;
             parsed.push((a, r.amount, r.memo.clone()));
         }
-        if needed > u64::MAX as u128 {
-            return Err("amount overflow".into());
+        let have: u128 = inputs.iter().map(|n| n.note.value as u128).sum();
+        if needed > have {
+            return Err("the chosen notes do not cover the amount".into());
         }
-        let inputs = self.select(needed as u64)?;
         let mut anchor = None;
         let mut witnesses = vec![];
         let mut nfs = vec![];
@@ -290,6 +306,35 @@ impl Wallet {
         let sh = bundle.sighash(&self.data.chain_id, kind, extra);
         bundle.binding_sig = binding.sign(&sh);
         Ok(bundle)
+    }
+
+    /// One round of note merging. Each transaction spends up to MAX_INPUTS of the largest free notes
+    /// and pays their sum (minus the fee) back to this wallet as ONE note, so a later payment of any
+    /// size needs fewer inputs. Transactions in one round use different notes, so all of them can be
+    /// submitted together. Returns no transaction when there is nothing worth merging.
+    pub fn build_merge_round(&self, fee: u64, max_txs: usize) -> Result<Vec<Tx>, String> {
+        let me = self.address().ok_or("view-only wallet cannot spend")?;
+        let mut avail: Vec<&OwnedNote> = self.data.notes.iter().filter(|n| !n.spent && !n.pending && n.note.value > 0).collect();
+        avail.sort_by_key(|n| std::cmp::Reverse(n.note.value));
+        let mut txs = vec![];
+        for group in avail.chunks(MAX_INPUTS) {
+            if txs.len() >= max_txs || group.len() < 2 {
+                break;
+            }
+            let sum: u128 = group.iter().map(|n| n.note.value as u128).sum();
+            if sum <= fee as u128 {
+                break; // dust: merging would cost more than it is worth
+            }
+            let inputs: Vec<OwnedNote> = group.iter().map(|n| (*n).clone()).collect();
+            let r = Recipient { address: me.clone(), amount: (sum - fee as u128) as u64, memo: "merge".into() };
+            txs.push(Tx::Shielded { bundle: self.build_bundle_from(inputs, &[r], fee, 0, "shielded", &[])? });
+        }
+        Ok(txs)
+    }
+
+    /// Number of free notes (not spent, not waiting for a confirmation).
+    pub fn free_notes(&self) -> usize {
+        self.data.notes.iter().filter(|n| !n.spent && !n.pending && n.note.value > 0).count()
     }
 
     pub fn build_send(&self, recipients: &[Recipient], fee: u64) -> Result<Tx, String> {

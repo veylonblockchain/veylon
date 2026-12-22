@@ -86,13 +86,29 @@ enum Cmd {
         #[arg(long)]
         notes: bool,
     },
+    /// Merge many small notes into few big ones, so any amount can be sent in one payment.
+    /// One payment can spend at most 4 notes; mined rewards arrive as one small note per block.
+    /// Merging sends the notes back to your own wallet (only the small network fee is paid).
+    Consolidate {
+        /// Stop as soon as one payment of this amount (plus fee) is possible; omit to merge everything
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+        /// Merge transactions sent together in one round
+        #[arg(long, default_value_t = 20)]
+        per_round: usize,
+    },
     /// Send a private (shielded) payment.
     Send {
         /// Recipient address, or @file containing it
         #[arg(long)]
         to: String,
+        #[arg(long, required_unless_present = "max", conflicts_with = "max")]
+        amount: Option<String>,
+        /// Send the whole spendable balance (minus the fee) in one payment, however many small notes it is in
         #[arg(long)]
-        amount: String,
+        max: bool,
         #[arg(long, default_value = "0.0001")]
         fee: String,
         #[arg(long, default_value = "")]
@@ -102,6 +118,9 @@ enum Cmd {
         /// Transparent networks only: explicit account nonce (queue several transfers before they confirm)
         #[arg(long)]
         nonce: Option<u64>,
+        /// Do not merge small notes first (by default the wallet merges them when one payment cannot cover the amount)
+        #[arg(long)]
+        no_merge: bool,
     },
     /// Register or renew a ".vey" name (paid from the transparent account balance; tiered price,
     /// 50% burned). Shows a phishing warning for look-alike names.
@@ -602,6 +621,71 @@ fn sync(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Merge small notes in rounds (each round: groups of 4 notes become 1 note) until one payment of
+/// `needed` is possible, or until nothing is left to merge. Waits for each round to confirm.
+fn consolidate(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut sent = 0usize;
+    let mut best = usize::MAX;
+    let mut stalled = 0u32;
+    for round in 1..=500 {
+        if let Some(n) = needed {
+            if w.payable() >= n {
+                break;
+            }
+        }
+        if w.free_notes() <= keep {
+            break;
+        }
+        let before = w.free_notes();
+        let txs = w.build_merge_round(fee, per_round)?;
+        if txs.is_empty() {
+            break;
+        }
+        let mut hashes = vec![];
+        for tx in &txs {
+            hashes.push(submit(rpc, tx)?);
+            w.mark_pending(tx);
+        }
+        save(path, w)?;
+        sent += txs.len();
+        for h in &hashes {
+            wait_tx(rpc, h)?;
+        }
+        // The scan shows new notes only after a few confirmations: keep syncing until every merged
+        // note has arrived (or a limit of 10 minutes), so the next round sees them.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        loop {
+            sync(w, rpc)?;
+            if w.balance().pending == 0 || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        save(path, w)?;
+        println!("round {round}: {} merge transaction(s) confirmed, {} -> {} free notes, one payment can now move {} ({} s)", txs.len(), before, w.free_notes(), fmt_qvl(w.payable()), started.elapsed().as_secs());
+        // A miner paying into this very wallet adds notes while we merge. If the count has not gone
+        // down for 3 rounds, stop instead of chasing it forever; what is merged so far stays merged.
+        if w.free_notes() < best {
+            best = w.free_notes();
+            stalled = 0;
+        } else {
+            stalled += 1;
+            if stalled >= 3 {
+                println!("new notes arrive as fast as they are merged (a miner pays into this wallet); stopping here. Run the command again later.");
+                break;
+            }
+        }
+    }
+    if let Some(n) = needed {
+        if w.payable() < n {
+            return Err(format!("could not merge enough notes: one payment can move {} but {} is needed", fmt_qvl(w.payable()), fmt_qvl(n)));
+        }
+    }
+    println!("merging finished: {sent} transaction(s), network fee {} in total", fmt_qvl(fee.saturating_mul(sent as u64)));
+    Ok(())
+}
+
 fn submit(rpc: &str, tx: &Tx) -> Result<String, String> {
     let r: serde_json::Value = post_json(rpc, "/api/submit", tx)?;
     Ok(r["tx_hash"].as_str().unwrap_or("").to_string())
@@ -893,12 +977,27 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         }
-        Cmd::Send { to, amount, fee, memo, wait, nonce } => {
+        Cmd::Consolidate { target, fee, per_round } => {
+            let (mut w, _) = load(&cli.wallet)?;
+            sync(&mut w, rpc)?;
+            let need = match target {
+                Some(t) => Some(parse_qvl(&t)?),
+                None => None,
+            };
+            consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, need, 1, per_round.clamp(1, 100))?;
+            let b = w.balance();
+            println!("done: {} free note(s), spendable {}, one payment can move {}", w.free_notes(), fmt_qvl(b.spendable), fmt_qvl(w.payable()));
+        }
+        Cmd::Send { to, amount, max, fee, memo, wait, nonce, no_merge } => {
             let (mut w, _) = load(&cli.wallet)?;
             let to = if let Some(f) = to.strip_prefix('@') { std::fs::read_to_string(f).map_err(|e| e.to_string())? } else { to };
             let g: Genesis = get_json(rpc, "/api/genesis")?;
             let (to, handle_account) = payee(rpc, &g.chain_id, &to)?;
+            let mut amount = amount.unwrap_or_default();
             if g.pow.as_ref().map(|p| !p.shielded_enabled).unwrap_or(false) {
+                if max {
+                    return Err("--max works for shielded payments; this network only has transparent transfers".into());
+                }
                 // transparent transfer: the only kind where shielded transactions are off
                 if w.data.genesis_hash.is_none() {
                     w.ingest_genesis(&g)?;
@@ -915,6 +1014,26 @@ fn run(cli: Cli) -> Result<(), String> {
                 return finish(rpc, &h, wait);
             }
             sync(&mut w, rpc)?;
+            if max {
+                let f = parse_qvl(&fee)?;
+                if !no_merge && w.free_notes() > 4 {
+                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
+                    consolidate(&mut w, rpc, &cli.wallet, f, None, 4, 20)?;
+                }
+                let total = w.payable();
+                if total <= f {
+                    return Err(format!("nothing to send: spendable {} does not cover the fee {}", fmt_qvl(total), fmt_qvl(f)));
+                }
+                let a = total - f;
+                amount = format!("{}.{:09}", a / UNIT, a % UNIT);
+                println!("sending everything spendable: {} (fee {})", fmt_qvl(a), fmt_qvl(f));
+            } else if !no_merge {
+                let need = parse_qvl(&amount)?.saturating_add(parse_qvl(&fee)?);
+                if w.payable() < need && w.balance().spendable >= need {
+                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
+                    consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, 20)?;
+                }
+            }
             let tx = w.build_send(&[Recipient { address: to.trim().into(), amount: parse_qvl(&amount)?, memo }], parse_qvl(&fee)?)?;
             let h = submit(rpc, &tx)?;
             w.mark_pending(&tx);

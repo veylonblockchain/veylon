@@ -300,7 +300,46 @@ function coinUi() {
   $('s-comb-box').classList.toggle('hidden', c.length <= 4 && !combining);
   $('s-max').textContent = c.length > 4 ? 'Largest single payment now: ' + fromBase(most > 0n ? most : 0n) + ' VEY' : '';
 }
-let combining = false;
+let combining = false, maxMode = false;
+// MAX: send the whole free balance minus the fee. Small coins are merged first when needed.
+function sendMax() {
+  const c = freeCoins(), all = c.reduce((a, v) => a + v, 0n) - feeBase();
+  if (all <= 0n) return err('s-err', 'Nothing to send after the network fee.');
+  err('s-err'); err('s-ok'); maxMode = true; $('s-amt').value = fromBase(all);
+  $('s-max').textContent = c.length > 4 ? `MAX: everything (${fromBase(all)} VEY). Your balance is in ${c.length} small coins, so they are merged first when you press Send (it can take a while).` : `MAX: everything (${fromBase(all)} VEY) minus the network fee.`;
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+// Merge small coins into bigger ones (self-payments, normal fee each). Stops when one payment can already move
+// `need` (base units), when at most `keep` free coins are left, or when new coins arrive as fast as they are merged.
+async function mergeCoins(need, keep, msg) {
+  const fee = feeBase(), me = W.address();
+  let total = 0, best = Infinity, stalled = 0;
+  for (let round = 1; round <= 200; round++) {
+    const c = freeCoins();
+    if (need !== null && top4(c) - fee >= need) break;
+    if (c.length <= keep) break;
+    let sent = 0;
+    while (sent < 25) {
+      const group = freeCoins().slice(0, 4), sum = top4(group);
+      if (group.length < 2 || sum <= fee) break;
+      msg(`Round ${round}: signing merge ${sent + 1} of up to 25 (a few seconds each), ${c.length} coins left to merge. Keep this page open.`);
+      await pause(30);
+      await veyPost('/api/submit', W.build_send(me, fromBase(sum - fee), fromBase(fee), ''));
+      sent++; total++; await persist();
+    }
+    if (!sent) break;
+    let settled = false;
+    for (let i = 0; i < 120 && !settled; i++) {
+      msg(`Round ${round}: ${sent} merge(s) sent, waiting for the network to confirm (${total} so far). Keep this page open.`);
+      await pause(5000); await sync();
+      settled = JSON.parse(W.balance()).pending === '0 VEY';
+    }
+    if (!settled) throw new Error('the network is slow; the merges are sent and will finish by themselves. Check again in a few minutes.');
+    const n = freeCoins().length;
+    if (n < best) { best = n; stalled = 0; } else if (++stalled >= 3) break; // a miner pays into this wallet as fast as we merge
+  }
+  return total;
+}
 async function combine() {
   if (outboxBusy('s-err') || combining) return; combining = true;
   const btn = $('s-comb'), msg = t => $('s-comb-msg').textContent = t;
@@ -308,24 +347,8 @@ async function combine() {
   let sent = 0;
   try {
     msg('Syncing...'); await sync();
-    const fee = feeBase(), me = W.address();
-    while (sent < 10) {
-      const group = freeCoins().slice(0, 4), sum = top4(group);
-      if (group.length < 2 || sum <= fee) break;
-      msg(`Signing transaction ${sent + 1} (up to 10)...`);
-      await new Promise(r => setTimeout(r, 30));
-      await veyPost('/api/submit', W.build_send(me, fromBase(sum - fee), fromBase(fee), ''));
-      sent++; await persist();
-    }
-    if (!sent) { msg('Nothing to combine right now.'); return; }
-    for (let i = 0; i < 36; i++) {
-      msg(`Sent ${sent}. Waiting for the network to confirm (keep this page open)...`);
-      await new Promise(r => setTimeout(r, 5000));
-      await sync();
-      if (JSON.parse(W.balance()).pending === '0 VEY') break;
-    }
-    const still = JSON.parse(W.balance()).pending;
-    msg(still === '0 VEY' ? `Done: ${sent} combined. Press again to raise the largest payment.` : `Sent ${sent}; ${still} is still waiting for a block. Check again in a few minutes.`);
+    sent = await mergeCoins(null, 1, msg);
+    msg(sent ? `Done: ${sent} merge transaction(s). One payment can now move ${fromBase(top4(freeCoins()))} VEY (before the fee).` : 'Nothing to combine right now.');
   } catch (e) {
     W.clear_pending(); msg((sent ? `Stopped after ${sent} transaction(s): ` : 'Not combined: ') + (e.message || e));
   } finally { combining = false; btn.disabled = false; $('s-go').disabled = false; render(); }
@@ -395,7 +418,8 @@ async function devCoins(s) {
 }
 async function send() {
   err('s-err'); err('s-ok');
-  const typed = $('s-to').value.trim(), amt = $('s-amt').value.trim(), fee = ($('s-fee').value || '').trim() || String(MINFEE / 1e9);
+  const typed = $('s-to').value.trim(), fee = ($('s-fee').value || '').trim() || String(MINFEE / 1e9);
+  let amt = $('s-amt').value.trim();
   if (!(Number(amt) > 0)) return err('s-err', 'Enter an amount greater than 0.');
   if (!typed) return err('s-err', 'Enter the recipient.');
   if (outboxBusy('s-err')) return;
@@ -406,8 +430,25 @@ async function send() {
     if (!who) return;
     const to = who.address;
     $('s-go').textContent = 'Signing (post-quantum, a few seconds)...';
-    const c = freeCoins(), most = top4(c) - feeBase();
-    if (c.length > 4 && toBase(amt) > most) throw new Error(`one payment can use at most 4 coins, so you can send up to ${fromBase(most > 0n ? most : 0n)} VEY right now. Press "Combine small coins" below, then send.`);
+    let c = freeCoins(), most = top4(c) - feeBase();
+    const msgc = t => { $('s-comb-box').classList.remove('hidden'); $('s-comb-msg').textContent = t; };
+    if ((maxMode && c.length > 4) || (c.length > 4 && toBase(amt) > most)) {
+      const all = c.reduce((a, v) => a + v, 0n);
+      if (!maxMode && toBase(amt) + feeBase() > all) throw new Error(`not enough funds: you have ${fromBase(all)} VEY free right now (coins that wait for a block are not counted).`);
+      // One payment can use at most 4 coins: merge the small ones first, then send.
+      combining = true; $('s-comb').disabled = true;
+      try {
+        $('s-go').textContent = 'Merging small coins first...';
+        await mergeCoins(maxMode ? null : toBase(amt), maxMode ? 4 : 0, msgc);
+      } finally { combining = false; $('s-comb').disabled = false; }
+      await sync(); c = freeCoins(); most = top4(c) - feeBase();
+      if (!maxMode && toBase(amt) > most) throw new Error(`the coins could not be merged enough yet; you can send up to ${fromBase(most > 0n ? most : 0n)} VEY right now. Try again in a few minutes.`);
+      $('s-go').textContent = 'Signing (post-quantum, a few seconds)...';
+    }
+    if (maxMode) {
+      if (most <= 0n) throw new Error('nothing to send after the network fee.');
+      amt = fromBase(most); $('s-amt').value = amt;
+    }
     await new Promise(r => setTimeout(r, 30));
     const tx = W.build_send(to, amt, fee, ($('s-memo').value || ''));
     $('s-go').textContent = 'Broadcasting...';
@@ -424,7 +465,7 @@ async function send() {
     await persist(); render();
     rememberPaid(who.payee); clearCheck();
     err('s-ok', 'Sent' + (who.payee ? ' to ' + who.payee.name : '') + '. Transaction ' + r.tx_hash.slice(0, 16) + '... is waiting for a block.');
-    $('s-to').value = ''; $('s-amt').value = '';
+    $('s-to').value = ''; $('s-amt').value = ''; maxMode = false;
     waitTx(r.tx_hash);
   } catch (e) { err('s-err', 'Not sent: ' + (APP && netError(e) && /^vey1@|\.vey$/i.test(typed) ? 'you are offline, and a name must be checked online. Paste the full address instead.' : e.message || e)); W.clear_pending(); clearCheck(); }
   finally { $('s-go').disabled = false; if ($('s-go').textContent.endsWith('...')) $('s-go').textContent = 'Send'; }
@@ -867,7 +908,7 @@ async function main() {
   $('u-forget').onclick = forget; $('st-del').onclick = forget;
   $('m-refresh').onclick = sync; $('m-lock').onclick = lockNow; $('st-lock').onclick = lockNow;
   $('r-full-b').onclick = () => { const h = $('r-addr').classList.toggle('hidden'); $('r-full-b').textContent = h ? 'Show full address' : 'Hide full address'; };
-  $('s-go').onclick = send; $('s-comb').onclick = combine; $('s-fee').onchange = coinUi; $('f-go').onclick = forgeCreate; domInit(); $('ts-go').onclick = tokenSend;
+  $('s-go').onclick = send; $('s-comb').onclick = combine; $('s-amt').addEventListener('input', () => { maxMode = false; }); if ($('s-maxbtn')) $('s-maxbtn').onclick = sendMax; $('s-fee').onchange = coinUi; $('f-go').onclick = forgeCreate; domInit(); $('ts-go').onclick = tokenSend;
   $('st-node-b').onclick = () => veyRpcDialog();
   if (APP) {
     $('ob-send').onclick = flushOutbox; $('ob-del').onclick = dropOutbox;

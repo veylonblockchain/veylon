@@ -263,3 +263,4 @@ html[data-dev="on"] #vey-ribbon-to-mainnet,
 html[data-dev="on"] .mainnet-only { display: none !important; }
 
 .devtop{font:inherit;cursor:pointer;padding:6px 12px;border-radius:999px;border:1px solid rgba(245,158,11,.7);background:rgba(245,158,11,.12);color:#fbbf24;font-weight:650;font-size:.86rem;white-space:nowrap}.devtop:hover,.devtop:focus-visible{background:rgba(245,158,11,.24);box-shadow:0 4px 18px rgba(245,158,11,.25)}
+.cmdbox{position:relative;margin:0 0 .85em}.cmdbox pre{margin:0;padding-right:92px;user-select:all}.cmdbox .cmdcopy{position:absolute;top:8px;right:8px;padding:4px 12px;font-size:.8rem}
