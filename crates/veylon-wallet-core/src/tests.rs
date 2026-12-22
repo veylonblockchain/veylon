@@ -121,6 +121,35 @@ fn private_transfer_end_to_end() {
 }
 
 #[test]
+fn a_lock_from_a_lost_payment_is_released_after_a_while() {
+    let mut e = Env::new();
+    let tx = send(&e.alice, &e.bob, 250 * UNIT);
+    e.alice.mark_pending(&tx); // signed, then the connection dropped: it never reaches a block
+    assert!(e.alice.balance().pending > 0);
+    let locked = e.alice.balance().pending;
+    // too early: a payment that is really waiting keeps its lock
+    assert_eq!(e.alice.release_stale_pending(60), 0);
+    assert_eq!(e.alice.balance().pending, locked);
+    // after enough blocks the notes are free again and can be spent
+    e.alice.data.synced_height += 60;
+    assert!(e.alice.release_stale_pending(60) > 0);
+    assert_eq!(e.alice.balance().pending, 0);
+    assert_eq!(e.alice.balance().spendable, 1_500 * UNIT);
+    // a wallet file from an older version has pending_since = 0: its stale locks go at once
+    e.alice.mark_pending(&tx);
+    for n in e.alice.data.notes.iter_mut() { n.pending_since = 0; }
+    assert!(e.alice.release_stale_pending(60) > 0);
+    // a lock whose payment did arrive is gone through `spent`, never released into spendable
+    let mut e = Env::new();
+    let tx = send(&e.alice, &e.bob, 250 * UNIT);
+    e.alice.mark_pending(&tx);
+    e.block(vec![tx]).unwrap();
+    e.alice.data.synced_height += 1000;
+    e.alice.release_stale_pending(60);
+    assert_eq!(e.alice.balance().spendable, 1_500 * UNIT - 250 * UNIT - 100_000);
+}
+
+#[test]
 fn double_spend_rejected() {
     let mut e = Env::new();
     let tx = send(&e.alice, &e.bob, 10 * UNIT);

@@ -808,6 +808,47 @@ export class WebWallet {
         }
     }
     /**
+     * Plain account transfer (base units) to an account id (64 hex). Used to pay the Genesis Treasury for storage.
+     * @param {string} to_account_hex
+     * @param {string} amount
+     * @param {string} fee
+     * @param {bigint} nonce
+     * @returns {string}
+     */
+    build_transfer(to_account_hex, amount, fee, nonce) {
+        let deferred6_0;
+        let deferred6_1;
+        try {
+            const val4 = BigInt.asIntN(64, nonce);
+            let ptr0, len0, ptr1, len1, ptr2, len2;
+            try {
+                ptr0 = passStringToWasm0(to_account_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(amount, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(fee, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.webwallet_build_transfer(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4);
+            var ptr5 = ret[0];
+            var len5 = ret[1];
+            if (ret[3]) {
+                ptr5 = 0; len5 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred6_0 = ptr5;
+            deferred6_1 = len5;
+            return getStringFromWasm0(ptr5, len5);
+        } finally {
+            wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+        }
+    }
+    /**
      * Move private (shielded) VEY to this wallet's public account, e.g. to pay a ".vey" name.
      * @param {bigint} amount_base
      * @param {bigint} fee_base
@@ -829,6 +870,35 @@ export class WebWallet {
             return getStringFromWasm0(ptr1, len1);
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Move private VEY straight to another public account (64 hex), e.g. the Genesis Treasury. The amount becomes public.
+     * @param {string} to_account_hex
+     * @param {bigint} amount_base
+     * @param {bigint} fee_base
+     * @returns {string}
+     */
+    build_unshield_to(to_account_hex, amount_base, fee_base) {
+        let deferred5_0;
+        let deferred5_1;
+        try {
+            const val2 = BigInt.asIntN(64, amount_base);
+            const val3 = BigInt.asIntN(64, fee_base);
+            const ptr0 = passStringToWasm0(to_account_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.webwallet_build_unshield_to(this.__wbg_ptr, ptr0, len0, val2, val3);
+            var ptr4 = ret[0];
+            var len4 = ret[1];
+            if (ret[3]) {
+                ptr4 = 0; len4 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred5_0 = ptr4;
+            deferred5_1 = len4;
+            return getStringFromWasm0(ptr4, len4);
+        } finally {
+            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
         }
     }
     /**
@@ -1121,6 +1191,15 @@ export class WebWallet {
         } finally {
             wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
         }
+    }
+    /**
+     * Free notes locked by a payment that never reached a block (older than `max_age_blocks`). Returns how many.
+     * @param {bigint} max_age_blocks
+     * @returns {bigint}
+     */
+    release_stale_pending(max_age_blocks) {
+        const ret = wasm.webwallet_release_stale_pending(this.__wbg_ptr, max_age_blocks);
+        return BigInt.asUintN(64, ret);
     }
     reset_state() {
         wasm.webwallet_reset_state(this.__wbg_ptr);

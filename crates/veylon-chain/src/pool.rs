@@ -218,7 +218,7 @@ impl ShareChain {
             return Err("share does not build on a recent main-chain block".into());
         }
         let algo = Algo::from_u8(hd.algo).ok_or("bad algo")?;
-        if hd.difficulty != chain.next_difficulty(&hd.parent, algo) {
+        if hd.difficulty != chain.required_difficulty(&hd.parent, algo, hd.timestamp_ms) {
             return Err("share header carries the wrong main difficulty".into());
         }
         let (prev_h, prev_work) = if s.prev_share == ZERO {

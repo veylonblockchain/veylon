@@ -104,7 +104,7 @@
    <p class="small mut" id="m-idle" style="margin:8px 0 0"></p>
    <p class="notice err hidden" id="m-err" style="margin-top:12px"></p>
   </div>
-  <div class="tabs"><button data-t="receive" class="on">Receive</button><button data-t="send">Send</button><button data-t="dex">DEX</button><button data-t="launch">Launch</button><button data-t="purse">Offline</button><button data-t="l2">L2</button><button data-t="tokens">Tokens</button><button data-t="domains">.vey Domains</button><button data-t="coins">Get coins</button><button data-t="settings">Settings</button></div>
+  <div class="tabs"><button data-t="receive" class="on">Receive</button><button data-t="send">Send</button><button data-t="dex">DEX</button><button data-t="launch">Launch</button><button data-t="files">Files</button><button data-t="purse">Offline</button><button data-t="l2">L2</button><button data-t="tokens">Tokens</button><button data-t="domains">.vey Domains</button><button data-t="coins">Get coins</button><button data-t="settings">Settings</button></div>
   <div class="pane on" id="t-receive">
    <div class="card" id="h-box" style="padding:14px;margin-bottom:14px">
     <b>Your short name</b>
@@ -136,6 +136,13 @@
    <div class="adv" style="margin-top:16px"><label>Account id</label><code id="r-acc"></code></div>
   </div>
   <div class="pane" id="t-send">
+   <div class="card hidden" id="tr-card" style="padding:14px;margin-bottom:14px">
+    <div class="h-name">Send to the Treasury</div>
+    <p class="small mut">The address is already filled in. Choose the amount (or MAX) and press the button.</p>
+    <input id="tr-amt" inputmode="decimal" placeholder="Amount (VEY)">
+    <div class="row" style="margin-top:8px"><button type="button" class="btn sec" id="tr-max">MAX</button><button type="button" class="btn" id="tr-go">Send to the Treasury</button></div>
+    <p class="small mut" id="tr-msg" role="status"></p><p class="notice err hidden" id="tr-err"></p><p class="notice ok hidden" id="tr-ok"></p>
+   </div>
    <label>Recipient: address or name (vey1@&hellip;)</label><textarea id="s-to" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
    <p class="small mut" style="margin:4px 0"><label class="h-file">Use a contact card<input type="file" id="s-card-file" accept=".json,application/json"></label></p>
    <div class="card hidden" id="s-name" style="padding:12px;margin:8px 0">
@@ -241,6 +248,28 @@
     <div class="card dx-card" style="margin-top:12px"><b>VEY economy, live numbers</b>
      <table class="small" id="ln-eco" style="margin-top:8px"></table>
      <p class="small mut" style="margin:8px 0 0">Design, not built yet: host bonds, Storage Pass for files (QIP-0033), bridge bonds. See QIP-0032 and QIP-0033; nothing here is a price promise.</p></div>
+   </div>
+  </div>
+  <div class="pane" id="t-files">
+   <div class="dx-head"><b>Files</b> <span class="pill prev" id="ff-pill">hosting</span></div>
+   <div class="card hidden" id="ff-off"><p class="small mut">The node you are connected to does not store files. Other nodes may; choose another node in Settings.</p></div>
+   <div id="ff-body" class="hidden">
+    <p class="small mut" id="ff-rules" style="margin:6px 0 12px"></p>
+    <div class="card dx-card"><b>Upload a file</b>
+     <label for="ff-file" style="margin-top:8px">File</label><input type="file" id="ff-file">
+     <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+      <div><label for="ff-vis">Who can open it</label><select id="ff-vis"><option value="private">Private: encrypted here, share codes</option><option value="public">Public: anyone with the link</option></select></div>
+      <div><label for="ff-mode">Payment</label><select id="ff-mode"><option value="once">Once, for the days chosen</option><option value="period">Every 30 days (you renew)</option></select></div>
+      <div><label for="ff-days">Days</label><select id="ff-days"><option value="7">7</option><option value="30" selected>30</option><option value="90">90</option><option value="365">365</option></select></div>
+     </div>
+     <label for="ff-lic" style="margin-top:8px">Licence (shown to readers)</label><input id="ff-lic" maxlength="64" placeholder="all rights reserved">
+     <p class="small" id="ff-quote" style="margin:8px 0"></p>
+     <button type="button" class="btn" id="ff-go">Upload</button>
+     <progress id="ff-bar" max="100" value="0" class="hidden" style="width:100%;margin-top:8px"></progress>
+     <p class="small" id="ff-state" role="status"></p>
+     <p class="notice err hidden" id="ff-err"></p><p class="notice ok hidden" id="ff-ok"></p>
+     <p class="small mut" style="margin:8px 0 0">A private file is encrypted on this device before it leaves it; the node never sees the key. The keys and owner tokens are kept only in this browser: use &ldquo;Save keys&rdquo; and keep the file safe, or you cannot manage or open your private files later. Payments are plain transfers to the Genesis Treasury (nothing burned). Honest limits: one node holds your pieces (8 pieces, any 4 rebuild the file), not the whole network; a taken-down or expired file is gone.</p></div>
+    <div class="card dx-card" style="margin-top:12px"><b>Your files</b> <button type="button" class="btn sec" id="ff-export" style="float:right">Save keys</button><div id="ff-list" style="margin-top:8px"></div></div>
    </div>
   </div>
   <div class="pane" id="t-purse">

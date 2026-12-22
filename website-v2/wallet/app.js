@@ -7,6 +7,7 @@ import {initSession, sessionOpened, lockNow, openTab} from './session.js';
 import {initDex, dexEnter, dexAfterSync} from './dex.js';
 import {initL2, l2Enter, l2AfterSync} from './l2.js';
 import {initLaunch, launchEnter, launchAfterSync} from './launch.js';
+import {initFiles, filesEnter, filesAfterSync} from './files.js';
 import {initPurse, purseEnter, purseAfterSync} from './purse.js';
 import './testunit.js'; // the test wallet writes tVEY, never VEY
 const $ = id => document.getElementById(id);
@@ -200,7 +201,7 @@ async function syncNode() {
     if (!GEN) {
       const g = await veyApi('/api/genesis');
       CHEIGHT = Number((await veyApi('/api/status')).height) || 0;
-      GEN = g; MINFEE = (GEN.params && GEN.params.min_fee) || MINFEE; feeUi(); if (domFlex()) domInit();
+      GEN = g; MINFEE = (GEN.params && GEN.params.min_fee) || MINFEE; feeUi(); treasuryUi(); if (domFlex()) domInit();
     }
     if (DEV) { if (GEN.chain_id !== (await veyCfg()).testnet.chain_id) throw new Error('Connected node is not the Veylon testnet (' + GEN.chain_id + ').'); }
     else if (VEY.testchain ? !/devnet|testnet|local/.test(GEN.chain_id) : GEN.chain_id !== 'veylon-mainnet') throw new Error('Connected node is not Veylon mainnet (' + GEN.chain_id + ').');
@@ -221,6 +222,7 @@ async function syncNode() {
       if (j.to >= j.tip || j.to < from) break;
       await persist(); // keep the progress if the app is closed during a long sync
     }
+    try { if (W.release_stale_pending) W.release_stale_pending(60n); } catch (_) {} // a lost payment must not lock coins for ever
     await publicBalance();
     render(); await persist();
 }
@@ -283,7 +285,7 @@ function render() {
   coinUi();
   dexAfterSync();
   l2AfterSync();
-  launchAfterSync();
+  launchAfterSync(); filesAfterSync();
   purseAfterSync();
 }
 // ---------- small coins ----------
@@ -307,6 +309,41 @@ function sendMax() {
   if (all <= 0n) return err('s-err', 'Nothing to send after the network fee.');
   err('s-err'); err('s-ok'); maxMode = true; $('s-amt').value = fromBase(all);
   $('s-max').textContent = c.length > 4 ? `MAX: everything (${fromBase(all)} VEY). Your balance is in ${c.length} small coins, so they are merged first when you press Send (it can take a while).` : `MAX: everything (${fromBase(all)} VEY) minus the network fee.`;
+}
+// One-button payment to the Genesis Treasury (public account, no vey1 address): amount only, small coins merged first.
+const TREASURY_MAINNET = '813943c93f1c7ffc67aee2ed0d2e2e4d7d724f977f1e4eb5bb5c44db74dc3853';
+let trMax = false;
+function treasuryUi() { const c = $('tr-card'); if (c) c.classList.toggle('hidden', chainId() !== 'veylon-mainnet'); }
+async function sendTreasury() {
+  err('tr-err'); err('tr-ok'); $('tr-msg').textContent = '';
+  const typed = $('tr-amt').value.trim();
+  if (!trMax && !(Number(typed) > 0)) return err('tr-err', 'Enter an amount greater than 0, or press MAX.');
+  if (outboxBusy('tr-err')) return;
+  $('tr-go').disabled = true;
+  try {
+    await sync();
+    const fee = feeBase(), msg = t => { $('tr-msg').textContent = t; };
+    let c = freeCoins(), most = top4(c) - fee;
+    const all = c.reduce((a, v) => a + v, 0n), want = trMax ? null : toBase(typed);
+    if (want !== null && want + fee > all) throw new Error(`not enough funds: you have ${fromBase(all)} VEY free right now (coins that wait for a block are not counted).`);
+    if (c.length > 4 && (want === null || want > most)) {
+      combining = true; $('s-comb').disabled = true;
+      try { await mergeCoins(want, want === null ? 4 : 0, msg); } finally { combining = false; $('s-comb').disabled = false; }
+      await sync(); c = freeCoins(); most = top4(c) - fee;
+    }
+    const amount = want === null ? most : want;
+    if (amount <= 0n) throw new Error('nothing to send after the network fee.');
+    if (amount > most) throw new Error(`the coins could not be merged enough yet; you can send up to ${fromBase(most > 0n ? most : 0n)} VEY right now. Try again in a few minutes.`);
+    if (!confirm(`Send ${fromBase(amount)} VEY to the Genesis Treasury?\n\nThe amount of this payment becomes public. Network fee ${fromBase(fee)} VEY.`)) return;
+    msg('Signing (post-quantum, a few seconds)...'); await pause(30);
+    const tx = W.build_unshield_to(TREASURY_MAINNET, amount, fee);
+    let r;
+    try { r = await veyPost('/api/submit', tx); } catch (e) { W.clear_pending(); throw e; }
+    await persist(); render();
+    err('tr-ok', 'Sent ' + fromBase(amount) + ' VEY to the Treasury. Transaction ' + r.tx_hash.slice(0, 16) + '... is waiting for a block.');
+    $('tr-amt').value = ''; trMax = false; msg('');
+  } catch (e) { err('tr-err', e.message || String(e)); }
+  finally { $('tr-go').disabled = false; coinUi(); }
 }
 const pause = ms => new Promise(r => setTimeout(r, ms));
 // Merge small coins into bigger ones (self-payments, normal fee each). Stops when one payment can already move
@@ -825,6 +862,7 @@ function showTab(name) {
   if (name === 'dex' && W) setTimeout(() => dexEnter(), 0);
   if (name === 'l2' && W) setTimeout(() => l2Enter(), 0);
   if (name === 'launch' && W) setTimeout(() => launchEnter(), 0);
+  if (name === 'files' && W) setTimeout(() => filesEnter(), 0);
   if (name === 'purse' && W) setTimeout(() => purseEnter(), 0);
 }
 function tabs() {
@@ -855,6 +893,7 @@ async function main() {
   if ($('dx-token')) initDex({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE});
   if ($('l2-send')) initL2({getWallet: () => W, api: veyApi, post: veyPost, esc: veyEsc});
   if ($('ln-create-go')) initLaunch({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, tokenFee: () => Number(token_create_fee(chainId())), submitBuilt, openTab});
+  if ($('ff-go')) initFiles({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, endpoint: veyEndpoint});
   if ($('pu-op-go')) initPurse({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, chain: chainId});
   tabs(); balanceInit();
   initSession({isUnlocked: () => !!W, tab: showTab, lock: lockKeys});
@@ -908,7 +947,7 @@ async function main() {
   $('u-forget').onclick = forget; $('st-del').onclick = forget;
   $('m-refresh').onclick = sync; $('m-lock').onclick = lockNow; $('st-lock').onclick = lockNow;
   $('r-full-b').onclick = () => { const h = $('r-addr').classList.toggle('hidden'); $('r-full-b').textContent = h ? 'Show full address' : 'Hide full address'; };
-  $('s-go').onclick = send; $('s-comb').onclick = combine; $('s-amt').addEventListener('input', () => { maxMode = false; }); if ($('s-maxbtn')) $('s-maxbtn').onclick = sendMax; $('s-fee').onchange = coinUi; $('f-go').onclick = forgeCreate; domInit(); $('ts-go').onclick = tokenSend;
+  $('tr-go').onclick = sendTreasury; $('tr-max').onclick = () => { trMax = true; $('tr-amt').value = 'MAX'; }; $('tr-amt').addEventListener('input', () => { trMax = false; }); $('s-go').onclick = send; $('s-comb').onclick = combine; $('s-amt').addEventListener('input', () => { maxMode = false; }); if ($('s-maxbtn')) $('s-maxbtn').onclick = sendMax; $('s-fee').onchange = coinUi; $('f-go').onclick = forgeCreate; domInit(); $('ts-go').onclick = tokenSend;
   $('st-node-b').onclick = () => veyRpcDialog();
   if (APP) {
     $('ob-send').onclick = flushOutbox; $('ob-del').onclick = dropOutbox;
