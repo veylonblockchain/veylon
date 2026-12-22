@@ -1303,3 +1303,9 @@ fn stall_decay_lowers_required_difficulty_after_a_long_gap() {
     t.c.stall_override = Some(u64::MAX);
     assert_eq!(t.c.required_difficulty(&t.c.tip(), Algo::Cpu, late_ts + 1_000_000), t.c.next_difficulty(&t.c.tip(), Algo::Cpu));
 }
+
+#[test]
+fn stall_decay_mainnet_height_is_the_approved_one() {
+    // owner card 2026-12-22: QIP-0038 activates on mainnet at height 62,000, nothing earlier
+    assert_eq!(STALL_DECAY_MAINNET_HEIGHT, 62_000);
+}

@@ -45,8 +45,8 @@ pub const GUARD_MAINNET_HEIGHT: u64 = u64::MAX;
 /// QIP-0038 (hashrate-shock protection): from this height a block stamped `ts` must carry the
 /// LWMA difficulty halved for every `STALL_HALF_LIFE_MS` of gap (since its parent) beyond
 /// `STALL_GRACE_MS`, and the per-block downward step is at least `STALL_MIN_DOWN_PCT` %.
-/// Mainnet and the public testnet stay off (`u64::MAX`) until the owner approves a height.
-pub const STALL_DECAY_MAINNET_HEIGHT: u64 = u64::MAX;
+/// Mainnet and the public testnet: owner approved height 62,000 on 2026-12-22 (card). Nodes older than 3.0.17 fork off there.
+pub const STALL_DECAY_MAINNET_HEIGHT: u64 = 62_000;
 pub const STALL_GRACE_MS: u64 = 30_000;
 pub const STALL_HALF_LIFE_MS: u64 = 20_000;
 pub const STALL_MIN_DOWN_PCT: u64 = 50;
