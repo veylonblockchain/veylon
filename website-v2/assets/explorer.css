@@ -1,0 +1,70 @@
+/* Veylon Explorer: search first, compact live console, 3D network view. No external resources. */
+[hidden]{display:none!important}
+.xhead{padding:20px 0 4px}
+.xhead h1{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.xsearch{display:flex;gap:8px;max-width:860px}
+.xsearch input{flex:1;min-width:0;padding:12px 16px;font-size:1rem;border-radius:12px;border-color:rgba(34,211,238,.4)}
+.xsearch .btn{padding:12px 20px;border-radius:12px;flex:none}
+.xhint{font-size:.8rem;color:var(--mut);margin:6px 0 0}
+#detail-s{padding:10px 0 2px;scroll-margin-top:64px}
+#detail{border-color:rgba(34,211,238,.4)}
+.xd-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.xd-head h2{margin:0}
+.xnav{display:flex;gap:12px;font-size:.86rem}
+.xclose{margin-left:auto;padding:5px 12px;font-size:.82rem;min-height:0}
+table.xkv th{width:190px;text-transform:none;letter-spacing:0;font-size:.82rem}
+table.xkv td{overflow-wrap:anywhere}
+.xsub{margin:16px 0 4px}
+.xraw{margin-top:12px}
+.xcopy{font:600 .68rem system-ui,sans-serif;background:transparent;border:1px solid var(--line2);color:var(--t2);border-radius:999px;padding:1px 8px;margin-left:6px;cursor:pointer;vertical-align:1px}
+.xcopy:hover{border-color:var(--c);color:var(--t)}
+.xstat{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border:1px solid var(--line2);border-left-width:4px;border-radius:12px;padding:9px 14px;background:var(--card);margin-top:10px}
+.xstat .lamp{width:11px;height:11px;border-radius:50%;flex:none;background:var(--mut)}
+.xstat .tt{font-size:.98rem;font-weight:700;line-height:1.25}
+.xstat .dd{color:var(--t2);font-size:.82rem}
+.xstat .chips{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+.xstat .chips span{font-size:.76rem;border:1px solid var(--line2);border-radius:999px;padding:2px 10px;color:var(--t2);white-space:nowrap}
+.xstat .chips b{color:var(--t)}
+.xstat.g{border-color:rgba(52,211,153,.5);background:rgba(52,211,153,.06)}.xstat.g .lamp{background:var(--ok);box-shadow:0 0 12px var(--ok)}.xstat.g .tt{color:#6ee7b7}
+.xstat.y{border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.06)}.xstat.y .lamp{background:var(--warn);box-shadow:0 0 12px var(--warn)}.xstat.y .tt{color:#fde68a}
+.xstat.r{border-color:rgba(248,113,113,.55);background:rgba(248,113,113,.07)}.xstat.r .lamp{background:var(--bad);box-shadow:0 0 12px var(--bad)}.xstat.r .tt{color:#fecaca}
+.xstat.y .lamp,.xstat.r .lamp{animation:xblink 1.6s ease-in-out infinite}
+@keyframes xblink{50%{opacity:.45}}
+@media(prefers-reduced-motion:reduce){.xstat .lamp{animation:none!important}}
+.seeds{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0;font-size:.79rem}
+.seed{border:1px solid var(--line);border-radius:999px;padding:2px 10px;color:var(--t2)}.seed i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:var(--mut)}.seed.up i{background:var(--ok)}.seed.down i{background:var(--bad)}
+.kpi.xkpi{grid-template-columns:repeat(4,minmax(0,1fr));margin:10px 0 0}
+@media(max-width:640px){.kpi.xkpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.xcols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:900px){.xcols{grid-template-columns:minmax(0,1fr)}}
+.xcols>div{min-width:0}
+.card.xlist{padding:4px 10px}
+.xlist td,.xlist th{white-space:nowrap;padding:8px 6px}
+.xlist tr:last-child td{border-bottom:0}
+.chip{display:inline-block;font-size:.72rem;font-weight:650;padding:1px 8px;border-radius:999px;margin:0 4px 0 0;border:1px solid var(--line2);white-space:nowrap}
+.chip.sh{color:#c4b5fd;border-color:rgba(167,139,250,.55)}.chip.cb{color:#5eead4;border-color:rgba(45,212,191,.55)}.chip.tr{color:#93c5fd;border-color:rgba(147,197,253,.55)}.chip.ot{color:#f9a8d4;border-color:rgba(244,114,182,.55)}
+.xtop{display:grid;grid-template-columns:1fr;gap:12px;align-items:start}
+body.mode-adv .xtop{grid-template-columns:repeat(2,minmax(0,1fr))}
+.card.vizcard{position:relative;padding:0;overflow:hidden;aspect-ratio:2/1;width:100%;background:radial-gradient(circle at 50% 50%,rgba(124,58,237,.16),rgba(7,4,15,.6) 70%)}
+body.mode-adv .card.vizcard{aspect-ratio:1/1}
+@media(max-width:900px){.card.vizcard,body.mode-adv .card.vizcard{aspect-ratio:1/1}body.mode-adv .xtop{grid-template-columns:1fr}}
+.vizcard canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:pan-y;outline:none}
+.vizcard canvas:active{cursor:grabbing}
+.vz-top{position:absolute;left:12px;right:12px;top:10px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:.75rem;pointer-events:none}
+.vz-badge{display:inline-block;padding:4px 11px;border-radius:999px;border:1px solid rgba(251,191,36,.5);background:rgba(11,6,24,.7);color:#fde68a;font-weight:650;font-size:.8rem}
+.vz-badge.live{border-color:rgba(52,211,153,.5);color:#6ee7b7}
+.vz-leg{position:absolute;left:12px;right:12px;bottom:10px;font-size:.72rem;color:var(--mut);display:flex;gap:4px 12px;flex-wrap:wrap;pointer-events:none}
+.vz-leg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.vz-tip{position:absolute;z-index:3;pointer-events:none;max-width:240px;background:rgba(11,6,24,.94);border:1px solid var(--line2);border-radius:10px;padding:8px 11px;font-size:.78rem;line-height:1.45;box-shadow:0 8px 30px rgba(0,0,0,.5);display:none}
+.vz-tip b{display:block;color:var(--t);font-size:.86rem}.vz-tip span{display:block;color:var(--t2)}
+.vz-reset{position:absolute;right:12px;top:10px;font-size:.72rem;padding:4px 10px;border-radius:999px;background:rgba(11,6,24,.7);border:1px solid var(--line2);color:var(--t2);cursor:pointer}
+.xadv{flex-direction:column;gap:8px}
+body.mode-adv .xadv{display:flex}
+.xadv details{border:1px solid var(--line);border-radius:12px;padding:9px 14px;background:var(--card)}
+.xadv summary{cursor:pointer;font-weight:650;font-size:.9rem}
+.xadv table{width:100%;margin-top:6px}.xadv th{width:36%;text-transform:none;letter-spacing:0;font-size:.82rem}.xadv td{font-size:.84rem;overflow-wrap:anywhere}
+@media(max-width:640px){
+ .xsearch input{font-size:16px;padding:11px 12px}.xsearch .btn{padding:11px 14px}
+ table.xkv tr{display:block;border-bottom:1px solid var(--line);padding:6px 0}table.xkv th,table.xkv td{display:block;width:auto;border:0;padding:1px 0}
+ .xlist td,.xlist th{padding:8px 3px;font-size:.8rem}
+ .xlist .chip{font-size:.68rem;padding:1px 6px}
+}

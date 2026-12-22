@@ -1,0 +1,14 @@
+{
+  "network": "quantaveil-public-testnet-1",
+  "endpoints": [
+    "https://qv-rpc1-production.up.railway.app",
+    "https://qv-val0-production.up.railway.app",
+    "https://qv-val1-production.up.railway.app",
+    "https://qv-val5-render.onrender.com"
+  ],
+  "mirrors": [
+    "https://aegisai-sol.github.io/quantaveil-site/",
+    "https://quantaveil-testnet.surge.sh/",
+    "https://aegisai-sol.github.io/veylon-site/"
+  ]
+}

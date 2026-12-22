@@ -1,0 +1,142 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Compare: Veylon vs. Blockchains &amp; Cross-Chain Bridges</title>
+<meta name="description" content="Honest side-by-side comparison of Veylon v3.0.13 against Bitcoin, Ethereum, Solana, XRP Ledger, Stellar, Zcash, Filecoin/Arweave, and Wormhole, LayerZero, Chainlink CCIP, and THORChain.">
+<meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Compare: Veylon vs. Blockchains &amp; Bridges">
+<meta property="og:description" content="Honest comparison of post-quantum security, privacy, fair launch, 1 GB data footprint, domains, and zero-custody cross-chain tools—including where established networks are stronger.">
+<meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+<style>
+.ec{border-collapse:separate;border-spacing:0;width:100%;min-width:760px;font-size:.84rem}
+.ec th:first-child,.ec td:first-child{position:sticky;left:0;background:#120A2E;font-weight:650;z-index:1}
+.ec tr.me td{background:rgba(124,58,237,.18)}.ec tr.me td:first-child{background:#2c1b66}
+.bar{display:grid;grid-template-columns:150px 1fr 90px;gap:10px;align-items:center;margin:8px 0;font-size:.86rem}
+.bar i{display:block;height:12px;border-radius:8px;background:linear-gradient(90deg,#64748b,#94a3b8);width:var(--w);min-width:4px;animation:grow 1.4s cubic-bezier(.2,.7,.2,1) both}
+.bar.me i{background:linear-gradient(90deg,#8b5cf6,#22d3ee)}
+.bar.me b{color:#67e8f9}
+@keyframes grow{from{width:0}}
+@media (max-width:640px){.bar{grid-template-columns:104px 1fr 74px}}
+@media (prefers-reduced-motion:reduce){.bar i{animation:none}}
+</style><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+<div class="hero" style="padding-bottom:6px">
+  <h1>Veylon vs. Other Blockchains &amp; Bridges</h1>
+  <p class="lead">Honest side-by-side comparison as of 20 December 2026&mdash;clearly showing both Veylon's post-quantum &amp; holographic advantages and where established networks are stronger.</p>
+  <div class="row">
+    <a class="btn" href="technology.html">Plain-English Technology Guide</a>
+    <a class="btn sec" href="whitepaper.html">Whitepaper v3.0.13</a>
+  </div>
+</div>
+
+<section id="l1-compare">
+  <h2>1. Layer 1 &amp; Decentralized Storage Networks</h2>
+  <div id="cmp"></div>
+</section>
+
+<section id="bridges-compare">
+  <h2>2. Cross-Chain Bridges &amp; Interoperability Protocols</h2>
+  <p class="mut">Comparing Veylon's zero-custody Cross-Chain Suite (<code>OmniSwap</code>, <code>OmniNotary</code>, <code>OmniLens</code>, <code>HoloVault</code>) against major cross-chain protocols, including honest trade-offs.</p>
+  <div class="card tscroll"><table class="ec">
+    <thead>
+      <tr>
+        <th>Protocol</th>
+        <th>Custody Risk</th>
+        <th>Wrapped-Token Depeg Risk</th>
+        <th>Post-Quantum Resistance</th>
+        <th>Privacy</th>
+        <th>Honest Trade-Offs &amp; Current Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="me">
+        <td><strong>Veylon Cross-Chain Suite</strong><br><span class="tg cy">PREVIEW</span></td>
+        <td><span class="cg">Zero custody</span> (Dual-Hash <code>SHA-256</code>+<code>BLAKE3</code> P2P HTLCs; no pooled vault)</td>
+        <td><span class="cg">Zero wrapped tokens</span> (native assets settle directly between peers)</td>
+        <td><span class="cg">ML-DSA-65 + ML-KEM-768</span> on Veylon side &amp; <code>OmniNotary</code> certificates</td>
+        <td><span class="cg">High</span> (Veylon shielded notes + AONT encrypted <code>HoloVault</code>)</td>
+        <td><span class="cy">Trade-off:</span> Requires live maker/taker counterparties; does not provide instant pooled liquidity or arbitrary smart-contract messaging yet. Card on-ramp awaits free provider key.</td>
+      </tr>
+      <tr>
+        <td><strong>Wormhole</strong></td>
+        <td><span class="cy">Guardian multisig</span> (19 institutional Guardians sign VAAs)</td>
+        <td><span class="cr">High on wrapped assets</span> (lock-and-mint Portal tokens; historical 2022 exploit)</td>
+        <td><span class="cr">Classical ECDSA</span></td>
+        <td><span class="cr">Transparent</span></td>
+        <td><span class="cg">Strength:</span> Live across 30+ chains with deep institutional liquidity and fast generalized messaging.</td>
+      </tr>
+      <tr>
+        <td><strong>LayerZero</strong></td>
+        <td><span class="cy">Configurable DVNs</span> (security depends on each app's chosen verifier network)</td>
+        <td><span class="cy">Medium</span> (OFTs avoid classic lock-mint, but misconfigured DVNs can mint unbacked supply)</td>
+        <td><span class="cr">Classical ECDSA</span></td>
+        <td><span class="cr">Transparent</span></td>
+        <td><span class="cg">Strength:</span> Widely adopted omnichain messaging standard across 70+ chains with instant UX.</td>
+      </tr>
+      <tr>
+        <td><strong>Chainlink CCIP</strong></td>
+        <td><span class="cy">Decentralized Oracle Networks</span> (DONs + independent Risk Management Network)</td>
+        <td><span class="cy">Low-Medium</span> (burn-and-mint or lock-and-mint depending on token pool)</td>
+        <td><span class="cr">Classical ECDSA</span></td>
+        <td><span class="cr">Transparent</span></td>
+        <td><span class="cg">Strength:</span> Enterprise/institutional grade, rate-limited pools, battle-tested Chainlink oracle infrastructure.</td>
+      </tr>
+      <tr>
+        <td><strong>THORChain</strong></td>
+        <td><span class="cy">Bonded validator vaults</span> (TSS threshold vaults backed by RUNE collateral)</td>
+        <td><span class="cg">Native L1 swaps</span> (no wrapped tokens for L1-to-L1 swaps; synths/lending carried separate risks)</td>
+        <td><span class="cr">Classical ECDSA/EdDSA</span></td>
+        <td><span class="cr">Transparent</span></td>
+        <td><span class="cg">Strength:</span> Live, deep native BTC/ETH/SOL AMM liquidity pools with instant automated settlement.</td>
+      </tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="sig-size">
+  <h2>3. Signature Size Trade-Off</h2>
+  <div class="card">
+    <div class="bar"><span>Ed25519</span><i style="--w:2%"></i><span>64 B</span></div>
+    <div class="bar"><span>ECDSA</span><i style="--w:2.2%"></i><span>~71 B</span></div>
+    <div class="bar"><span>Falcon-1024</span><i style="--w:39%"></i><span>~1,280 B</span></div>
+    <div class="bar"><span>XMSS (QRL)</span><i style="--w:76%"></i><span>~2,500 B</span></div>
+    <div class="bar me"><b>ML-DSA-65</b><i style="--w:100%"></i><span>3,309 B</span></div>
+    <p class="small mut">Smaller signatures allow more raw transactions per block. Larger 3,309-byte signatures are the honest throughput price Veylon pays for NIST FIPS 204 post-quantum security from block zero&mdash;which is why Veylon keeps heavy files off-chain in 80-byte <code>HoloBoundaryAnchor</code> roots.</p>
+  </div>
+</section>
+
+<section id="maturity">
+  <h2>4. Years in Operation (Honest Maturity Check)</h2>
+  <div class="card">
+    <div class="bar"><span>Bitcoin</span><i style="--w:100%"></i><span>~18 yrs</span></div>
+    <div class="bar"><span>XRP Ledger</span><i style="--w:78%"></i><span>~14 yrs</span></div>
+    <div class="bar"><span>Stellar</span><i style="--w:67%"></i><span>~12 yrs</span></div>
+    <div class="bar"><span>Ethereum</span><i style="--w:61%"></i><span>~11 yrs</span></div>
+    <div class="bar"><span>Zcash</span><i style="--w:56%"></i><span>~10 yrs</span></div>
+    <div class="bar"><span>Solana</span><i style="--w:33%"></i><span>~6 yrs</span></div>
+    <div class="bar me"><b>Veylon</b><i style="--w:2%"></i><span>Dec 2026</span></div>
+    <p class="small mut">Established networks have years of adversarial testing, multiple external audits, and far more nodes. Veylon launched on 12 December 2026 and has not yet completed an external audit.</p>
+  </div>
+</section>
+
+<section id="erasure">
+  <h2>5. Keeping Data: Erasure Coding &amp; Holographic Storage</h2>
+  <p class="mut">Erasure coding splits data into coded pieces so only a subset is needed to reconstruct the original.</p>
+  <div class="card tscroll"><table class="ec">
+    <thead><tr><th>Network</th><th>What Is Stored</th><th>Method</th><th>Verification</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr class="me"><td><strong>Veylon HoloStore &amp; Capsules</strong></td><td>Chain history (4-of-6 RS) &amp; private encrypted files (<code>HSRS v1</code> + <code>RLNC</code> + <code>AONT</code>)</td><td>4-of-6 Reed-Solomon + rateless RLNC fountain + 80 B L1 anchor</td><td>BLAKE3 Merkle proofs + <code>SamplingPoR</code></td><td><span class="cy">HoloStore live on nodes; 60/40 storage-reward engine built and tested, not live on mainnet; browser auto-anchor next</span></td></tr>
+      <tr><td>Filecoin</td><td>Paid files</td><td>Replicated copies</td><td>Proofs of Replication &amp; Space-Time</td><td><span class="cg">Live</span></td></tr>
+      <tr><td>Arweave</td><td>Permanent files</td><td>Full copies held by miners</td><td>Succinct Proof of Random Access</td><td><span class="cg">Live</span></td></tr>
+      <tr><td>Storj</td><td>Paid files</td><td>Reed-Solomon, 29 of 80 pieces</td><td>Automated audits</td><td><span class="cg">Live</span></td></tr>
+      <tr><td>Ethereum PeerDAS</td><td>Rollup blobs</td><td>64 of 128 columns</td><td>KZG commitments &amp; sampling</td><td><span class="cg">Live</span></td></tr>
+      <tr><td>Solana Turbine</td><td>Blocks in transit</td><td>Reed-Solomon shreds</td><td>Signed Merkle shreds</td><td><span class="cg">Live</span></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script src="./assets/compare.js"></script>
+<script>veyHeader('compare.html'); veyFooter(); veyCompare(document.getElementById('cmp'));</script>
+</body></html>

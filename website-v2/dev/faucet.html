@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Faucet (TESTNET) | Veylon Blockchain</title>
+<meta name="theme-color" content="#f59e0b">
+<link rel="icon" type="image/svg+xml" href="test-icon.svg">
+<link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="dev.css">
+</head>
+<body class="dev" data-dev="1">
+<main class="wrap" style="max-width:640px">
+ <h1>Faucet</h1>
+ <p>Free <b>test</b> coins. They have no value. One request per address every 10 minutes.</p>
+ <div class="card">
+  <label for="f-addr">Test address (starts with veyt1)</label>
+  <textarea id="f-addr" rows="4" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="veyt1..."></textarea>
+  <p class="small mut" id="f-hint">No test wallet yet? <a href="wallet.html">Create one</a>, it takes a minute.</p>
+  <label for="f-amt">How many tVEY</label>
+  <input id="f-amt" type="number" min="1" step="1" value="100" inputmode="numeric" style="width:100%;box-sizing:border-box">
+  <button class="btn big block" id="f-go" type="button">Get test coins</button>
+  <p id="f-msg" class="small" role="status"></p>
+ </div>
+ <div class="card" style="margin-top:12px"><h3>Faucet state</h3><p class="small mut" id="f-info">loading&hellip;</p></div>
+</main>
+<script src="../assets/site.js" data-root="../" data-net="testnet"></script>
+<script src="dev.js"></script><script src="faucet.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+[package]
+name = "veylon-chain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-state.workspace = true
+veylon-pow.workspace = true
+veylon-evm = { path = "../veylon-evm" }
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+veylon-storage = { path = "../veylon-storage" }
+
+[dev-dependencies]
+veylon-wallet-core.workspace = true
+veylon-proof.workspace = true
+veylon-l2rollup.workspace = true

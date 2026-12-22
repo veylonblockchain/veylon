@@ -1,0 +1,2 @@
+# path token  # reason (tokens allowed to differ from VERSION)
+website-v2/download.html 2.8.6  # legacy Linux ARM64 server package, still hosted on the site, not part of this release

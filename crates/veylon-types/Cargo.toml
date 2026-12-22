@@ -1,0 +1,16 @@
+[package]
+name = "veylon-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-pow = { path = "../veylon-pow" }
+veylon-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+blake3.workspace = true
+# B3 HTLC hashlocks compatible with Bitcoin Script OP_SHA256 / OP_HASH160
+sha2 = "0.10"
+ripemd = "0.2"

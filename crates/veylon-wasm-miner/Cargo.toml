@@ -1,0 +1,17 @@
+[package]
+name = "veylon-wasm-miner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Veylon light miner for browsers (WebAssembly). Client only: it changes no consensus rule."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-pow.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+wasm-bindgen = "=0.2.130"

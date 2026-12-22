@@ -1,0 +1,17 @@
+[package]
+name = "veylon-wallet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-l2rollup.workspace = true
+veylon-proof.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+veylon-state.workspace = true

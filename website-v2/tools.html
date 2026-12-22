@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Veylon Tools — OmniLens Quantum Scanner, OmniNotary, .vey Domains &amp; HoloVault</title>
+  <meta name="description" content="Free everyday post-quantum and cross-chain utility tools usable by anyone, even without holding VEY: OmniLens risk scanner, OmniNotary proof verifier, .vey domain checker, and HoloVault inheritance.">
+  <meta name="theme-color" content="#120A2E">
+  <link rel="icon" type="image/png" href="./assets/logo-192.png">
+  <link rel="apple-touch-icon" href="./assets/logo-512.png">
+  <link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.14">
+  <style>
+    .tl-wrap{max-width:1180px;margin:0 auto;padding:18px 18px 64px;color:#eef2ff}
+    .tl-hero{display:flex;align-items:center;gap:18px;padding:24px;border-radius:22px;background:linear-gradient(135deg,rgba(6,182,212,.14),rgba(124,58,237,.16));border:1px solid rgba(34,211,238,.25);margin-bottom:18px}
+    .tl-hero img{width:64px;height:64px;border-radius:16px;box-shadow:0 0 28px rgba(34,211,238,.35);flex-shrink:0}
+    .tl-hero h1{margin:0 0 6px;font-size:clamp(22px,3vw,30px);letter-spacing:-.02em}
+    .tl-hero p{margin:0;color:#cbd5e1;font-size:14.5px;line-height:1.5;max-width:760px}
+    .tl-tabs{display:inline-flex;flex-wrap:wrap;gap:6px;padding:5px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.11);margin:8px 0 20px}
+    .tl-tab{border:0;background:transparent;color:#cbd5e1;font-size:14px;font-weight:600;padding:10px 18px;border-radius:999px;cursor:pointer;transition:all .18s ease}
+    .tl-tab.active{background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;box-shadow:0 4px 18px rgba(124,58,237,.35)}
+    .tl-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+    @media(max-width:860px){.tl-grid-2{grid-template-columns:1fr}}
+    .tl-card{background:rgba(15,18,36,.82);border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:22px;backdrop-filter:blur(14px)}
+    .tl-card h2{margin:0 0 6px;font-size:19px}
+    .tl-lead{margin:0 0 16px;color:#94a3b8;font-size:13.5px;line-height:1.45}
+    .tl-field{margin-bottom:13px}
+    .tl-field label{display:block;font-size:12px;font-weight:600;color:#cbd5e1;margin-bottom:5px}
+    .tl-field input,.tl-field select,.tl-field textarea{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.14);background:rgba(8,10,22,.85);color:#f8fafc;font-size:14px;font-family:inherit}
+    .tl-primary{width:100%;border:0;border-radius:12px;padding:12px 18px;font-size:14.5px;font-weight:700;color:#fff;cursor:pointer;background:linear-gradient(135deg,#7c3aed,#06b6d4);box-shadow:0 8px 22px rgba(124,58,237,.32)}
+    .tl-primary:disabled{opacity:.6;cursor:wait}
+    .tl-status{margin-top:12px;padding:10px 13px;border-radius:11px;font-size:13px}
+    .tl-status.ok{background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.35);color:#a7f3d0}
+    .tl-status.err{background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.35);color:#fecaca}
+    .tl-res-card{margin-top:14px;padding:16px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12)}
+    .tl-res-card.safe{background:rgba(16,185,129,.09);border-color:rgba(16,185,129,.32)}
+    .tl-res-card.med{background:rgba(245,158,11,.09);border-color:rgba(245,158,11,.32)}
+    .tl-res-card.high{background:rgba(239,68,68,.09);border-color:rgba(239,68,68,.32)}
+    .tl-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+    .tl-muted{color:#94a3b8;font-size:12.5px}
+    .tl-badge{font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;text-transform:uppercase}
+    .tl-badge.safe{background:rgba(16,185,129,.2);color:#6ee7b7}
+    .tl-badge.med{background:rgba(245,158,11,.2);color:#fcd34d}
+    .tl-badge.high{background:rgba(239,68,68,.2);color:#fca5a5}
+    .tl-list{margin:8px 0 0 18px;padding:0;font-size:13.5px;color:#e2e8f0;line-height:1.55}
+    .tl-actions{display:flex;flex-wrap:wrap;gap:8px}
+    .tl-btn-sm{text-decoration:none;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:#eef2ff;font-size:12.5px;font-weight:600;padding:7px 13px;border-radius:9px;cursor:pointer;display:inline-block}
+    .tl-btn-sm.primary{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff}
+    .tl-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+    .tl-chip{text-decoration:none;font-size:12.5px;padding:5px 11px;border-radius:999px;background:rgba(34,211,238,.1);border:1px solid rgba(34,211,238,.25);color:#67e8f9}
+  </style>
+</head>
+<body data-page="tools.html">
+  <div id="vey-header"></div>
+  <main class="tl-wrap">
+    <div id="vey-transparency-mount"></div>
+
+    <section class="tl-hero">
+      <img src="./assets/logo-512.png" alt="Veylon official logo">
+      <div>
+        <h1>Veylon Cross-Chain &amp; Everyday Tools</h1>
+        <p>Practical post-quantum security and holographic storage utilities you can use right now — even if you don't own any VEY yet.</p>
+      </div>
+    </section>
+
+    <div class="tl-tabs" role="tablist" aria-label="Utility tools">
+      <button type="button" class="tl-tab active" data-tl-tab="lens">1. OmniLens Risk Scanner</button>
+      <button type="button" class="tl-tab" data-tl-tab="notary">2. OmniNotary &amp; Verify Proof</button>
+      <button type="button" class="tl-tab" data-tl-tab="domains">3. .vey Domain Checker</button>
+      <button type="button" class="tl-tab" data-tl-tab="vault">4. HoloVault Inheritance</button>
+    </div>
+
+    <!-- TOOL 1: OMNILENS -->
+    <section data-tl-panel="lens">
+      <div class="tl-card">
+        <h2>OmniLens — Quantum &amp; Bridge Risk Scanner</h2>
+        <p class="tl-lead">Paste any public address from Bitcoin, Ethereum, Solana, Polygon, Avalanche, BNB, TRON, XRPL, Stellar, Zcash, NEAR, or Veylon for an instant quantum-exposure check.</p>
+        <form id="lens-form">
+          <div class="tl-field">
+            <label for="lens-addr">Public Wallet Address</label>
+            <input id="lens-addr" type="text" placeholder="Paste bc1..., 0x..., Solana Base58, r..., G..., T..., zs1..., *.near, or vey1..." required>
+          </div>
+          <button type="submit" class="tl-primary">Scan Quantum &amp; Bridge Risk</button>
+        </form>
+        <div class="tl-actions" style="margin-top:12px">
+          <span class="tl-muted" style="align-self:center">Try a sample:</span>
+          <button type="button" class="tl-btn-sm" data-lens-sample="bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297">Bitcoin Taproot</button>
+          <button type="button" class="tl-btn-sm" data-lens-sample="0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045">Ethereum EVM</button>
+          <button type="button" class="tl-btn-sm" data-lens-sample="9sL7mswz1kGVo7r5S6U4CubqhduBUWd5yZVCvq9v9nMZ">Solana Ed25519</button>
+          <button type="button" class="tl-btn-sm" data-lens-sample="vey1quantumproof000000000000000000">Veylon ML-DSA-65</button>
+        </div>
+        <div id="lens-out" hidden></div>
+      </div>
+    </section>
+
+    <!-- TOOL 2: OMNINOTARY + VERIFY PROOF -->
+    <section data-tl-panel="notary" hidden>
+      <div class="tl-grid-2">
+        <div class="tl-card">
+          <h2>OmniNotary — Anchor Document Proof</h2>
+          <p class="tl-lead">Your file is hashed locally in your browser (never uploaded in plaintext). Only the SHA-256 fingerprint &amp; timestamp are anchored on the live Veylon node.</p>
+          <div class="tl-field">
+            <label for="not-file">Choose Any File (Contract, Photo, PDF, Code)</label>
+            <input id="not-file" type="file">
+          </div>
+          <div class="tl-field">
+            <label for="not-hash">SHA-256 Fingerprint (auto-computed or paste)</label>
+            <input id="not-hash" type="text" placeholder="64-character SHA-256 hex">
+          </div>
+          <div class="tl-field">
+            <label for="not-label">Document Label</label>
+            <input id="not-label" type="text" placeholder="e.g. Q4-Agreement-v1.pdf">
+          </div>
+          <button type="button" class="tl-primary" id="not-submit">Anchor Proof on Live Node</button>
+          <div id="not-status" class="tl-status" hidden></div>
+          <div id="not-result" hidden></div>
+        </div>
+
+        <div class="tl-card">
+          <h2>Public Proof Verifier</h2>
+          <p class="tl-lead">Verify any OmniNotary Proof ID against the live node — optionally drop the original file to confirm 100% byte-for-byte authenticity.</p>
+          <div class="tl-field">
+            <label for="ver-id">Proof ID</label>
+            <input id="ver-id" type="text" placeholder="Paste Proof ID from share link">
+          </div>
+          <div class="tl-field">
+            <label for="ver-file">Optional: Drop Original File to Compare</label>
+            <input id="ver-file" type="file">
+          </div>
+          <div class="tl-field">
+            <label for="ver-hash">Optional: Expected SHA-256</label>
+            <input id="ver-hash" type="text" placeholder="64-char SHA-256 hex">
+          </div>
+          <button type="button" class="tl-primary" id="ver-btn">Verify Against Live Node</button>
+          <div id="ver-out" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TOOL 3: .VEY DOMAIN CHECKER -->
+    <section data-tl-panel="domains" hidden>
+      <div class="tl-card">
+        <h2>.vey Domain Checker &amp; HoloGate Launcher</h2>
+        <p class="tl-lead">Check live availability on Mainnet or Testnet, inspect registered ML-DSA-65 records, and open decentralized .vey websites directly in HoloGate.</p>
+        <form id="dom-form">
+          <div class="tl-field">
+            <label for="dom-name">Domain Name</label>
+            <input id="dom-name" type="text" placeholder="brand.vey" required>
+          </div>
+          <button type="submit" class="tl-primary">Check Live Availability</button>
+        </form>
+        <div id="dom-out" hidden></div>
+        <div style="margin-top:20px">
+          <strong style="font-size:14px">Recently Registered .vey Domains on Active Network</strong>
+          <div id="dom-list" class="tl-chips"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TOOL 4: HOLOVAULT -->
+    <section data-tl-panel="vault" hidden>
+      <div class="tl-grid-2">
+        <div class="tl-card">
+          <h2>HoloVault — Encrypted Inheritance &amp; Dead-Man's Switch</h2>
+          <p class="tl-lead">Encrypts your recovery instructions 100% client-side with PBKDF2 + AES-256-GCM and stores only encrypted holographic shards on the live node.</p>
+          <form id="hv-create-form">
+            <div class="tl-field">
+              <label for="hv-title">Vault Name</label>
+              <input id="hv-title" type="text" placeholder="Family Recovery Plan" required>
+            </div>
+            <div class="tl-field">
+              <label for="hv-heir">Designated Heir / Contact</label>
+              <input id="hv-heir" type="text" placeholder="e.g. Elena (Spouse)" required>
+            </div>
+            <div class="tl-field">
+              <label for="hv-days">Check-In Interval (Dead-Man's Switch)</label>
+              <select id="hv-days">
+                <option value="30">Every 30 Days</option>
+                <option value="90" selected>Every 90 Days</option>
+                <option value="180">Every 180 Days</option>
+                <option value="365">Every 365 Days</option>
+              </select>
+            </div>
+            <div class="tl-field">
+              <label for="hv-secret">Encrypted Instructions / Recovery Notes</label>
+              <textarea id="hv-secret" rows="4" placeholder="Write private instructions (encrypted in browser before upload)..." required></textarea>
+            </div>
+            <div class="tl-field">
+              <label for="hv-pass">Encryption Passphrase (min 8 chars — never sent to server)</label>
+              <input id="hv-pass" type="password" minlength="8" placeholder="Strong passphrase" required>
+            </div>
+            <button type="submit" class="tl-primary">Encrypt &amp; Store Holographic Vault</button>
+          </form>
+          <div id="hv-status" class="tl-status" hidden></div>
+          <div id="hv-result" hidden></div>
+        </div>
+
+        <div class="tl-card">
+          <h2>Open &amp; Decrypt HoloVault (Any Device)</h2>
+          <p class="tl-lead">Enter a Vault ID and its passphrase to retrieve the encrypted shards from the live node and decrypt locally in your browser.</p>
+          <form id="hv-open-form">
+            <div class="tl-field">
+              <label for="hv-open-id">Vault ID</label>
+              <input id="hv-open-id" type="text" placeholder="Paste HoloVault ID" required>
+            </div>
+            <div class="tl-field">
+              <label for="hv-open-pass">Passphrase</label>
+              <input id="hv-open-pass" type="password" placeholder="Vault passphrase" required>
+            </div>
+            <button type="submit" class="tl-primary">Fetch Shards &amp; Decrypt Locally</button>
+          </form>
+          <div id="hv-open-out" hidden></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="vey-footer"></div>
+  <script src="./assets/site.js?v=3.0.14" defer></script>
+  <script src="./assets/veylon-mesh.js" defer></script>
+  <script src="./assets/transparency.js?v=3.0.14" defer></script>
+  <script src="./assets/tools.js?v=3.0.14" defer></script>
+</body>
+</html>

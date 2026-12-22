@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Veylon Market — Test Arena: Orderbook and Atomic Swap Design</title>
+  <meta name="description" content="Test arena for peer-to-peer orders and Dual-Hash (SHA-256 + BLAKE3) HTLC atomic swaps. Read-only on the main network; works with test coins on the test network. No card payments, no listings.">
+  <meta name="theme-color" content="#120A2E">
+  <link rel="icon" type="image/png" href="./assets/logo-192.png">
+  <link rel="apple-touch-icon" href="./assets/logo-512.png">
+  <link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.14">
+  <style>
+    .mk-wrap{max-width:1180px;margin:0 auto;padding:18px 18px 64px;color:#eef2ff}
+    .mk-hero{display:flex;align-items:center;gap:18px;padding:24px;border-radius:22px;background:linear-gradient(135deg,rgba(124,58,237,.16),rgba(6,182,212,.11));border:1px solid rgba(139,92,246,.28);margin-bottom:18px}
+    .mk-hero img{width:64px;height:64px;border-radius:16px;box-shadow:0 0 28px rgba(124,58,237,.45);flex-shrink:0}
+    .mk-hero h1{margin:0 0 6px;font-size:clamp(22px,3vw,30px);letter-spacing:-.02em}
+    .mk-hero p{margin:0;color:#cbd5e1;font-size:14.5px;line-height:1.5;max-width:740px}
+    .mk-tabs{display:inline-flex;flex-wrap:wrap;gap:6px;padding:5px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.11);margin:8px 0 20px}
+    .mk-tab{border:0;background:transparent;color:#cbd5e1;font-size:14px;font-weight:600;padding:10px 18px;border-radius:999px;cursor:pointer;transition:all .18s ease}
+    .mk-tab.active{background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;box-shadow:0 4px 18px rgba(124,58,237,.35)}
+    .mk-grid-2{display:grid;grid-template-columns:minmax(300px,400px) 1fr;gap:20px;align-items:start}
+    @media(max-width:860px){.mk-grid-2{grid-template-columns:1fr}}
+    .mk-card{background:rgba(15,18,36,.82);border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:20px;backdrop-filter:blur(14px)}
+    .mk-card h2{margin:0 0 6px;font-size:18px}
+    .mk-card p.mk-lead{margin:0 0 16px;color:#94a3b8;font-size:13.5px;line-height:1.45}
+    .mk-field{margin-bottom:13px}
+    .mk-field label{display:block;font-size:12px;font-weight:600;color:#cbd5e1;margin-bottom:5px}
+    .mk-field input,.mk-field select{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.14);background:rgba(8,10,22,.85);color:#f8fafc;font-size:14px}
+    .mk-field input:focus,.mk-field select:focus{outline:none;border-color:#22d3ee;box-shadow:0 0 0 3px rgba(34,211,238,.16)}
+    .mk-row-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .mk-primary{width:100%;border:0;border-radius:12px;padding:12px 18px;font-size:14.5px;font-weight:700;color:#fff;cursor:pointer;background:linear-gradient(135deg,#7c3aed,#06b6d4);box-shadow:0 8px 22px rgba(124,58,237,.32);transition:transform .12s ease}
+    .mk-primary:hover{transform:translateY(-1px)}
+    .mk-primary:disabled{opacity:.6;cursor:wait}
+    .mk-status{margin-top:12px;padding:10px 13px;border-radius:11px;font-size:13px;line-height:1.4}
+    .mk-status.ok{background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.35);color:#a7f3d0}
+    .mk-status.err{background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.35);color:#fecaca}
+    .mk-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:14px}
+    .mk-toolbar input,.mk-toolbar select{padding:8px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(8,10,22,.85);color:#f8fafc;font-size:13px}
+    .mk-order-card{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.09);border-radius:14px;padding:14px;margin-bottom:10px}
+    .mk-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+    .mk-subrow{margin-top:8px;font-size:13px;color:#cbd5e1}
+    .mk-muted{color:#94a3b8;font-size:12.5px}
+    .mk-asset{font-size:15px;margin:0 6px}
+    .mk-price{font-size:16px;font-weight:700;color:#67e8f9}
+    .mk-note{margin-top:8px;font-size:13px;color:#e2e8f0;background:rgba(255,255,255,.04);padding:7px 10px;border-radius:9px}
+    .mk-pill{display:inline-block;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;text-transform:uppercase;letter-spacing:.04em}
+    .mk-pill.buy,.mk-pill.claimed{background:rgba(16,185,129,.18);color:#6ee7b7;border:1px solid rgba(16,185,129,.35)}
+    .mk-pill.sell{background:rgba(244,63,94,.18);color:#fda4af;border:1px solid rgba(244,63,94,.35)}
+    .mk-pill.locked,.mk-pill.open{background:rgba(34,211,238,.16);color:#67e8f9;border:1px solid rgba(34,211,238,.32)}
+    .mk-pill.refunded{background:rgba(148,163,184,.18);color:#cbd5e1;border:1px solid rgba(148,163,184,.3)}
+    .mk-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+    .mk-btn-sm{border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:#eef2ff;font-size:12.5px;font-weight:600;padding:7px 12px;border-radius:9px;cursor:pointer}
+    .mk-btn-sm.primary{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff}
+    .mk-btn-sm.danger{border-color:rgba(239,68,68,.4);color:#fca5a5}
+    .mk-empty{padding:26px;text-align:center;color:#94a3b8;font-size:14px;border:1px dashed rgba(255,255,255,.14);border-radius:14px}
+    .mk-chain-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:16px}
+    .mk-chain-pill{text-align:left;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.035);color:#e2e8f0;cursor:pointer;display:flex;flex-direction:column;gap:2px;transition:all .15s ease}
+    .mk-chain-pill strong{font-size:13px}
+    .mk-chain-pill span{font-size:11px;color:#94a3b8}
+    .mk-chain-pill.active{border-color:#22d3ee;background:linear-gradient(135deg,rgba(124,58,237,.24),rgba(6,182,212,.18));box-shadow:0 0 16px rgba(34,211,238,.18)}
+    .mk-hint{font-size:12px;margin-top:5px;color:#94a3b8}
+    .mk-hint.ok{color:#6ee7b7}
+    .mk-hint.err{color:#fca5a5}
+    .mk-card-box{margin:12px 0;padding:13px;border-radius:13px;background:rgba(34,211,238,.08);border:1px solid rgba(34,211,238,.26);font-size:13px;color:#e0f2fe}
+    .mk-onramp-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .mk-onramp-links a{text-decoration:none;font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:9px;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18)}
+    .mk-checkout-card{margin-top:16px;padding:16px;border-radius:14px;background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.28)}
+    .mk-steps{margin:8px 0 0 18px;padding:0;font-size:13.5px;color:#e2e8f0;line-height:1.55}
+    .mk-tech{margin-top:12px;padding:12px;border-radius:11px;background:rgba(5,7,16,.85);border:1px solid rgba(255,255,255,.1);font-size:12px;color:#cbd5e1;word-break:break-all;line-height:1.6}
+    .mk-tech code{color:#67e8f9}
+  </style>
+</head>
+<body data-page="market.html">
+  <div id="vey-header"></div>
+  <main class="mk-wrap">
+    <div id="vey-transparency-mount"></div>
+
+    <section class="mk-hero">
+      <img src="./assets/logo-512.png" alt="Veylon official logo">
+      <div>
+        <h1>Veylon Market (test arena)</h1>
+        <p><strong>Status: testnet / design.</strong> On the main network this page is a read-only preview: orders and swaps are not yet signed or escrowed on layer 1, so the node refuses to take them. On the test network you can try the flow with test coins that have no value. Card payments and outside-chain payments are <strong>not integrated</strong>.</p>
+      </div>
+    </section>
+
+    <div class="mk-tabs" role="tablist" aria-label="Market sections">
+      <button type="button" class="mk-tab active" data-mk-tab="orders">1. P2P Orderbook (test)</button>
+      <button type="button" class="mk-tab" data-mk-tab="omnipay">2. OmniPay (design, not integrated)</button>
+      <button type="button" class="mk-tab" data-mk-tab="swap">3. P2P Atomic Swap (HTLC)</button>
+    </div>
+
+    <!-- TAB 1: LIVE P2P ORDERBOOK -->
+    <section data-mk-panel="orders">
+      <div class="mk-grid-2">
+        <div class="mk-card">
+          <h2>Post a Live P2P Order</h2>
+          <p class="mk-lead">Published directly to the live Veylon node so every user on Web, VeilOS, and SuperApp sees it immediately.</p>
+          <form id="ord-form">
+            <div class="mk-row-2">
+              <div class="mk-field">
+                <label for="ord-side">Side</label>
+                <select id="ord-side">
+                  <option value="sell">Sell</option>
+                  <option value="buy">Buy</option>
+                </select>
+              </div>
+              <div class="mk-field">
+                <label for="ord-asset">Asset or .vey Domain</label>
+                <input id="ord-asset" type="text" value="VEY" placeholder="VEY or brand.vey" required>
+              </div>
+            </div>
+            <div class="mk-row-2">
+              <div class="mk-field">
+                <label for="ord-qty">Quantity</label>
+                <input id="ord-qty" type="number" step="any" min="0.0001" value="100" required>
+              </div>
+              <div class="mk-field">
+                <label for="ord-price">Unit Price (USD)</label>
+                <input id="ord-price" type="number" step="any" min="0.0001" value="1.00" required>
+              </div>
+            </div>
+            <div class="mk-row-2">
+              <div class="mk-field">
+                <label for="ord-chain">Payment Ecosystem</label>
+                <select id="ord-chain"></select>
+              </div>
+              <div class="mk-field">
+                <label for="ord-currency">Payment Currency</label>
+                <select id="ord-currency"></select>
+              </div>
+            </div>
+            <div class="mk-field">
+              <label for="ord-owner">Your Wallet / Handle</label>
+              <input id="ord-owner" type="text" placeholder="vey1..." required>
+            </div>
+            <div class="mk-field">
+              <label for="ord-note">Optional Note</label>
+              <input id="ord-note" type="text" placeholder="e.g. Fast HTLC settlement preferred">
+            </div>
+            <button type="submit" class="mk-primary">Post Live Order</button>
+          </form>
+          <div id="ord-status" class="mk-status" hidden></div>
+        </div>
+
+        <div class="mk-card">
+          <div class="mk-toolbar">
+            <div>
+              <h2 style="margin:0">Shared Live Orderbook</h2>
+              <div class="mk-muted">Real orders read directly from the active Mainnet or Testnet node.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <select id="ord-filter-side" aria-label="Filter by side">
+                <option value="">All Sides</option>
+                <option value="buy">Buy Only</option>
+                <option value="sell">Sell Only</option>
+              </select>
+              <input id="ord-filter-search" type="search" placeholder="Filter asset (VEY, .vey)">
+              <button type="button" class="mk-btn-sm" id="ord-refresh">Refresh</button>
+            </div>
+          </div>
+          <div id="ord-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: OMNIPAY CHECKOUT (ALL 12 ECOSYSTEMS + CARD) -->
+    <section data-mk-panel="omnipay" hidden>
+      <div class="mk-card">
+        <h2>OmniPay: design preview, not integrated</h2>
+        <p class="mk-lead">Shows how an outside-chain payment would lock a Dual-Hash HTLC. No relayer, bridge, liquidity or card provider exists yet, so nothing here moves real money.</p>
+
+        <div class="mk-chain-grid" id="pay-chain-grid" role="group" aria-label="Select blockchain ecosystem"></div>
+
+        <div class="mk-row-2">
+          <div class="mk-field">
+            <label for="pay-token">Selected Token</label>
+            <select id="pay-token"></select>
+          </div>
+          <div class="mk-field">
+            <label>Escrow Mechanism</label>
+            <div id="pay-mechanism" style="padding:10px 12px;border-radius:11px;background:rgba(255,255,255,.05);font-size:13.5px;color:#67e8f9;font-weight:600">--</div>
+          </div>
+        </div>
+
+        <div id="pay-card-box" class="mk-card-box" hidden>
+          <strong>Card / Apple Pay / Google Pay: not integrated.</strong> Veylon has no card provider and takes no card details. No price, return or listing is promised.</div>
+
+        <div class="mk-row-2">
+          <div class="mk-field">
+            <label for="pay-item">Buying Item</label>
+            <input id="pay-item" type="text" value="VEY" placeholder="VEY or brand.vey">
+          </div>
+          <div class="mk-field">
+            <label for="pay-amount">Amount (VEY)</label>
+            <input id="pay-amount" type="number" step="any" min="0.0001" value="25">
+          </div>
+        </div>
+
+        <div class="mk-row-2">
+          <div class="mk-field">
+            <label for="pay-price">Agreed Unit Price (USD)</label>
+            <input id="pay-price" type="number" step="any" min="0.0001" value="1.00">
+          </div>
+          <div class="mk-field">
+            <label for="pay-addr">Your Payout / Refund Address on Selected Chain</label>
+            <input id="pay-addr" type="text" placeholder="0x...">
+            <div id="pay-addr-feedback" class="mk-hint"></div>
+          </div>
+        </div>
+
+        <button type="button" class="mk-primary" id="pay-submit-btn">Generate Lock &amp; Start Checkout</button>
+        <div id="pay-status" class="mk-status" hidden></div>
+        <div id="pay-result" hidden></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: P2P ATOMIC SWAP (OMNISWAP HTLC) -->
+    <section data-mk-panel="swap" hidden>
+      <div class="mk-grid-2">
+        <div class="mk-card">
+          <h2>Create Dual-Hash HTLC Swap</h2>
+          <p class="mk-lead">Generates a real 32-byte secret in your browser, computes both <strong>SHA-256</strong> and <strong>BLAKE3</strong> locks, and records the escrow on the live node.</p>
+          <form id="swp-form">
+            <div class="mk-field">
+              <label for="swp-chain">Counterparty Ecosystem</label>
+              <select id="swp-chain"></select>
+            </div>
+            <div class="mk-row-2">
+              <div class="mk-field">
+                <label for="swp-token">Quote Token</label>
+                <select id="swp-token"></select>
+              </div>
+              <div class="mk-field">
+                <label for="swp-amount">VEY Amount</label>
+                <input id="swp-amount" type="number" step="any" min="0.0001" value="25" required>
+              </div>
+            </div>
+            <div class="mk-row-2">
+              <div class="mk-field">
+                <label for="swp-price">Unit Price (USD)</label>
+                <input id="swp-price" type="number" step="any" min="0.0001" value="1.00">
+              </div>
+              <div class="mk-field">
+                <label for="swp-initiator">Initiator Handle</label>
+                <input id="swp-initiator" type="text" required>
+              </div>
+            </div>
+            <div class="mk-field">
+              <label for="swp-addr">Counterparty Chain Address (validated)</label>
+              <input id="swp-addr" type="text" placeholder="0x...">
+              <div id="swp-addr-hint" class="mk-hint"></div>
+            </div>
+            <div class="mk-actions" style="margin-bottom:12px">
+              <button type="button" class="mk-btn-sm" id="swp-gen-btn">Regenerate Secret &amp; Locks</button>
+              <button type="button" class="mk-btn-sm" id="swp-tech-toggle">Technical Details (Hashlocks &amp; Preimage)</button>
+            </div>
+            <div id="swp-tech-box" class="mk-tech" hidden style="margin-bottom:12px">
+              <div class="mk-field"><label for="swp-secret">Preimage Secret (Hex)</label><input id="swp-secret" type="text" readonly></div>
+              <div class="mk-field"><label for="swp-sha256">SHA-256 Hashlock</label><input id="swp-sha256" type="text" readonly></div>
+              <div class="mk-field"><label for="swp-blake3">BLAKE3 Hashlock</label><input id="swp-blake3" type="text" readonly></div>
+            </div>
+            <button type="submit" class="mk-primary">Lock Atomic Swap on Live Node</button>
+          </form>
+          <div id="swp-status" class="mk-status" hidden></div>
+
+          <hr style="border:0;border-top:1px solid rgba(255,255,255,.1);margin:22px 0">
+          <h2>Claim Swap with Preimage</h2>
+          <p class="mk-lead">The node verifies BOTH <code>SHA-256(secret)</code> and <code>BLAKE3(secret)</code> before marking the swap Claimed and updating VeyOracle.</p>
+          <form id="claim-form">
+            <div class="mk-field">
+              <label for="claim-swap-id">Swap ID</label>
+              <input id="claim-swap-id" type="text" placeholder="swp_..." required>
+            </div>
+            <div class="mk-field">
+              <label for="claim-secret">Secret Preimage (Hex or Text)</label>
+              <input id="claim-secret" type="text" placeholder="64-char hex or secret text" required>
+            </div>
+            <button type="submit" class="mk-primary">Verify Preimage &amp; Claim Swap</button>
+          </form>
+          <div id="claim-status" class="mk-status" hidden></div>
+        </div>
+
+        <div class="mk-card">
+          <div class="mk-toolbar">
+            <div>
+              <h2 style="margin:0">Live Atomic Swaps</h2>
+              <div class="mk-muted">Real Dual-Hash HTLC state machine on the live node.</div>
+            </div>
+            <button type="button" class="mk-btn-sm" id="swp-refresh">Refresh</button>
+          </div>
+          <div id="swp-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="vey-footer"></div>
+  <script src="./assets/site.js?v=3.0.14" defer></script>
+  <script src="./assets/veylon-mesh.js" defer></script>
+  <script src="./assets/transparency.js?v=3.0.14" defer></script>
+  <script src="./assets/market.js" defer></script>
+</body>
+</html>

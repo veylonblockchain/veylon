@@ -1,0 +1,65 @@
+{
+  "title": "Weekly AI review",
+  "last_review": "2026-12-14",
+  "cadence": "weekly",
+  "reviewers": 2,
+  "external_audit": false,
+  "scope": "Website, web wallet, desktop app, server install script and holographic storage code. Source review and local tests. Not a penetration test.",
+  "not_checked": [
+    "full peer-to-peer networking stack",
+    "consensus and STARK proof soundness",
+    "build pipeline",
+    "hosting response headers"
+  ],
+  "findings": [
+    {
+      "severity": "medium",
+      "title": "Server install script could remove an existing wallet key file",
+      "status": "fixed on the website"
+    },
+    {
+      "severity": "medium",
+      "title": "Desktop app node discovery could be pointed at home-network addresses",
+      "status": "fixed, released in apps 2.5.1"
+    },
+    {
+      "severity": "low",
+      "title": "Storage restore can still use up to 64 MiB of memory for one answer from another node",
+      "status": "open"
+    },
+    {
+      "severity": "medium",
+      "title": "Web wallet allowed inline scripts",
+      "status": "fixed on the website"
+    },
+    {
+      "severity": "medium",
+      "title": "Storage restore accepted peer answers of unlimited size",
+      "status": "fixed, released in apps 2.4.0 and node 2.2.0"
+    },
+    {
+      "severity": "medium",
+      "title": "Storage disk limit could drift after a restart",
+      "status": "fixed, released in apps 2.4.0 and node 2.2.0"
+    },
+    {
+      "severity": "low",
+      "title": "Fragment list would outgrow one network message after about a month",
+      "status": "fixed, released in apps 2.4.0 and node 2.2.0"
+    },
+    {
+      "severity": "low",
+      "title": "Wallet privacy wording was too broad",
+      "status": "fixed on the website"
+    },
+    {
+      "severity": "low",
+      "title": "Other website pages still allow inline scripts (they hold no keys)",
+      "status": "open"
+    }
+  ],
+  "history": [
+    "2026-12-14",
+    "2026-12-13"
+  ]
+}

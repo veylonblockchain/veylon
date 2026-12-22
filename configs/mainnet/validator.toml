@@ -1,0 +1,12 @@
+# MAINNET TEMPLATE — Veylon is NOT ready for mainnet (see docs/MAINNET_PATH.md). Shown for planning only.
+name = "<validator-name>"
+data_dir = "/var/lib/veylon"
+genesis = "/etc/veylon/genesis.json"
+p2p_listen = "0.0.0.0:26600"
+p2p_external = "<public-ip>:26600"
+rpc_listen = "127.0.0.1:8545"
+bootnodes = ["<foundation-bootnode>:26600", "<community-bootnode>:26600"]
+validator_key = "/etc/veylon/validator.key"   # TODO: HSM / remote signer support
+cors = false
+view_timeout_ms = 5000
+# no faucet on mainnet

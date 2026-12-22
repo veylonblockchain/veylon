@@ -1,0 +1,10 @@
+[package]
+name = "veylon-lattice-dag"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GHOSTDAG k-cluster PoW BlockDAG consensus engine for Veylon QV-RAM PoW"
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true

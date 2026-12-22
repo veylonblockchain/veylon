@@ -1,0 +1,16 @@
+Veylon Blockchain
+Copyright 2026 The Veylon Blockchain contributors
+
+This product is licensed under the Apache License, Version 2.0
+(see the LICENSE file).
+
+The "Veylon" name and logo identify the Veylon Blockchain project. The
+Apache-2.0 licence does not grant any right to use them in a way that
+suggests endorsement of a fork or a different network.
+
+This product includes software developed by third parties and used under
+their own licences (for example: the FIPS 203/204/205 implementations
+"fips203", "fips204" and "fips205", "blake3", "winterfell", "serde",
+"clap", "argon2", "chacha20poly1305", "aes-gcm", "zeroize"). Their
+licences are listed in the dependency metadata of each crate (see
+Cargo.lock and `cargo metadata`).

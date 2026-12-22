@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t">
+  <title id="t">Veylon (one colour)</title>
+  <path d="M256 52 432 154v204L256 460 80 358V154Z" fill="none" stroke="currentColor" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M146 166h58l52 150 52-150h58L284 372h-56Z" fill="currentColor"/>
+  <path d="M120 150c46 26 90 38 136 38s90-12 136-38" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="256" cy="414" r="10" fill="currentColor"/>
+</svg>

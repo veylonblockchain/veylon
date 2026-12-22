@@ -1,0 +1,13 @@
+[package]
+name = "veylon-pq-fold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Post-quantum ML-DSA-65 batch verification and Winterfell STARK batch folding for Veylon"
+
+[dependencies]
+blake3.workspace = true
+fips204.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+winterfell.workspace = true

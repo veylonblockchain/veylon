@@ -1,0 +1,17 @@
+[package]
+name = "veylon-proof"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+serde.workspace = true
+winterfell.workspace = true
+winter-air = "0.13"
+winter-utils = "0.13"
+
+[features]
+default = ["stark-demo"]
+stark-demo = []

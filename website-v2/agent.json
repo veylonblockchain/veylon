@@ -1,0 +1,208 @@
+{
+ "schema": "veylon-agent-discovery/1",
+ "name": "Veylon",
+ "description": "Post-quantum Layer 1 blockchain (mainnet live since 2026-12-12; testnet-v3). Machine-readable discovery for AI agents and scripts.",
+ "updated": "2026-12-19",
+ "network_status": {
+  "testnet-v3": {
+   "status": "public test node",
+   "coins_have_value": false,
+   "public_seed_nodes_online": true,
+   "note": "Test coins have no value. No uptime promise; the test chain can be reset. Testnet v2 was retired on 2026-12-15.",
+   "public_rpc": "https://veylon-gcp.fthelper.app/testnet",
+   "public_rpc_endpoints": [
+    "https://veylon-gcp.fthelper.app/testnet"
+   ]
+  },
+  "mainnet": {
+   "status": "live",
+   "launch_date": "2026-12-12T10:12:00Z",
+   "genesis_hash": "0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0",
+   "note": "External audit: on the roadmap (see review.html). The chain grows only while miners run. Use the latest apps (3.0.13): versions older than 2.5.0 no longer follow the chain since short names were switched on at block 10,080.",
+   "seed_list": "seedlist-mainnet.json"
+  }
+ },
+ "chains": [
+  {
+   "id": "testnet-v3",
+   "chain_id": "veylon-testnet-v3",
+   "genesis_hash": "d3dce4f93a748afa8ca4cda924dc7813713688b734aa5d711b5031ad946943dd",
+   "genesis_file": "dev/testnet-v3-genesis.json",
+   "address_prefix": "veyt1",
+   "consensus": "pow (QV-RAM v1)",
+   "target_block_s": 5,
+   "blocks": "on demand",
+   "base_units_per_vey": 1000000000,
+   "default_api": "https://veylon-gcp.fthelper.app/testnet"
+  },
+  {
+   "id": "mainnet",
+   "chain_id": "veylon-mainnet",
+   "status": "live",
+   "address_prefix": "vey1",
+   "default_api": "http://127.0.0.1:9545",
+   "genesis_hash": "0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0"
+  }
+ ],
+ "permissions": {
+  "summary": "Agents get read-only monitoring plus standard node/wallet/miner operation through the public REST/JSON-RPC API and the local CLI. Modifying chain code, consensus rules or other nodes, and remote code execution, are forbidden and architecturally impossible.",
+  "allowed": [
+   "read public chain data (REST GET, JSON-RPC veylon_get*)",
+   "submit transactions signed by the agent's own local wallet (POST /api/submit, veylon_submitTx)",
+   "run and stop a node, wallet or miner on the computer the agent itself runs on (CLI; POST /api/mining is accepted only from that same computer)"
+  ],
+  "impossible_by_design": [
+   "changing consensus rules or chain code from outside: there are zero admin keys and no upgrade endpoint",
+   "remote code execution or code upload: no such endpoint exists in veylon-node",
+   "spending without a valid post-quantum (ML-DSA-65 / SLH-DSA / hybrid) signature",
+   "controlling another computer's node or miner (mining control returns HTTP 403 for non-local callers)"
+  ],
+  "protocol_upgrades": "only via a QIP plus BIP9-style miner signalling (2016-block window, 90% threshold)",
+  "guidance": [
+   "never request, print or transmit seeds, wallet.key files or passwords",
+   "keep agent wallets small",
+   "treat testnet coins as worthless"
+  ]
+ },
+ "api": {
+  "rest": {
+   "base": "http://127.0.0.1:9545",
+   "endpoints": [
+    {
+     "method": "GET",
+     "path": "/api/status"
+    },
+    {
+     "method": "GET",
+     "path": "/api/genesis"
+    },
+    {
+     "method": "GET",
+     "path": "/api/blocks/latest?limit={n}"
+    },
+    {
+     "method": "GET",
+     "path": "/api/block/{height_or_hash}"
+    },
+    {
+     "method": "GET",
+     "path": "/api/tx/{hash}"
+    },
+    {
+     "method": "GET",
+     "path": "/api/scan?from={h}&limit={n}"
+    },
+    {
+     "method": "GET",
+     "path": "/api/account/{account_id}"
+    },
+    {
+     "method": "GET",
+     "path": "/api/tokens"
+    },
+    {
+     "method": "GET",
+     "path": "/api/tokens/{account_id}"
+    },
+    {
+     "method": "GET",
+     "path": "/api/rollups"
+    },
+    {
+     "method": "GET",
+     "path": "/api/supply"
+    },
+    {
+     "method": "GET",
+     "path": "/api/modules"
+    },
+    {
+     "method": "GET",
+     "path": "/api/peers"
+    },
+    {
+     "method": "GET",
+     "path": "/api/mining"
+    },
+    {
+     "method": "POST",
+     "path": "/api/submit",
+     "body": "signed transaction JSON"
+    },
+    {
+     "method": "POST",
+     "path": "/api/mining",
+     "body": "{\"enabled\":bool,\"threads\":n,\"cpu_percent\":1-100}",
+     "restriction": "same computer only (403 otherwise)"
+    },
+    {
+     "method": "GET",
+     "path": "/metrics",
+     "format": "prometheus"
+    }
+   ]
+  },
+  "jsonrpc": {
+   "url": "http://127.0.0.1:9545/rpc",
+   "version": "2.0",
+   "batch_max": 50,
+   "methods": [
+    "rpc_methods",
+    "veylon_status",
+    "veylon_getGenesis",
+    "veylon_getBlock",
+    "veylon_getLatestBlocks",
+    "veylon_getTx",
+    "veylon_getAccount",
+    "veylon_getTokens",
+    "veylon_getTokenBalances",
+    "veylon_getRollups",
+    "veylon_getSupply",
+    "veylon_getModules",
+    "veylon_getPeers",
+    "veylon_getMining",
+    "veylon_submitTx"
+   ],
+   "example": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "veylon_getLatestBlocks",
+    "params": [
+     5
+    ]
+   }
+  }
+ },
+ "cli": {
+  "note": "Examples use mainnet (port 9545, addresses vey1...). The public testnet (see dev/api.html) uses veyt1... addresses.",
+  "veylon-node": [
+   "init --network mainnet|testnet-v3|devnet --dir DIR [--web-root WEB]",
+   "start --dir DIR",
+   "mine --dir DIR --threads N",
+   "status --rpc 127.0.0.1:9545",
+   "bench"
+  ],
+  "veylon-wallet": [
+   "--network mainnet|testnet-v3 --wallet FILE new",
+   "--wallet FILE address",
+   "--wallet FILE balance",
+   "--rpc 127.0.0.1:9545 --wallet FILE send --to vey1... --amount X --wait",
+   "--wallet FILE account-id",
+   "--wallet FILE tokens",
+   "--wallet FILE token-create --symbol S --name N --decimals D --supply BASE_UNITS --wait",
+   "--wallet FILE token-send --token ID --to ACCOUNT_ID --amount N --wait",
+   "--wallet FILE l2-commit --rollup-id R --l2-height H --state-root HEX --wait"
+  ],
+  "veylon-miner": [
+   "--url http://127.0.0.1:9545 --address vey1... --threads N --cpu-percent P",
+   "--light"
+  ]
+ },
+ "downloads": {
+  "version": "3.0.13",
+  "manifest": "downloads/updates.json",
+  "checksums": "downloads/SHA256SUMS-apps.txt"
+ },
+ "docs": "docs.html#agents",
+ "note_testnet": "CLI wallet against the public testnet: veylon-wallet --network testnet-v3 --rpc https://veylon-gcp.fthelper.app/testnet"
+}

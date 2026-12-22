@@ -1,0 +1,13 @@
+[package]
+name = "veylon-state-trie"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Quantum-safe BLAKE3 binary Merkle state trie and trustless light-client proofs for Veylon"
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

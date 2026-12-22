@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Node operators and miners: Veylon Blockchain</title><meta name="description" content="The four ways to take part in Veylon Blockchain, what each costs and can earn, and an honest calculator. Income is not guaranteed."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Node operators and miners: Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum proof-of-work Layer 1 blockchain. Mainnet v2.0.0 (genesis 2026-12-12 10:12 UTC)."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"><style>.ask{display:flex;flex-wrap:wrap;gap:10px}.ask>div{flex:1 1 160px}.facts{margin:0;padding:0;list-style:none}.facts li{display:grid;grid-template-columns:170px 1fr;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.split{display:flex;height:14px;border-radius:7px;overflow:hidden;margin:6px 0}.split i{display:block}@media(max-width:640px){.facts li{grid-template-columns:1fr;gap:2px}}</style></head><body>
+<main class="wrap">
+
+<div class="hero"><h1>Run a node, <span class="grad">or mine</span></h1>
+<p class="lead">What you give, what you get and what it costs. <b>Income is not guaranteed</b>, and VEY has no official price.</p>
+<p><span class="pill live">Mainnet is live</span></p>
+<p class="mut">Every new node makes Veylon stronger and more decentralised. Join in.</p>
+<div class="row"><a class="btn" href="download.html">Download</a><a class="btn sec" href="#calc">Calculate my costs</a></div></div>
+
+<section id="live-doors" aria-label="Live public doors"><h2>Nodes now</h2>
+<p class="mut">How many nodes the network reports right now. Every node is equal.</p>
+<div id="vey-live-doors"></div>
+</section>
+
+<section><h2>Four ways to take part</h2><div class="card tscroll"><table>
+<tr><th></th><th>Node only</th><th>Node + miner</th><th>Miner only</th><th>Wallet only</th></tr>
+<tr><td>Keeps and checks the whole chain</td><td>✓</td><td>✓</td><td>—</td><td>—</td></tr>
+<tr><td>Helps others connect and sync</td><td>✓</td><td>✓</td><td>—</td><td>—</td></tr>
+<tr><td>Keeps pieces of chain history</td><td>✓</td><td>✓</td><td>—</td><td>—</td></tr>
+<tr><td>Can earn new coins</td><td>—</td><td>✓</td><td>✓</td><td>—</td></tr>
+<tr><td>Checks everything itself, trusts nobody's node</td><td>✓</td><td>✓</td><td>—</td><td>—</td></tr>
+<tr><td>Needs your wallet key on the machine</td><td>—</td><td>—</td><td>—</td><td>✓</td></tr>
+<tr><td>Paid for storing files today</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+</table></div>
+<div class="grid" style="margin-top:12px">
+ <div class="card"><h3>Node only</h3><p class="mut">You give disk, internet and an always-on computer. You get your own verified copy and a stronger network. <b>You earn nothing</b> today.</p></div>
+ <div class="card"><h3>Node + miner</h3><p class="mut">You also give processor time and about 2.3 GB of memory. Rewards go straight to the address you type in. The machine needs no wallet key.</p></div>
+ <div class="card"><h3>Miner only</h3><p class="mut">Lighter to set up, but <b>you trust the other node</b>. It prepares your work, so a dishonest one could waste it or pay someone else. Use a node or pool you know.</p></div>
+ <div class="card"><h3>Wallet only</h3><p class="mut">Send and receive. No running costs. It asks a public node for balances and history, and earns nothing.</p></div>
+</div></section>
+
+<section id="calc"><h2>Cost and reward calculator</h2><div class="card">
+<div class="ask">
+ <div><label for="c-role">I will run</label><select id="c-role"><option value="node">Node only</option><option value="mine" selected>Node + miner</option><option value="miner">Miner only</option></select></div>
+ <div><label for="c-watt">Power used, watts</label><input id="c-watt" inputmode="decimal" value="90"></div>
+ <div><label for="c-hours">Hours a day</label><input id="c-hours" inputmode="decimal" value="24"></div>
+ <div><label for="c-price">Your price per kWh</label><input id="c-price" inputmode="decimal" value="0.15"></div>
+ <div><label for="c-hr">Your speed, hashes a second</label><input id="c-hr" inputmode="decimal" value="10000"></div>
+ <div><label for="c-hw">Hardware you must buy</label><input id="c-hw" inputmode="decimal" value="0"></div>
+</div>
+<p class="small mut">The numbers filled in are examples, change them. Power: a Raspberry Pi is roughly 7 W, an old laptop 30 W, a desktop 90 W (check yours with a plug meter). Speed: we measured 2,536 H/s on 1 core and 9,995 H/s on 4 cores of an ARM server with 2 GB mining memory; the light mode does about 119 H/s per core. Money amounts are in your own currency.</p>
+<ul class="facts">
+ <li><b>Electricity</b><span id="c-cost"></span></li>
+ <li><b>Possible reward</b><span id="c-vey"></span></li>
+ <li><b>How often</b><span id="c-freq"></span></li>
+ <li><b>To cover the power</b><span id="c-even"></span></li>
+ <li><b>Network right now</b><span id="c-net">asking a node&hellip;</span></li>
+</ul>
+<p class="notice">An estimate from this moment, not a promise. More miners means less for each. VEY may be worth nothing.</p></div></section>
+
+<section><h2>When and how you are paid</h2><div class="card tscroll"><table>
+<tr><th>How you mine</th><th>Payment</th></tr>
+<tr><td>On your own node</td><td>The whole reward of a block you find goes to your address in that block. Visible after 3 blocks. No minimum.</td></tr>
+<tr><td>Through a pool</td><td>Each block the pool finds pays the recent workers directly, by share of work. The pool never holds coins. A node runs a pool only if its operator turns it on.</td></tr>
+<tr><td>Storing files</td><td><span class="pill">DESIGN</span> not available, earns 0 today. See <a href="storage.html">how it would pay</a>: daily proof, payout every 7 days from 0.1 VEY to your address.</td></tr>
+</table></div>
+<p class="small mut">Under the proposed storage price, each GB of disk that actually holds paid pieces would earn about 6 VEY a year. How much of your disk gets filled depends on people paying for storage, which nobody does today.</p></section>
+
+<section><h2>What you need</h2><div class="card"><ul>
+<li><b>Memory:</b> mining in full mode needs about 2.3 GB free.</li>
+<li><b>Disk:</b> the chain is small today and grows. Archive pieces are capped at 2 GB unless you change it.</li>
+<li><b>Internet:</b> always on. A public address helps others connect to you, but is not required.</li>
+<li><b>Money and keys:</b> a node or miner needs only a receiving address. Never put your recovery phrase on a server.</li>
+</ul></div>
+<p class="small mut">The numbers behind this page: <a href="https://github.com/aegisai-sol/veylon-site/blob/main/docs/ECONOMICS.md">how new coins and fees add up over 1, 5, 10 and 20 years</a>.</p></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('operators.html'); veyFooter(); veyRenderLiveDoors(document.getElementById('vey-live-doors'));
+const $ = id => document.getElementById(id), num = id => Math.max(0, parseFloat($(id).value.replace(',', '.')) || 0);
+const nf = (v, d) => v.toLocaleString('en-US', {maximumFractionDigits: d === undefined ? (v >= 100 ? 0 : v >= 1 ? 2 : 4) : d});
+let NET = null;
+function calc() {
+  const role = $('c-role').value, hours = Math.min(24, num('c-hours')), cost = num('c-watt') * hours / 1000 * num('c-price');
+  $('c-hr').disabled = role === 'node';
+  $('c-cost').textContent = nf(cost) + ' a day, ' + nf(cost * 30) + ' a month' + (num('c-hw') ? ', plus ' + nf(num('c-hw')) + ' once for hardware' : '');
+  if (role === 'node') { $('c-vey').textContent = '0 VEY. Running a node is not paid.'; $('c-freq').textContent = 'Never.'; $('c-even').textContent = 'It cannot: this role has no income today.'; return; }
+  const hr = num('c-hr');
+  if (!NET) { $('c-vey').textContent = $('c-freq').textContent = $('c-even').textContent = 'Needs live network numbers.'; return; }
+  if (!hr || !hours) { $('c-vey').textContent = '0 VEY'; $('c-freq').textContent = 'Never.'; $('c-even').textContent = 'It cannot.'; return; }
+  // your part of all work x the reward of each block x blocks per day (10 s target)
+  const share = hr / (NET.hr + hr), perDay = share * NET.reward * 8640 * hours / 24, wait = 10 / share * 24 / hours;
+  $('c-vey').textContent = 'about ' + nf(perDay) + ' VEY a day (' + nf(share * 100, 1) + ' % of all work if you join)' + (share > 0.5 ? '. That is more than half of all mining: such a miner can rewrite recent blocks, and this number will fall as others join.' : '');
+  $('c-freq').textContent = 'on average one block every ' + (wait < 120 ? nf(wait, 0) + ' seconds' : wait < 7200 ? nf(wait / 60, 0) + ' minutes' : wait < 172800 ? nf(wait / 3600, 1) + ' hours' : nf(wait / 86400, 0) + ' days') + '. Luck varies a lot.';
+  $('c-even').textContent = 'one VEY would have to be worth at least ' + (cost / perDay).toPrecision(2) + ' in your currency. Nobody can promise any value.';
+}
+async function live() {
+  try {
+    const s = await veyApi('/api/status'), h = s.network_hashrate || {};
+    NET = {hr: (h.cpu || 0) + (h.gpu || 0), reward: Number(s.next_subsidy) / 1e9};
+    $('c-net').textContent = 'about ' + nf(NET.hr, 0) + ' hashes a second in total, ' + nf(NET.reward) + ' VEY per block (live, block ' + Number(s.height).toLocaleString('en-US') + ').' + (NET.hr < 100000 ? ' The network is very small: one good computer changes these numbers a lot.' : '');
+  } catch (e) { $('c-net').textContent = 'No node reachable, so no reward estimate.'; }
+  calc();
+}
+['c-role', 'c-watt', 'c-hours', 'c-price', 'c-hr', 'c-hw'].forEach(i => $(i).addEventListener('input', calc)); calc(); live();
+</script>
+</body></html>

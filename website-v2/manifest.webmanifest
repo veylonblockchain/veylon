@@ -1,0 +1,24 @@
+{
+  "id": "./",
+  "name": "Veylon Blockchain",
+  "short_name": "Veylon",
+  "description": "Veylon wallet, explorer, .vey domains and tokens. Keys are created and kept on your device.",
+  "start_url": "./wallet/",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0618",
+  "theme_color": "#120A2E",
+  "icons": [
+    {"src": "assets/logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "assets/logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "assets/logo-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    {"src": "assets/logo-mono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "monochrome"}
+  ],
+  "shortcuts": [
+    {"name": "Wallet", "url": "./wallet/"},
+    {"name": "Explorer", "url": "./explorer.html"},
+    {"name": ".vey domains", "url": "./wallet/#domains"},
+    {"name": "Tokens", "url": "./wallet/#tokens"}
+  ]
+}

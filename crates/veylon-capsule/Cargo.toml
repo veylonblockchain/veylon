@@ -1,0 +1,15 @@
+[package]
+name = "veylon-capsule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Testnet prototype: Veylon Capsule (small sites and tasks held by pooled nodes)"
+
+[dependencies]
+veylon-crypto.workspace = true
+serde.workspace = true
+hex.workspace = true
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch", "stable"] }
+
+[dev-dependencies]
+wat = "1"

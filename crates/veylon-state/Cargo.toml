@@ -1,0 +1,19 @@
+[package]
+name = "veylon-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-proof.workspace = true
+veylon-pow.workspace = true
+veylon-storage = { path = "../veylon-storage" }
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+
+[features]
+# rehearsal only: a "next node version" with one extra dummy QIP deployment (scripts/rehearsal-mainnet.sh)
+rehearsal-qip = []

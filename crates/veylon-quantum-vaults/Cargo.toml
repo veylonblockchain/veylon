@@ -1,0 +1,13 @@
+[package]
+name = "veylon-quantum-vaults"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native L1 post-quantum crypto-agile automated vaults and intents (ML-DSA-65 + SLH-DSA)"
+
+[dependencies]
+fips204.workspace = true
+fips205.workspace = true
+blake3.workspace = true
+serde.workspace = true
+zeroize.workspace = true

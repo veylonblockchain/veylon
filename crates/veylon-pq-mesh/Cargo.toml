@@ -1,0 +1,21 @@
+[package]
+name = "veylon-pq-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Veylon PQ-Mesh v1: 4-layer post-quantum and AI-resistant decentralized P2P mesh"
+
+[dependencies]
+veylon-crypto.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+argon2.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+sha2 = "0.10"
+thiserror = "2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "time", "sync"] }

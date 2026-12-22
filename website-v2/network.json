@@ -1,0 +1,126 @@
+{
+  "testnet": {
+    "id": "testnet-v3",
+    "chain_id": "veylon-testnet-v3",
+    "status": "public-test-node",
+    "label": "TESTNET v3 (faucet)",
+    "warning": "coins have NO value",
+    "address_prefix": "veyt1",
+    "rpc_port": 8545,
+    "genesis": "dev/testnet-v3-genesis.json",
+    "genesis_hash": "d3dce4f93a748afa8ca4cda924dc7813713688b734aa5d711b5031ad946943dd",
+    "endpoints": [
+      "https://veylon-gcp.fthelper.app/testnet"
+    ],
+    "seeds": [
+      "wss://veylon-gcp.fthelper.app/testnet/p2p/ws"
+    ],
+    "note": "Test coins have no value. No uptime promise; the test chain can be reset. Testnet v2 was retired on 2026-12-15.",
+    "local_endpoints": [
+      "http://127.0.0.1:19545",
+      "http://127.0.0.1:9545/testnet",
+      "http://127.0.0.1:8545"
+    ],
+    "endpoints_live": true
+  },
+  "mainnet": {
+    "id": "mainnet",
+    "chain_id": "veylon-mainnet",
+    "status": "live",
+    "label": "MAINNET (genesis 2026-12-12 10:12 UTC / 12:12 EET)",
+    "warning": "real value",
+    "address_prefix": "vey1",
+    "rpc_port": 9545,
+    "endpoints": [
+      "https://veylon-gcp.fthelper.app"
+    ],
+    "seeds": [
+      "https://veylon-gcp.fthelper.app",
+      "wss://veylon-gcp.fthelper.app/p2p/ws"
+    ],
+    "genesis_hash": "0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0",
+    "params": {
+      "target_block_s": 10,
+      "slow_start": "6 months linear",
+      "half_life": "4 years",
+      "premine": 0,
+      "dev_fee": 0,
+      "cap_vey": 1000000000
+    },
+    "modules_off": [
+      "federated bridge deposits / withdrawals: bridges_enabled=true but NO relayer committee and NO Ethereum/Solana lock contracts exist at genesis, so deposits/withdrawals are rejected until both exist",
+      "PoS staking (scaffold only)",
+      "tokens / Forge L2 UI",
+      "DEX UI",
+      "RWA",
+      "GPU algorithm"
+    ],
+    "launch_tba": false,
+    "genesis_recompute": "veylon-node mainnet-genesis --launch-time-ms 1797070320000",
+    "launch_utc": "2026-12-12T10:12:00Z",
+    "launch_time_ms": 1797070320000,
+    "genesis_time_ms": 1797070320000,
+    "mainnet_genesis_hash": "0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0",
+    "version": "3.0.9",
+    "shielded_enabled": true,
+    "evm_enabled": true,
+    "bridges_enabled": true,
+    "bridge_committees": 0,
+    "staking": "scaffold-only",
+    "modules_on": [
+      "transparent PoW (QV-RAM v1, CPU), ML-DSA-65 accounts, 0 premine",
+      "shielded transactions: enabled at genesis; consensus uses the Winterfell STARK v2 proof system (proof_system veylon-stark-v2-rp128), which is NOT zero-knowledge and NOT externally audited; the zero-knowledge property is unverified; a v3-zk prover exists in code but is NOT in consensus and needs a QIP / coordinated upgrade; Veylon is NOT private by default",
+      "EVM (EvmDeploy / EvmCall) - NOT externally audited",
+      ".vey domains",
+      "HTLC atomic swaps (SHA-256 / HASH160 / BLAKE3) - NOT externally audited",
+      "built-in PPLNS pool, pruned / light / archive nodes"
+    ],
+    "audit_disclosure": "Shielded transactions, EVM and bridges/HTLCs are enabled at mainnet genesis WITHOUT an external third-party security audit. High risk: bugs may cause loss of funds. Use small amounts.",
+    "note": "Mining and transactions are refused before 2026-12-12T10:12:00Z (launch gate); nodes, RPC and P2P run before that.",
+    "modules_partial": [
+      "public seeds use wss:// (classical TLS at the edge), not pq://; the post-quantum transport (pq://) exists in the node code for direct peer links",
+      "EVM transactions must carry value 0 for now (fees paid in VEY)",
+      "bridges_enabled=true but 0 relayer committees and no Ethereum/Solana lock contracts: bridge deposits / withdrawals are rejected",
+      "VRC tokens exist in the code, but the tokens / Forge L2 UI is off",
+      "web wallet: scans shielded notes and builds shielded payments (STARK proof, not zero-knowledge); .vey registration spends from the transparent account; unshield, EVM and HTLC are CLI only; no wallet builds a transparent Transfer while shielded transactions are enabled",
+      "Windows bundle tested under Wine only (no native Windows test yet); no macOS build",
+      "state_root is not in block headers yet, so light-client account proofs are not trustless yet"
+    ],
+    "not_built_yet": [
+      "AI sentinel",
+      "offline-first mode",
+      "DoS / Sybil / eclipse test suite",
+      "external human security audit of shielded / EVM / bridges / HTLC"
+    ],
+    "proof_system": "veylon-stark-v2-rp128",
+    "firewall_note": "If WebSocket (wss) is blocked, add --bootnode https://veylon-gcp.fthelper.app and the node syncs over plain HTTPS.",
+    "seeds_updated_utc": "2026-12-20T01:46:54Z",
+    "pq_seed_envelope": "seeds.pq.json",
+    "seed_signing_pubkey": "scripts/seed-pubkey.txt"
+  },
+  "release": {
+    "tag": "v3.0.9",
+    "version": "3.0.9",
+    "base": "downloads/",
+    "manifest": "downloads/release-manifest.json",
+    "checksums": "downloads/SHA256SUMS.txt",
+    "checksums_sig": "downloads/SHA256SUMS.txt.mldsa65.sig",
+    "update_list": "downloads/updates.json",
+    "update_list_sig": "downloads/updates.json.mldsa65.sig",
+    "android_list": "downloads/android.json",
+    "android_list_sig": "downloads/android.json.mldsa65.sig"
+  },
+  "whitepaper": {
+    "html": "whitepaper.html",
+    "pdf": "Veylon-Whitepaper-v3.0.3.2.pdf",
+    "version": "3.0.3",
+    "revision": "2026-12-12"
+  },
+  "pq_signature": {
+    "algorithm": "ML-DSA-65",
+    "context": "Veylon/SeedRegistry/v1",
+    "public_key": "de983fe52ba3d807d4a4f6ce522a122d180db9afe5ee3968a50839db0a5ba651bdd613a3a6c75e9402bac24cacb8de97510dab3d71b9ca2885ff9843c5d4e901049e18fdb5199c674ae520076478d441132dd7a45a37dc247c7d895607340d69a13b64779afcc3f59c4133694fca97a391b95f480950d44766ee2b999761322eff8b86a83041e5d3f4bbb1e093bc5777c2ecd118c06be114fa7a82e41717744e432fa365397f8aab34ec7beb9de35c3137476862d0af468fdb57a6e725dfda6e5d32ad98cb2c28ac018a34ab4377a8d3228abc4002040052a4ee6fa3b63041d1bfd261495049c017d6e40532c3d158288f43af667ad46d230e96aedcfdeec6ec45afddc359afeff83abda4fbe5a79ad03c6c26edb0b8f087fae47f74a086a8991a9b472d1324547fecfd54d3a1c231da89582fca7c2238936c40f7245fd415024a688095391d71f463dedcb21e886bb6104e0a82647644c85cb7da1db6f27ac038585cfa39e0376c9807f384e78767633f03daff2bdd197ef36702f7e0bb7579e77fcdc83ca410d8116fa404ab2de0ffd221cb074feba83d04c5250f7f52332020d25e44eeec75f7f44d4c58b096025d7491dbb04d440ed39ca448a0bcd25421ac5b9686b5482cdb99525ab5a8ee1379a41ec36282e53859a9b0b22d6085512258508566046362aa0d2b04b7b4e6b39f410faa8fd9e4d491cf9bbbb5d83fbcfaf7ccb1895360ca54baf84a056b49bc042c087e474ec097a4b5434d465e8bf4e81869417a644ecd8e61b6465a2cf9f4c99e94cf9f804a63d2c5043c76aa3c21ebc1ef8d14f36dd8df02deb47836448d75c57bddec911444c8c38ecf50f0dcd85a6ae01e009aa5b185ec21f7b5c5c34de1e794abfc3965e6f7368a72c2a947a10ad7e4e06d530acde6165fd8e93ebe90340a1029f09cb1d2474eba4e4729a52c57d2b2559b342dcfe6d9dae700e574717eb17c0cfff98e984bd680a4a1432525e3e4c3ab37b44b6880c3abd19812c0234d5ca90e81a14ab15ab827e1a92fb5ba28c6afc19ef0ad614fe34ae400ac1c6eddd2c8491d676d1b418fb9292ac778eece8a1a033bad778becb3940a3fd8d9acb4d38605e01cda3e28529db98cf66cd3b59fedbb76982da8694e00da1059b03899ecff952957870a5f718e708086f799396363803b08deaeb9acd0b58fd186196a5ab44e3f1a17a9844a4afbef05bd8e7ef0aa59135d212613150bd5ffd5922dac7efef3583787d8c1b05ae5b30877624cbc52df7462d90a02f472daa440afb9783b5e2cbe15058fcf4cc2f296465416ea1728b1b3a8d13833da18afed43f3e2343d0401767006e2e8269bf3c34006611eefdb1af3909c3e68535037b5e080747276414468f90558ef5e98b2a3478890e0f12c897db9929e8b01b08a10bc1675fd9713834e13f9c4a10852503d84a2b0707c72655e85049784236224c725e0e7b15d5074e97976c77e87938091ea656195c7f424a20697d315f0b3ccc326a98b89e473fff804ab019ba86b8a27b1227498161527d3310f8e8b870155eac7944159e2d0d23063cf1e435978cf121e543115f64adab00a0be6303f9cf21a1879c2c75423abe917f429cedcdab8eb336dac4d7ffa7c0bd9c14c62f4e92d556270448f682af7d7f156dc5b533a04b3e92edd68567826ecff480298df5e69c7b74e8930867fbb364d609789b3c4d533fbc9562d4a68ac5d007c8a800a548647b35cbf30aece391906d1686ff995a09e965d4e783515c0b8838a965023958f48a5cb28c8c525d47e00cab0d1edb371aea449045662a9f80fc082b6921c92bc66ee7bbbbf1840421ab7d8b2faa10d6afc979b49c1b9a15fc481192a7081e7ae4c1ae811d3de285a0bbf318385f682b46814b2fecca59a1b0be6354d3b936cadc0232b5a77ba7309d45feebc7abbe63e2c43ef4a84b4a8118de9d2a63d5590620412be88969e36ac34fb6bb225e4e97821d3ee149fa628eeb0e55fb44ce08e9230e2248e0a38250070d992b03129713cef6c3ad485833da3dc3291c042c21793388b49779d0cc8d73c512f7f1322173b53a1a52f6ec21430a265dd233959c50b78ee5868acf80e1a4169c50effa8f48cc03d92105c181ce98806f7734175e6e7c2f04c0e9b65a36eb0cc28ce9091750aeb2023dc8ea0d06628a6c76ecf17060579b62122f3b403c25f976bca861d1d36c9e75044b01a1dcab9f6fa41b822f63bda0a955ba1d8e8e7c03a98e0cffdff95921fd562a4d03eae5b61537900f7b8d894e7e1e87eb6b68adba7201c51e4abd20b57c125a3c4a7ef667e0be2370365fbaf0317b619fd7d56457fbd3370879a24189aa3f0774302ba34d04ab923d3ffe82cee522bc7646d58c6ada44cf4acea8bddac975b6da028247ffab1b7cafceb900e2f62c3ac75fa931e993340912a105875d4682c6791cb8593ecd93cfa7e96aff1e5d171f7d747d541adc600de886c6d95d8353a1c876e843c6f9a677524c443b4506d253dd42113482ff403751527bc42ae8be4df3514c03d64617902bda85837aa626ae07c71ab4a8fd8481266007564c0fae05fa7e5e18b2486777e485405c0a3ea45081ac0fdb0035cb311220b10b65f8a0a2805d94ae11714da90ded22047b1e9e346b85c89cfc04d84431edacedf7b26cbe62f8836eda297bde6f74c6f2dacd5ea33ecfb5b688ab9686e5ff754a8e109656f0654643f12dc71758872e9e9b3fb037aee2de0d31eba1b8f9eb8f3b679f9dac2",
+    "payload_blake3": "34ed9c92e2b574f12fc6f809e4ab633b9a74b8495bc30f46c30de1e4446790c5",
+    "signature": "7e2c9b4803c1261ec87c3ed196d880a198142b7ad4eb6927e155330eca60e6da909206e3f297b92991353dcacaf83b633787e929af2c513412bac690d7bbc16b632f3d7a9eafe55d0a55ec2652368ff13b02e60c14fa03d7d5cb4450514ab6013124c163a9e8af05e7ec8db3b3ef52f2335576ae1f0c70616eede5d3a0cd56a937539660e4705bf6c16ec5dc24c0bc30a0af429d5cbe0ca2d8d2c31c997e592d76bae49dfac06429dda330a5c3828347a33d1900699c6fe01ff2abf2a567959379f3905243f60966bc1fe6ee2d48ed0219301a5aedad6cb2f73ad716b4e93174f30043750dba43bf66accab40d30220e1fbf592ebdf4c9e5b72df92c4aa4ba29e88e4ed2126d47d0b81069b3bad536d365de128f7b8ca997e8eebd4624be4732548e3c49101f72bdcdb835d0ed357741bffdf5a660420519127e7a3331825c3ae70337cc748e88d3408c6d1197833431f921996f70fa1837277ceea359a46f066630bfcb0bf04643f44a1e2731eaeadba87814c4d95bfdf24c73dfb9d4412d19a007a8e729a1870cbead1c3785b123dbfd3f6273c68961d820c78de8d2a98c7fbc6a24a38673ba91cdcd25805c8c85cd9a64cbb2f3911547b184486d1f74019e158fc18b9c53a760c885ea5350fa10668dbbaa322196d39d205f9cdedfed3da7dab082dad768dcf99fa63656ad56fea5c18542702a2a5b397ac24c6730fe72a60af370053127fc551ce5ced4b1a39ac1cf67ecbad3ed56ac71df762d3255b955cd8d4a05118577ee998e96feca9a475d2fafdfe848ef60e62e369ac6e1139ae3accdd6890a453530626a4e2b8d7c59821879c97e3898b2b0970397ab86c0f124160d94d3ef840581fbbec22d82539ca23c61d51c1a91b29db59c42cd15e4dd043e9d8068011a9dd1b0691e61645e788024a3e04c2d284fe97078948b32c3d1a9b4a5b19402b45b2f2a5d320929b9f72297dfa03611e06b48b2e89f064086932bab9c72bbb77cca9f888f8a35f5ef7568aa87bed99a1feb80287e10217afdc1fc97e4abdd06a15c3f6ff5763cf848013d2fbcfa47f8939361827f408b6c0a163446e5920a1e8cd7ec7063b5ab560bd050782021ff946678b6c2086ae1db42fb73daa817982001fd1a53fb5186afb96a2c50cac0ea510af83041833e7e9a01bcaa482a1e85e831f38a48c016ab15c9e5a63a1595bc118b8861a8e08a29829e177840f19c7b777af48e328ed0cbe5e2d92fa924311e91b1c97dc45a442840729aedd5ed85aab610154007d08841f8cf8098e40b50580945c21aba8e57224840069d911de0ce655fd735333e74d294b1f746085294176728d9ed376a0bbd4d3018bb04adcf1630b2064dd4b4e445e881cdaedf25e2561a432c432e212b2b257aed2976a99873830038afa845239bc4b7fc6348ad18858fd4269ef3d09004b991eb08a8dce466b86e952d50777201f513001ecf9a78d504cec7646aa2420ab598d1d111e0bd6864b783912bf593e0838fa482299439bd8a4c5ad63cdca5aadb3613088caef5a6e5e7c0806165106edb7617667b1850ba08f4a2a9a79494a0312036e4ca78fc62a9abdd955f1470b7bf11aad07dae0b3bdccc61b29aa1fb20d53753d887049bc2094c7dcf1ae11391039740918d1eee9a8b9d42e2a30e99b88b692a715ac10b363538d59b80fcd1e68b70d1885dbcf0e8c5b09bc0161920e90550cbdad2c06442a13081cf0f99368cbeb93e62d84d1e4c332d86ad939ff3fe975c650556be6f969182783f6c335935f80b2e9106b81b3525111cd3f4fae1e9c5603e84b2f0c6dd8f951fb08ca742ffc5fd3dc4cde9e1ce95fac6e40f3d2079c915d337cef0453c8f125c01ee0add8a7125cea5f26a7f02cfec12524b5c5c975b01451c9beb8f485d687961b9a5382978d12d8323a056ee77c55eb495c893bf485db2baa3d92c08fdb42f25afa9fb36bb5c7a1f9954cbaad46c860fbac0a7b0882616c2861c2f5fe3076123f0c54231cd856e0f238d49ccabd6f2e313686da43523186fe986995e128911c78c700de978a11c29b600a7e7b3b0b8f4199d03be598b538bec894ba545b2ebca6bb7dfbc3f159a0e184a6e6d055f8b2f96c61662a1419fa48e75b576e3c4db085997fe2e34e743d12351f4745dd6b2c80ef454f988b5f99949059bc7ce324fe9c45c275e356c3a51efc8586658b318ae0ad552606d1c864a019882e903cdcfad20095deb101f3c817006fa9ce07d03a50117f64386fe82f23d7c28ea821d6708a951d25b98cfea8e81082e8004aee16145ad833437405a7e14c9cbf23b3332fbb1ac753e9c61c5bceeb9da0c3a80df45ee9e594f0c36fd193f7556a85a973f9abe1379542c11fa130741b129259e8553491aff5d2a8ee088be6b8fd61addfacc1b9075f2a86a26bb7ec4197bbd60935cbbbe60a3d71823b6ee89da6407cade4ab35c1b240757af6fd1b39bba62487ec82a017b405f52c42e4806e74a4ca968432ce973782206a13aee5a4101fa4b2d69e40a267f57760c517179eb60cfa481592ae7ab125538a531c6a61dd28416effb052b49b991319e258ad1b0d0ffe2a6d466dfc0428ca7151daedef2da95b08a309578167e617c99521e6a29f08cdac8b3f6a057ea0f550300c40b7bfc457e4e2b4b843089e0247edf968bd341f7f516b30647dfe163af126ab655cc8f3ef3522348443616a932afcb2d80e58aa7050a8deb8d227204e1c76203a0be898035647c3f0fd64b9eab912671af0fffe7c1461d553dd85fa83faeca1c42e9425cc739866f3a282b60b09312777d3e0e4edd0f361cf9d19620748538d4beeff56f8edcbb3769090c0f3767e987b21499603292262efc71982ed047a599995b37c7e50f05fd6def694342ba67c1ba6c6cf142df08ac44714032effed322228700628ebe78edecccc2608dc1f160e6ed3cc7365dffac2089c85510f47e3aaad82c59ed01bd9546b1aba7ad83f53728ab4b434cab01639466961421a001d09b7262d3eced818c75e626e2e7b36054dbfec7eb804de5de539fd359fb84f96fdd68c722fd398bb0de23ffe9dcb099ef0a0e507daef919f103ee1d83d14ffed7ced70c6310e9c053ba9d6403c364f68c6ad03c487be7efb3f9b9c078bdbf64295e8ce9f56842737538fecd59dcec6fe8bfd950bb83d1818108fbc5cc95cda39844c4a1a63b5e686683af6725d688e5d8ee69b405c6495229c75fd32607b1139f322c4f3bad6b3a47359ef71f2ee504aeeed3bb3b1347562aae122a8e57bd8cdc0861811ba97b5a255d6caedf3015b01ac9d238224462ab3114b26494f2e7514d2f443bab7cb4b6b7e1aa8067d4d8704f1fd5b63e2f21416a1567b6a87499052e97393a05eebd036a87ac548738adb92fd55eaf60621576baea79ab0e95e6ce5b7dd6c8938b102892798eacba4ca1fe246f7be34cbed4e20699f0e7185569b0e0aecc6603471bb888aaf6c10661724d69f161f3ff140c62ee69cf9310f3ab50ceb87904b3320ed17a2b5e9e4d5cd9dadf9bc63a74bd5c0300ca406b2fb43bd6a5946a9875cb8bb3ec7fc3a75770f185ee77a912cdfabedcc3efb5322ca7e80f9f0016143c30c2aa28654426527fa7619d0453aae52e08d76f09312da2fb2a176820558b40ba6331bc5cca8097d74e0edd591b897ccd390a243be98acd198334c691c8f38ac785648b859126852a30ce2b2746a4db5b2dc2933249fb8490a8a6609ab62bda916a51bb6a32d15233ab18df5da0d49d3c301449ba952e0923156bb5b984d2c80cc7f509aeba4f53156752c432f17ca63568c0fbe9a1a0d794079fea40704be9786f86c63637d3cb64244cfe62ba9641b862c8620bd25b8b319df28625e6ac634129f0c0e0d97d04c5be1818862507b3f61babe8a0bc7003c11923bcce5ca08f800775e0f2a78083934e84f9480aab1b11626c6951aca1def9388c54109bb5d25fd3c1194c0f573aad21a1579abe70254017a3a0ffadda58777dc6507b8605ee32884b9d1a954cf3a517e4736b0c65a33e560b656333ca0a1bf6e45858ac63d62ef416670fb2b8f4abd25fed3142dcc3c54fdc7c4335b82eed977ae1c872d560c587a02367dea19b34b5164b33306dcef657f2990f7e6e6705f7d9d8396f98f89be7cdfb9a9a20e5c32107e4aedca0e4fe50d1c319dd2a22abbc433e7a74d974945bf10d87f39422a60732d8faf13dc6a81a955a5ddad135abafcde3ef33305a843b345950cf9adf12782708325b6c4150c5ba97b8465574d7eca194cc5f0317f8907ae8cc79f137e6bfd888e302dcbdc50f4f8af153c43dd9f95967b55fab22171d8d323d7281e0b73fc241cca837752e898989098ebdb5462e198e13476da9a7ef5342a662a39432f2193e8703382c5303d160549edfb4d4392c190db67f7b16abe367fda4caa9161c62d90b0a9a3c90f043eab0977bc2fe1727f6e3fb46d53970b68fc15a180d09336abdbea241635403b10e6c20e63aacf7d424f93e86131e597987502881603b2663b39171df1a14c2a3d01b62db37b1dc2694aa2f5a751b1587ac82553871909e658a86f8352ad052e3aaa51a1a664fa60801267881848acbea0e88c3f8072e88b7c7468d97a3e936cce1406667ba0000000000000000000000000000000000000000000000000000080c1116191d"
+  }
+}

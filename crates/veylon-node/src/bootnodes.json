@@ -1,0 +1,8 @@
+[
+  {
+    "addr": "wss://veylon-gcp.fthelper.app/p2p/ws",
+    "operator": "public door",
+    "region": "not published",
+    "genesis_hash": "0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0"
+  }
+]

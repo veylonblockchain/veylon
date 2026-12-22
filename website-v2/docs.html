@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Docs: Veylon Blockchain</title><meta name="description" content="Veylon Blockchain: post-quantum proof-of-work Layer 1 blockchain. v3.0.13: Post-quantum PoW Layer 1, VeilOS, Cross-Chain Tools, and Hybrid P2P Mesh."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Docs: Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum proof-of-work Layer 1 blockchain. v3.0.13: Post-quantum PoW Layer 1, VeilOS, Cross-Chain Tools, and Hybrid P2P Mesh."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+
+<div class="hero" style="padding-bottom:10px"><h1>Docs</h1><p class="lead">Start in plain language, go as deep as you like. Open <b>More &#9662; Developer Mode</b> for the developer and AI-agent reference.</p></div>
+<section><h2>Whitepaper</h2><div class="card hl"><h3>Veylon Blockchain Whitepaper</h3><p class="mut">Full L1 &rarr; L2 &rarr; L3 specification: post-quantum cryptography, QV-RAM v1 mining, VeilOS holographic capsules (80-byte anchor), a 60/40 storage-reward design (built and tested, not live on mainnet), 12-chain Cross-Chain Tools, Hybrid P2P Mesh, and honest security disclosures.</p><div class="row"><a class="btn" href="whitepaper.html">Read online</a><a class="btn sec" href="Veylon-Whitepaper-v3.0.3.2.pdf" download>Download PDF (older edition)</a><a class="btn sec" href="technology.html">Plain-English Tech</a><a class="btn sec" href="compare.html">Compare</a></div></div></section>
+<section><h2>Quick start</h2><div class="grid">
+ <div class="card"><h3>Just a wallet</h3><p class="mut">Open the <a href="wallet/">web wallet</a>, choose a password, save your recovery key. On a phone: add it to your home screen.</p></div>
+ <div class="card"><h3>Run a node / mine</h3><p class="mut">Get the latest apps from <a href="download.html">Download</a>, unpack and run Install.cmd (Windows) or ./install.sh (Linux).</p></div>
+ <div class="card"><h3>Create a token</h3><p class="mut">Wallet &rarr; Tokens &rarr; Create. Costs 0.1 VEY on mainnet: 0.05 to the Genesis Treasury, 0.05 to the miner, nothing burned (test coins on the public testnet, from the <a href="dev/">Developer Mode</a> faucet). See <a href="forge.html">Forge</a>.</p></div>
+</div></section>
+<section><div class="card"><h3>Node not syncing behind a firewall or proxy?</h3><p class="mut">Add <code>--bootnode SEED</code> (any <code>https://</code> address in <a href="seedlist-mainnet.json">seedlist-mainnet.json</a>) to <code>veylon-node init</code> and the node syncs over plain HTTPS. With an explicit proxy, use the <a href="downloads/veylon_https_relay.py" download>HTTPS relay</a>. Steps: <a href="https://github.com/aegisai-sol/veylon-site/blob/main/docs/PUBLIC-NODE-VPS-GUIDE.md">node guide</a>.</p></div></section>
+<section><h2>Holographic storage</h2><div class="card"><p>Your node can keep verified, coded pieces of the chain history, so the network survives even if all known doors fall, as long as enough computers hold the pieces. Any 4 of 6 pieces are enough. <a href="holographic.html">What it gives, why it matters and how to turn it on</a>.</p></div></section>
+<section><h2>Network facts</h2><div class="card tscroll"><table>
+ <tr><th>Testnet v3</th><td>chain id <code>veylon-testnet-v3</code>, genesis <code>d3dce4f93a748afa8ca4cda924dc7813713688b734aa5d711b5031ad946943dd</code> (<a href="dev/testnet-v3-genesis.json">file</a>), addresses <code>veyt1...</code>, one public node with a faucet, blocks on demand, coins have no value. Testnet v2 was retired on 2026-12-15.</td></tr>
+ <tr><th>Mainnet</th><td>live, chain id <code>veylon-mainnet</code>, genesis time 2026-12-12T10:12:00Z (<code>1797070320000</code> ms, 12:12 EET), genesis <code>0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0</code> (recompute: <code>veylon-node mainnet-genesis --launch-time-ms 1797070320000</code>), addresses <code>vey1...</code>, port 9545, 10 s target. Shielded and EVM are on; bridge code is on but no committee is registered, so no bridge moves coins on mainnet.</td></tr>
+ <tr><th>Supply</th><td>1,000,000,000 VEY cap, no premine, dev fee 0; 1 VEY = 10<sup>9</sup> base units. No external audit yet, no exchange lists VEY yet. Facts for coin trackers as a file: <a href="coin.json"><code>coin.json</code></a></td></tr>
+ <tr><th>Cryptography</th><td>ML-DSA-65 (FIPS 204), SLH-DSA-SHAKE-128s (FIPS 205, activation by miner vote), ML-KEM-768 (FIPS 203), BLAKE3</td></tr>
+ <tr><th>Known limits</th><td>Shielded transactions are not zero-knowledge yet. EVM and bridges/HTLCs are new: high risk; no bridge committee is registered. P2P transport is classical TLS; the CLI keystore is encrypted (Argon2id + AES-256-GCM), like the web wallet. Review and audit status: <a href="review.html">Security</a>.</td></tr>
+</table></div></section>
+<section class="adv" id="api"><h2>Node API</h2><div class="grid two">
+ <div class="card"><h3>REST (GET unless noted)</h3><pre>/api/status            chain, height, difficulty, hashrate, deployments
+/api/genesis           genesis document
+/api/blocks/latest?limit=N
+/api/block/&lt;height|hash&gt;
+/api/tx/&lt;hash&gt;          pending / committed + confirmations
+/api/scan?from=H&amp;limit=N  compact blocks for wallet scanning
+/api/account/&lt;account-id&gt;
+/api/tokens            /api/tokens/&lt;account-id&gt;   /api/rollups
+/api/supply  /api/supply/circulating  /api/supply/total  /api/supply/max (plain numbers for coin trackers)  /api/modules  /api/peers  /api/mining
+POST /api/submit       signed transaction JSON
+GET  /api/veilos/status   VeilOS L2 status &amp; ML-DSA-65 capabilities
+POST /api/veilos/anchor   ML-DSA-65 verified 80-byte HoloBoundaryAnchor
+POST /api/veilos/share    ML-DSA-65 verified VeyFS share ticket
+POST /api/veilos/domain   ML-DSA-65 verified .vey domain record
+POST /api/mesh/signal     WebRTC P2P rendezvous signaling
+POST /api/mining          local computer only (403 from elsewhere)
+GET  /metrics          Prometheus</pre></div>
+ <div class="card"><h3>JSON-RPC 2.0 (<code>POST /rpc</code>)</h3><pre>curl -s -X POST http://127.0.0.1:8545/rpc \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"veylon_status"}'</pre>
+ <p class="small mut">Methods: <code>rpc_methods</code>, <code>veylon_status</code>, <code>veylon_getGenesis</code>, <code>veylon_getBlock</code>, <code>veylon_getLatestBlocks</code>, <code>veylon_getTx</code>, <code>veylon_getAccount</code>, <code>veylon_getTokens</code>, <code>veylon_getTokenBalances</code>, <code>veylon_getRollups</code>, <code>veylon_getSupply</code>, <code>veylon_getModules</code>, <code>veylon_getPeers</code>, <code>veylon_getMining</code>, <code>veylon_submitTx</code>. Batches up to 50 calls.</p></div>
+</div></section>
+<section class="adv" id="agents"><h2>AI agents</h2><div class="card">
+ <p>Machine-readable discovery: <a href="agent.json"><code>/agent.json</code></a> (endpoints, chain ids, CLI commands, network status, permissions).</p>
+ <div class="notice" style="margin:12px 0"><b>Security boundary.</b> A connected AI agent can only (1) read public chain data and (2) operate a node, wallet or miner the same way a person would, through the public RPC/REST API and the CLI on the computer it runs on. It <b>cannot</b> modify chain code, consensus rules or other nodes, and it cannot execute code remotely. This is enforced by the architecture, not by policy: there are zero admin keys, no remote-execution or code-upload endpoint exists, mining control is accepted only from the same computer, every transaction must carry a valid post-quantum signature, and protocol upgrades happen only through a QIP plus 90% miner signalling.</div>
+ <pre># an agent driving Veylon on its own machine (mainnet: real value; to experiment use the public testnet, see dev/api.html)
+veylon-node status --rpc 127.0.0.1:9545
+veylon-wallet --network mainnet --wallet agent.json new        # agent's own keys, local file
+veylon-wallet --rpc 127.0.0.1:9545 --wallet agent.json balance
+veylon-wallet --rpc 127.0.0.1:9545 --wallet agent.json send --to vey1... --amount 0.01 --wait
+curl -s -X POST 127.0.0.1:9545/rpc -d '{"jsonrpc":"2.0","id":1,"method":"veylon_getLatestBlocks","params":[5]}'</pre>
+ <p class="small mut">Keep agent wallets small: anyone (or any agent) with a wallet file can spend from it.</p></div></section>
+<section class="adv"><h2>Source &amp; governance</h2><div class="card"><p class="mut">Rust workspace with 29 crates (<code>veylon-node</code>, <code>veylon-wallet</code>, <code>veylon-miner</code>, <code>veylon-chain</code>, <code>veylon-crypto</code>, ...). The source code is open under the Apache License 2.0: <a href="https://github.com/veylonblockchain/veylon" rel="noopener">github.com/veylonblockchain/veylon</a> (there is no external audit yet). Also public: the signed release packages with their SHA-256 list and ML-DSA-65 signatures (<a href="download.html">Download</a>), the genesis hash and the live node API. Changes to consensus follow the QIP process with BIP9-style activation (2016-block window, 90% threshold).</p></div></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('docs.html'); veyFooter();</script>
+
+</body></html>

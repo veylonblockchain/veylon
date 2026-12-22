@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Developer Mode (TESTNET) | Veylon Blockchain</title>
+<meta name="theme-color" content="#f59e0b">
+<link rel="icon" type="image/svg+xml" href="test-icon.svg">
+<link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="dev.css">
+</head>
+<body class="dev" data-dev="1">
+<main class="wrap">
+ <h1>Developer environment (Testnet)</h1>
+ <p>A separate test network (<code>tVEY</code>), with its own wallet and its own keys. Coins here have <b>no real value</b>. Entering Developer Mode switches all Veylon apps (Launchpad, VeilOS, OmniSwap, SuperApp) to Testnet safely.</p>
+ <div class="kpi" id="kpi">
+  <div><b id="k-chain">&hellip;</b><span>chain</span></div>
+  <div><b id="k-height">&hellip;</b><span>block height</span></div>
+  <div><b id="k-last">&hellip;</b><span>last block</span></div>
+  <div><b id="k-faucet">&hellip;</b><span>faucet balance (test)</span></div>
+ </div>
+ <p class="small mut" id="k-msg">Blocks are produced on Veylon Testnet Mesh with 1-click free tVEY faucet grants.</p>
+ <div class="grid" style="margin-top:14px">
+  <a class="card" href="../launchpad.html"><span class="testbadge"><img src="test-icon.svg" alt=""><b>TEST</b></span><h3>L2 Launchpad (VeyTokens)</h3><p class="mut small">Test Fair Launch bonding curves &amp; Custom Token Studio with free tVEY.</p></a>
+  <a class="card" href="../veilos/"><span class="testbadge"><img src="test-icon.svg" alt=""><b>TEST</b></span><h3>VeilOS Holographic OS</h3><p class="mut small">AES-256-GCM encrypted L2 blobs &amp; .vey HoloGate on Testnet.</p></a>
+  <a class="card" href="../market.html"><span class="testbadge"><img src="test-icon.svg" alt=""><b>TEST</b></span><h3>OmniSwap P2P Market</h3><p class="mut small">12-ecosystem dual-hash HTLC atomic swaps &amp; orderbook.</p></a>
+  <a class="card" href="../superapp/"><span class="testbadge"><img src="test-icon.svg" alt=""><b>TEST</b></span><h3>SuperApp Wallet</h3><p class="mut small">Post-quantum ML-DSA-65 wallet &amp; live transparency strip.</p></a>
+  <a class="card" href="faucet.html"><h3>Testnet Faucet</h3><p class="mut small">Free 25 tVEY every 10 minutes to any vey1 address.</p></a>
+  <a class="card" href="explorer.html"><h3>Testnet Explorer</h3><p class="mut small">Blocks, transactions, accounts and active modules.</p></a>
+  <a class="card" href="tools.html"><h3>L2 &middot; Developer Tools</h3><p class="mut small">Full Testnet L2/L3 capability overview &amp; quick launchers.</p></a>
+  <a class="card" href="api.html"><h3>API &amp; docs</h3><p class="mut small">Node RPC API, command line, QIPs, and developer references.</p></a>
+ </div>
+ <section>
+  <h2>What runs where (v3.0.13)</h2>
+  <div class="tscroll"><table>
+   <tr><th>Part</th><th>Testnet (here)</th><th>Mainnet</th></tr>
+   <tr><td>L1 PoW Chain, ML-DSA-65 Wallet &amp; Explorer</td><td><span class="pill live">running</span></td><td><span class="pill live">running</span></td></tr>
+   <tr><td>1-Click Testnet Faucet (25 tVEY / 10m)</td><td><span class="pill live">running</span></td><td><span class="pill">disabled (HTTP 403)</span></td></tr>
+   <tr><td>L2 Veylon Launchpad (Fair Launch + Custom Studio)</td><td><span class="pill warn">test arena, play coins</span></td><td><span class="pill">read-only</span></td></tr>
+   <tr><td>VeilOS Holographic L2 Storage &amp; .vey HoloGate</td><td><span class="pill warn">demo shell, endpoints answer</span></td><td><span class="pill warn">endpoints answer, 0 records</span></td></tr>
+   <tr><td>12-Ecosystem OmniSwap P2P HTLC Market</td><td><span class="pill warn">test arena, no relayer</span></td><td><span class="pill">read-only</span></td></tr>
+   <tr><td>Live Protocol Transparency &amp; Hybrid P2P Mesh</td><td><span class="pill live">running</span></td><td><span class="pill live">running</span></td></tr>
+  </table></div>
+ </section>
+</main>
+<script src="../assets/site.js" data-root="../" data-net="testnet"></script>
+<script src="dev.js"></script><script src="home.js"></script>
+</body>
+</html>

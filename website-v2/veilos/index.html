@@ -1,0 +1,793 @@
+<!doctype html>
+<html lang="en" class="veilos-root">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data: https:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*; manifest-src 'self'; object-src 'self' blob:; frame-src 'self' blob: https: http://127.0.0.1:* http://localhost:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0B0618">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="VeilOS">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>VeilOS — Veylon Holographic Virtual Desktop</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./veilos.css?v=3.0.14">
+  <link rel="stylesheet" href="./veilos-shell.css?v=3.0.14">
+  <link rel="stylesheet" href="../assets/dev-light.css?v=3.0.14">
+  <script src="../assets/devmode-boot.js?v=3.0.14"></script>
+  <link rel="stylesheet" href="../assets/transparency.css?v=3.0.14">
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <a href="../home.html" target="_top" class="veilos-exit-btn" aria-label="Back to Veylon website">&larr; Veylon</a>
+      <button type="button" class="brand brand-btn" id="btn-show-desktop" title="Show Virtual Desktop">
+        <img src="./assets/logo-512.png" alt="Veylon official logo" width="30" height="30">
+        <span class="brand-name">VeilOS</span>
+        <span class="badge-l3">L3</span>
+      </button>
+      <div class="net-switch" role="group" aria-label="Network selector">
+        <button type="button" class="net-btn on" data-net="mainnet" id="net-mainnet">Mainnet</button>
+        <button type="button" class="net-btn" data-net="testnet" id="net-testnet">Testnet</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button type="button" class="vault-pill" id="btn-vault-key" title="Sync your encrypted holographic files across any device">
+        <span class="vault-ico" aria-hidden="true">&#128273;</span>
+        <span id="vault-key-label">Vault Key</span>
+      </button>
+      <div class="status-pill" id="live-status-pill" title="Live Veylon node /api/status">
+        <i class="dot warn" id="live-dot" aria-hidden="true"></i>
+        <span id="live-net-label">veylon-mainnet</span>
+        <span class="sep">|</span>
+        <span id="live-height" class="mono">Height --</span>
+        <span class="sep hide-sm">|</span>
+        <span id="live-peers" class="mono hide-sm">Peers --</span>
+      </div>
+      <button type="button" class="icon-btn" id="btn-refresh-net" title="Refresh live chain status" aria-label="Refresh status">&#8635;</button>
+      <a class="icon-btn hide-embed" href="../superapp/index.html" title="Back to Veylon SuperApp">SuperApp</a>
+    </div>
+  </header>
+
+  <section class="hologate-bar" aria-label="Veylon .vey Decentralized Domain Address Bar">
+    <form class="hg-form" id="hologate-form" novalidate>
+      <div class="hg-input-wrap">
+        <span class="hg-proto mono" aria-hidden="true">vey://</span>
+        <input
+          type="text"
+          id="hologate-input"
+          class="hg-input mono"
+          placeholder="welcome.vey, cinema.vey, docs.vey, gallery.vey, market.vey"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-label="Enter a .vey domain address"
+        >
+        <button type="submit" class="btn pri sm hg-go" id="btn-hologate-go">Go</button>
+      </div>
+      <div class="hg-actions">
+        <button type="button" class="btn sm hg-copy" id="btn-hologate-copy" title="Copy direct #vey:// share link">Copy #vey:// Link</button>
+        <div class="hg-quorum" id="hologate-quorum-badge" title="HoloGate 2-of-3 multi-node ML-DSA-65 quorum verifier">
+          <i class="dot warn" id="hg-quorum-dot" aria-hidden="true"></i>
+          <span id="hg-quorum-text">Checking nodes&hellip;</span>
+        </div>
+      </div>
+    </form>
+    <div class="hg-chips" role="list" aria-label="Quick .vey domains">
+      <button type="button" class="hg-chip" data-vey="welcome.vey">welcome.vey</button>
+      <button type="button" class="hg-chip" data-vey="cinema.vey">cinema.vey</button>
+      <button type="button" class="hg-chip" data-vey="docs.vey">docs.vey</button>
+      <button type="button" class="hg-chip" data-vey="gallery.vey">gallery.vey</button>
+      <button type="button" class="hg-chip" data-vey="market.vey">market.vey</button>
+    </div>
+  </section>
+
+  <!-- Hidden global file picker shared by Desktop + Upload, Dock + Upload, and Gallery + Upload -->
+  <input type="file" id="holo-global-upload-input" multiple accept="image/*,video/*,audio/*,.pdf,.md,.txt,.json,*/*" hidden>
+
+  <!-- Global Drag & Drop Overlay -->
+  <div class="drop-overlay hidden" id="desktop-drop-overlay" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <img src="./assets/logo-512.png" alt="Veylon" width="64" height="64">
+      <h2>Drop files to upload holographically</h2>
+      <p>Encrypted in memory (AES-256-GCM) &middot; Split into holographic shards &middot; Stored directly on Veylon nodes (zero local storage)</p>
+    </div>
+  </div>
+
+  <main class="desktop-stage" id="desktop-stage">
+    <!-- VIRTUAL DESKTOP WALLPAPER & ICONS -->
+    <section class="vdesktop" id="virtual-desktop" aria-label="VeilOS Virtual Desktop">
+      <div class="vd-hero">
+        <div class="vd-hero-left">
+          <img class="vd-logo" src="./assets/logo-512.png" alt="Veylon official logo" width="54" height="54">
+          <div>
+            <h1 class="vd-title">VeilOS Virtual Desktop</h1>
+            <p class="vd-sub">Zero local storage &mdash; drop any photo, video, audio, or document to encrypt in memory and store holographically on the Veylon network.</p>
+          </div>
+        </div>
+        <div class="vd-hero-stats">
+          <div class="vd-stat">
+            <span class="label">Active Network</span>
+            <strong class="cyan-txt" id="vd-net-badge">Mainnet</strong>
+          </div>
+          <div class="vd-stat">
+            <span class="label">Holographic Files</span>
+            <strong id="vd-file-count">0</strong>
+          </div>
+          <button type="button" class="btn pri vd-upload-cta" id="btn-vd-hero-upload">+ Upload File</button>
+        </div>
+      </div>
+
+      <!-- Live Upload Progress Strip on Desktop -->
+      <div class="holo-progress hidden" id="desktop-upload-progress" role="status" aria-live="polite">
+        <div class="holo-progress-top">
+          <strong id="desktop-progress-label">Encrypting &amp; uploading...</strong>
+          <span class="mono small" id="desktop-progress-pct">0%</span>
+        </div>
+        <div class="holo-progress-track">
+          <div class="holo-progress-fill" id="desktop-progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="vd-icon-grid" role="grid" aria-label="Desktop Shortcuts">
+        <button type="button" class="vd-icon vd-icon-upload" id="vd-ico-upload">
+          <span class="vd-ico-badge pri">&#43;</span>
+          <span class="vd-ico-label">+ Upload</span>
+          <span class="vd-ico-sub">Photo, Video, File</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="veyfs" data-vd-filter="all">
+          <span class="vd-ico-badge violet">&#128193;</span>
+          <span class="vd-ico-label">My Files</span>
+          <span class="vd-ico-sub" id="vd-count-all">All Holographic</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="veyfs" data-vd-filter="photo">
+          <span class="vd-ico-badge cyan">&#128247;</span>
+          <span class="vd-ico-label">Photos</span>
+          <span class="vd-ico-sub" id="vd-count-photo">0 Photos</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="veyfs" data-vd-filter="video">
+          <span class="vd-ico-badge pink">&#127916;</span>
+          <span class="vd-ico-label">Videos</span>
+          <span class="vd-ico-sub" id="vd-count-video">0 Videos</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="media">
+          <span class="vd-ico-badge ok">&#9654;</span>
+          <span class="vd-ico-label">Media Player</span>
+          <span class="vd-ico-sub">HSRS Streaming</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="crosschain">
+          <span class="vd-ico-badge cyan">&#128279;</span>
+          <span class="vd-ico-label">Cross-Chain</span>
+          <span class="vd-ico-sub">12 Ecosystems</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="site">
+          <span class="vd-ico-badge violet">&#127760;</span>
+          <span class="vd-ico-label">HoloGate (.vey)</span>
+          <span class="vd-ico-sub">Decentralized Web</span>
+        </button>
+
+        <button type="button" class="vd-icon" data-vd-open="market">
+          <span class="vd-ico-badge warn">&#9878;</span>
+          <span class="vd-ico-label">Market</span>
+          <span class="vd-ico-sub">VEY P2P &amp; Treasury</span>
+        </button>
+      </div>
+
+      <!-- Recent Holographic Files Strip directly on the Virtual Desktop -->
+      <div class="vd-recent" id="vd-recent-section">
+        <div class="vd-recent-head">
+          <div>
+            <strong>Recent on Holographic Network</strong>
+            <span class="small muted" id="vd-sync-status">Connecting to live node...</span>
+          </div>
+          <div class="vd-recent-actions">
+            <button type="button" class="btn sm" id="btn-vd-refresh">Refresh</button>
+            <button type="button" class="btn sm" id="btn-vd-open-all">Open Gallery &rarr;</button>
+          </div>
+        </div>
+        <div class="holo-gallery vd-recent-grid" id="vd-recent-grid"></div>
+      </div>
+    </section>
+
+    <!-- WINDOW 0: HoloGate .vey Decentralized Site & Gallery Viewer -->
+    <section class="win" id="win-site" data-app="site" aria-label="HoloGate .vey Browser">
+      <div class="win-bar" data-drag="win-site">
+        <div class="win-title">
+          <span class="win-dot cyan"></span>
+          <strong id="site-win-title">welcome.vey</strong>
+          <span class="tag" id="site-kind-tag">Website</span>
+          <span class="tag preview">HoloGate</span>
+        </div>
+        <div class="win-actions">
+          <button type="button" class="btn sm" id="btn-site-fullscreen" title="Toggle full-view decentralized site">Full View</button>
+          <button type="button" class="win-btn" data-max="win-site" title="Toggle expand">&#9633;</button>
+          <button type="button" class="win-btn" data-close-win="win-site" title="Back to Desktop">&#10005;</button>
+        </div>
+      </div>
+      <div class="win-body">
+        <div class="site-stage" id="site-stage"></div>
+        <details class="tech" id="site-tech-details">
+          <summary>HoloGate Verification &amp; Anchor Details</summary>
+          <div class="site-tech-grid mono small" id="site-tech-body"></div>
+        </details>
+      </div>
+    </section>
+
+    <!-- WINDOW 1: My Files — Holographic Gallery & Upload -->
+    <section class="win" id="win-veyfs" data-app="veyfs" aria-label="My Files Holographic Gallery">
+      <div class="win-bar" data-drag="win-veyfs">
+        <div class="win-title">
+          <span class="win-dot violet"></span>
+          <strong>My Files</strong>
+          <span class="tag">Holographic AES-256-GCM</span>
+          <span class="tag" id="veyfs-net-tag">Mainnet</span>
+        </div>
+        <div class="win-actions">
+          <button type="button" class="win-btn" data-max="win-veyfs" title="Toggle expand">&#9633;</button>
+          <button type="button" class="win-btn" data-close-win="win-veyfs" title="Back to Desktop">&#10005;</button>
+        </div>
+      </div>
+      <div class="win-body">
+        <div class="holo-top-bar">
+          <button type="button" class="btn pri holo-upload-btn" id="btn-gallery-upload">+ Upload Photo, Video or File</button>
+          <div class="holo-top-actions">
+            <button type="button" class="btn sm" id="btn-gallery-sync">Refresh Node</button>
+            <button type="button" class="btn sm" id="btn-gallery-vault">Sync Another Device</button>
+            <button type="button" class="btn sm" id="btn-share">Share</button>
+          </div>
+        </div>
+
+        <div class="holo-filters" role="tablist" aria-label="Filter files by type">
+          <button type="button" class="hf-btn on" data-filter="all">All <span class="hf-count" id="hf-count-all">0</span></button>
+          <button type="button" class="hf-btn" data-filter="photo">Photos <span class="hf-count" id="hf-count-photo">0</span></button>
+          <button type="button" class="hf-btn" data-filter="video">Videos <span class="hf-count" id="hf-count-video">0</span></button>
+          <button type="button" class="hf-btn" data-filter="audio">Audio <span class="hf-count" id="hf-count-audio">0</span></button>
+          <button type="button" class="hf-btn" data-filter="doc">Documents <span class="hf-count" id="hf-count-doc">0</span></button>
+        </div>
+
+        <div class="holo-progress hidden" id="gallery-upload-progress" role="status" aria-live="polite">
+          <div class="holo-progress-top">
+            <strong id="gallery-progress-label">Encrypting &amp; uploading...</strong>
+            <span class="mono small" id="gallery-progress-pct">0%</span>
+          </div>
+          <div class="holo-progress-track">
+            <div class="holo-progress-fill" id="gallery-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="veyfs-banner">
+          <div>
+            <span class="label">Holographic Vault Owner &middot; Live Node Storage</span>
+            <code class="mono hash-sm" id="veyfs-root-hash">Initializing vault...</code>
+          </div>
+          <span class="pill ok" id="holo-node-badge">Live Holographic Mesh</span>
+        </div>
+
+        <div class="share-panel hidden" id="share-panel">
+          <div class="card-row"><strong id="share-title">Share</strong><span class="pill" id="share-rpc-badge">Checking node...</span><button type="button" class="win-btn" id="share-close">&#10005;</button></div>
+          <form class="share-form" id="share-form"><input id="share-addr" type="text" placeholder="vey1@friend-name or address" autocomplete="off" required><button type="submit" class="btn pri sm">Add</button></form>
+          <ul class="share-list" id="share-list"></ul>
+          <div class="small muted" id="share-rpc-note">Live node queries use /api/veilos/shares (ML-DSA-65 verified).</div>
+        </div>
+
+        <!-- Visual Holographic Gallery Grid -->
+        <div class="holo-gallery" id="holo-gallery"></div>
+
+        <!-- Hidden compatibility hooks for legacy listeners -->
+        <div class="hidden" aria-hidden="true">
+          <div id="veyfs-path">/root</div>
+          <div id="veyfs-list"></div>
+          <button type="button" id="btn-new-folder"></button>
+          <input type="file" id="veyfs-file-input">
+        </div>
+
+        <div class="anchor-card hidden" id="veyfs-anchor-card">
+          <div class="card-row">
+            <strong>Holographic Anchor &amp; Shard Receipt</strong>
+            <span class="pill ok" id="anchor-file-size">0 B</span>
+          </div>
+          <div class="meta-grid">
+            <div><span class="label">File</span><strong id="anchor-file-name">--</strong></div>
+            <div><span class="label">L1 Footprint</span><strong class="cyan-txt">80 bytes (Fixed)</strong></div>
+            <div><span class="label">Holographic Shards</span><strong id="anchor-shards">--</strong></div>
+            <div><span class="label">Encryption</span><strong>AES-256-GCM + RLNC</strong></div>
+          </div>
+          <div class="mono code-box" id="anchor-hex">--</div>
+          <div class="shard-bar" id="anchor-shard-map" aria-label="RLNC Holographic shard distribution"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- WINDOW 2: Media Player -->
+    <section class="win" id="win-media" data-app="media" aria-label="Media Player">
+      <div class="win-bar" data-drag="win-media">
+        <div class="win-title"><span class="win-dot cyan"></span><strong>Media Player</strong><span class="tag">HSRS Streaming</span></div>
+        <div class="win-actions">
+          <button type="button" class="win-btn" data-max="win-media" title="Toggle expand">&#9633;</button>
+          <button type="button" class="win-btn" data-close-win="win-media" title="Back to Desktop">&#10005;</button>
+        </div>
+      </div>
+      <div class="win-body">
+        <div class="hg-channel-banner hidden" id="media-channel-banner">
+          <div>
+            <strong class="mono" id="media-channel-name">cinema.vey</strong>
+            <span class="small muted"> &middot; Decentralized Video Channel &middot; HSRS Streaming</span>
+          </div>
+        </div>
+        <div class="toolbar">
+          <label class="btn pri sm file-btn">Open Media<input type="file" id="media-file-input" accept="video/*,audio/*" multiple hidden></label>
+          <button type="button" class="btn sm" id="mp-files-btn">My Files</button>
+          <button type="button" class="btn sm" id="mp-list-toggle">Up Next</button>
+        </div>
+        <div class="doc-pick hidden" id="mp-pick" aria-label="Your audio and video files"></div>
+        <div class="mp-layout">
+          <div class="mp-main">
+            <div class="player-shell" id="mp-drop">
+              <video id="hsrs-video" playsinline preload="metadata"></video>
+              <canvas id="mp-viz" class="mp-viz hidden" width="640" height="200"></canvas>
+              <div class="player-empty" id="media-empty">
+                <img src="./assets/logo-512.png" alt="Veylon" width="48" height="48">
+                <p>Tap any video or audio in My Files, or drop MP4, WebM, MP3, or WAV here.</p>
+              </div>
+            </div>
+            <div class="mp-now mono small" id="mp-title">Nothing playing</div>
+            <div class="mp-scrub">
+              <span class="mono small" id="mp-cur">0:00</span>
+              <input type="range" id="media-seek" min="0" max="1000" value="0" aria-label="Seek">
+              <span class="mono small" id="mp-dur">0:00</span>
+            </div>
+            <div class="mp-controls">
+              <button type="button" class="mp-btn" id="mp-prev" title="Previous">&#9198;</button>
+              <button type="button" class="mp-btn" id="mp-back" title="Back 10 seconds">-10</button>
+              <button type="button" class="mp-btn mp-play" id="mp-play" title="Play or pause">&#9654;</button>
+              <button type="button" class="mp-btn" id="mp-fwd" title="Forward 10 seconds">+10</button>
+              <button type="button" class="mp-btn" id="mp-next" title="Next">&#9197;</button>
+              <button type="button" class="mp-btn" id="mp-mute" title="Mute">&#128266;</button>
+              <input type="range" id="mp-vol" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+              <select id="mp-speed" aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>
+              <button type="button" class="mp-btn" id="mp-pip" title="Picture in Picture">PiP</button>
+              <button type="button" class="mp-btn" id="mp-full" title="Fullscreen">&#9974;</button>
+            </div>
+          </div>
+          <aside class="mp-list" id="mp-list"><div class="label">Up Next</div><ol id="mp-queue"><li class="muted small">Your playlist is empty.</li></ol></aside>
+        </div>
+        <details class="tech">
+          <summary>Technical details</summary>
+          <div class="mono small" id="media-range-label">Shard 0 / 0</div>
+          <div class="card-row"><span class="small">Sharing cache</span><span class="mono cyan-txt" id="swarm-cap-label">128 MB</span></div>
+          <input type="range" id="swarm-cap-slider" min="32" max="1024" step="32" value="128" aria-label="Sharing cache MB">
+          <div class="small muted">Cached pieces: <b id="swarm-droplets">0</b> &middot; 64-byte proof checks &middot; 0 bytes on L1</div>
+        </details>
+      </div>
+    </section>
+
+    <!-- WINDOW 3: PQ Document Reader -->
+    <section class="win" id="win-docs" data-app="docs" aria-label="Reader">
+      <div class="win-bar" data-drag="win-docs">
+        <div class="win-title">
+          <span class="win-dot ok"></span>
+          <strong>Reader</strong>
+          <span class="tag">Any file &middot; view, edit, delete</span>
+        </div>
+        <div class="win-actions">
+          <button type="button" class="win-btn" data-max="win-docs" title="Toggle expand">&#9633;</button>
+          <button type="button" class="win-btn" data-close-win="win-docs" title="Back to Desktop">&#10005;</button>
+        </div>
+      </div>
+      <div class="win-body">
+        <div class="toolbar">
+          <label class="btn pri sm file-btn">
+            Open file
+            <input type="file" id="doc-file-input" hidden>
+          </label>
+          <button type="button" class="btn sm" id="doc-files-btn">My Files</button>
+          <button type="button" class="btn sm" data-doc-preset="arch">Welcome Guide</button>
+          <button type="button" class="btn sm" data-doc-preset="econ">How VEY Works</button>
+        </div>
+        <div class="toolbar doc-actions" id="doc-actions">
+          <button type="button" class="btn sm hidden" id="doc-edit">Edit</button>
+          <button type="button" class="btn pri sm hidden" id="doc-save">Save to network</button>
+          <button type="button" class="btn sm hidden" id="doc-cancel">Cancel</button>
+          <button type="button" class="btn sm hidden" id="doc-download">Download</button>
+          <button type="button" class="btn sm hidden" id="doc-delete">Delete</button>
+          <span class="small muted" id="doc-status" role="status" aria-live="polite"></span>
+        </div>
+        <div class="doc-pick hidden" id="doc-pick" aria-label="Your files"></div>
+
+        <div class="doc-meta" id="doc-title-bar">VeilOS Holographic L2/L3 Architecture</div>
+        <div class="doc-viewer" id="doc-viewer"></div>
+        <iframe class="pdf-frame hidden" id="doc-pdf-frame" title="PDF Viewer"></iframe>
+      </div>
+    </section>
+
+    <!-- WINDOW 4: VEY Market -->
+    <section class="win" id="win-market" data-app="market" aria-label="VEY Market and Genesis Treasury">
+      <div class="win-bar" data-drag="win-market">
+        <div class="win-title">
+          <span class="win-dot warn"></span>
+          <strong>VEY Market</strong>
+          <span class="tag preview">Local Preview</span>
+        </div>
+        <div class="win-actions">
+          <button type="button" class="win-btn" data-max="win-market" title="Toggle expand">&#9633;</button>
+          <button type="button" class="win-btn" data-close-win="win-market" title="Back to Desktop">&#10005;</button>
+        </div>
+      </div>
+      <div class="win-body">
+        <div id="vey-transparency-mount"></div>
+        <div class="card">
+          <div class="card-row">
+            <strong>Test orderbook &amp; OmniPay (design preview, not integrated)</strong>
+            <div>
+              <a class="btn small" href="../launchpad.html" target="_blank" rel="noopener">Veylon Launchpad</a>
+              <a class="btn small" href="../market.html" target="_blank" rel="noopener">Full Market Hub</a>
+              <a class="btn small" href="../tools.html" target="_blank" rel="noopener">Cross-Chain Tools</a>
+              <button type="button" class="btn small" id="veilos-live-mkt-refresh">Refresh</button>
+            </div>
+          </div>
+          <div id="veilos-live-mkt-list">Loading live orders from active node...</div>
+        </div>
+      
+        <div class="treasury-strip">
+          <div class="t-tile">
+            <span class="label">Storage nodes share</span>
+            <strong class="ok-txt">design only</strong>
+          </div>
+          <div class="t-tile">
+            <span class="label">Genesis Treasury</span>
+            <strong class="cyan-txt">domains 100%</strong>
+          </div>
+          <div class="t-tile">
+            <span class="label">L1 VEY burn</span>
+            <strong class="violet-txt">never</strong>
+          </div>
+          <div class="t-tile">
+            <span class="label">Last trade</span>
+            <strong class="mono" id="mkt-ticker">no trades yet</strong>
+          </div>
+        </div>
+
+        <p class="notice-sm"><strong>Status: test arena.</strong> There are no real orders and no prices. Orders are not yet signed or escrowed on layer 1, so the main network does not accept them. Open the Market page to try the flow with test coins.</p>
+
+        <div class="market-grid">
+          <div class="book-col">
+            <div class="book-head"><span>Price</span><span>Size (VEY)</span><span>Side</span></div>
+            <div class="book-rows" id="mkt-asks"></div>
+            <div class="book-mid mono" id="mkt-spread">Spread: $0.0010</div>
+            <div class="book-rows" id="mkt-bids"></div>
+          </div>
+
+          <div class="order-form"><a class="btn pri full" href="../market.html">Open the Market test arena</a></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- WINDOW 5: Cross-Chain Tools Suite (L2/L3) -->
+    <section class="win" id="win-crosschain" data-app="crosschain" aria-label="Cross-Chain Tools">
+      <div class="win-bar" data-drag="win-crosschain">
+        <div class="win-title">
+          <span class="win-dot cyan"></span>
+          <strong>Cross-Chain</strong>
+          <span class="tag">12 Ecosystems</span>
+          <span class="tag preview">Zero Custody</span>
+        </div>
+        <div class="win-actions">
+          <button type="button" class="win-btn" data-max="win-crosschain" title="Toggle expand">&#9633;</button>
+          <button type="button" class="win-btn" data-close-win="win-crosschain" title="Back to Desktop">&#10005;</button>
+        </div>
+      </div>
+      <div class="win-body">
+        <p class="notice-sm" id="cc-honest"><strong>What is real here:</strong> Quantum Check only reads the address you paste. Quantum Shield, Recovery Vault and Atomic Swap build a <em>preview on this device</em>: nothing is sent, locked or anchored on any chain, and the sample addresses are only examples. The bridge between Veylon and other chains is built on the testnet only; on mainnet it is switched off (no bridge committee, no deposits).</p>
+        <div class="cc-tabs" role="tablist" aria-label="Cross-Chain Tools">
+          <button type="button" class="cc-tab on" role="tab" aria-selected="true" data-cc-tab="lens">Quantum Check</button>
+          <button type="button" class="cc-tab" role="tab" aria-selected="false" data-cc-tab="notary">Quantum Shield</button>
+          <button type="button" class="cc-tab" role="tab" aria-selected="false" data-cc-tab="vault">Recovery Vault</button>
+          <button type="button" class="cc-tab" role="tab" aria-selected="false" data-cc-tab="swap">Atomic Swap</button>
+        </div>
+
+        <div class="cc-panel" id="cc-panel-lens">
+          <p class="notice-sm"><strong>OmniLens (Zero-Key Scanner):</strong> Paste any public address across 12 ecosystems to check format, native HTLC support, and quantum public-key exposure. Never asks for private keys.</p>
+          <form class="cc-form" id="cc-lens-form">
+            <div class="cc-row">
+              <label class="field">
+                <span>Blockchain Ecosystem</span>
+                <select id="cc-lens-chain">
+                  <option value="BTC">Bitcoin (BTC)</option>
+                  <option value="ETH">Ethereum (ETH)</option>
+                  <option value="SOL">Solana (SOL)</option>
+                  <option value="POL">Polygon (POL)</option>
+                  <option value="AVAX">Avalanche (AVAX)</option>
+                  <option value="BNB">BNB Smart Chain (BNB)</option>
+                  <option value="TRX">TRON (TRX)</option>
+                  <option value="XRP">XRP Ledger (XRP)</option>
+                  <option value="XLM">Stellar (XLM)</option>
+                  <option value="ZEC">Zcash (ZEC)</option>
+                  <option value="NEAR">NEAR Protocol (NEAR)</option>
+                  <option value="LINK">Chainlink Price Feeds (LINK)</option>
+                </select>
+              </label>
+              <label class="field cc-grow">
+                <span>Public Address (Read-Only)</span>
+                <input type="text" id="cc-lens-addr" class="mono" placeholder="Paste any public address..." autocomplete="off" spellcheck="false" required>
+              </label>
+            </div>
+            <label class="cc-check">
+              <input type="checkbox" id="cc-lens-spent">
+              <span>This address has already sent at least one outbound transaction (public key revealed on-chain)</span>
+            </label>
+            <div class="cc-actions">
+              <button type="submit" class="btn pri sm">Inspect Quantum Risk</button>
+              <button type="button" class="btn sm" id="cc-lens-sample">Try Sample Address</button>
+              <button type="button" class="btn sm" id="cc-lens-to-shield" disabled>Protect with Quantum Shield &rarr;</button>
+            </div>
+          </form>
+          <div class="cc-card hidden" id="cc-lens-result">
+            <div class="card-row">
+              <strong id="cc-lens-chain-name">--</strong>
+              <span class="pill" id="cc-lens-badge">--</span>
+            </div>
+            <div class="meta-grid">
+              <div><span class="label">Atomic Swap Mode</span><strong id="cc-lens-htlc">--</strong></div>
+              <div><span class="label">Native Primitive</span><strong id="cc-lens-primitive">--</strong></div>
+            </div>
+            <p class="small" id="cc-lens-advice">--</p>
+          </div>
+        </div>
+
+        <div class="cc-panel hidden" id="cc-panel-notary">
+          <p class="notice-sm"><strong>OmniNotary ("Quantum Shield"):</strong> Generate a post-quantum <code>ML-DSA-65</code> ownership certificate + 80-byte L1 anchor for any of the 12 chains, payment rails are a design preview and are not integrated.</p>
+          <form class="cc-form" id="cc-notary-form">
+            <div class="cc-row">
+              <label class="field">
+                <span>Foreign Chain</span>
+                <select id="cc-shield-chain">
+                  <option value="BTC">Bitcoin (BTC)</option>
+                  <option value="ETH">Ethereum (ETH)</option>
+                  <option value="SOL">Solana (SOL)</option>
+                  <option value="POL">Polygon (POL)</option>
+                  <option value="AVAX">Avalanche (AVAX)</option>
+                  <option value="BNB">BNB Smart Chain (BNB)</option>
+                  <option value="TRX">TRON (TRX)</option>
+                  <option value="XRP">XRP Ledger (XRP)</option>
+                  <option value="XLM">Stellar (XLM)</option>
+                  <option value="ZEC">Zcash (ZEC)</option>
+                  <option value="NEAR">NEAR Protocol (NEAR)</option>
+                  <option value="LINK">Chainlink Feed (LINK)</option>
+                </select>
+              </label>
+              <label class="field cc-grow">
+                <span>Your Public Address</span>
+                <input type="text" id="cc-shield-addr" class="mono" placeholder="bc1..., 0x..., r..., G..., or Solana address" autocomplete="off" spellcheck="false" required>
+              </label>
+            </div>
+            <div class="cc-row">
+              <label class="field cc-grow">
+                <span>Pay rail (OmniPay, design preview, nothing is paid)</span>
+                <select id="cc-pay-rail">
+                  <option value="SOL">SOL (Solana)</option>
+                  <option value="ETH">ETH (Ethereum)</option>
+                  <option value="BTC">BTC (Bitcoin)</option>
+                  <option value="XRP">XRP (XRP Ledger)</option>
+                  <option value="USDC">USDC (Multi-Chain)</option>
+                  <option value="VEY">VEY (Native)</option>
+                  <option value="CARD">Card / Apple Pay / Google Pay (via Licensed USDC On-Ramp)</option>
+                </select>
+              </label>
+              <div class="cc-badge-slot">
+                <span class="pill" id="cc-pay-badge">Multi-Chain Pool</span>
+              </div>
+            </div>
+            <p class="small muted" id="cc-pay-note"></p>
+            <div class="cc-actions">
+              <button type="submit" class="btn pri sm">Generate Quantum Shield Preview</button>
+            </div>
+          </form>
+          <div class="cc-card hidden" id="cc-notary-out">
+            <div class="small" id="cc-notary-status">--</div>
+            <div class="label">Canonical Wallet Challenge (sign offline in MetaMask / Phantom / Ledger / Xaman)</div>
+            <pre class="mono code-box" id="cc-notary-challenge">--</pre>
+            <div class="label">80-Byte HoloBoundaryAnchor Root Preview</div>
+            <div class="mono code-box" id="cc-notary-anchor">--</div>
+          </div>
+        </div>
+
+        <div class="cc-panel hidden" id="cc-panel-vault">
+          <p class="notice-sm"><strong>HoloVault (Cross-Chain Inheritance / Dead-Man&rsquo;s Switch):</strong> Protects multi-chain recovery instructions with <code>AONT</code> + <code>ML-KEM-768</code> + <code>PqEpochRatchet</code>. Fewer than K shards reveal 0 bits.</p>
+          <form class="cc-form" id="cc-vault-form">
+            <div class="cc-row">
+              <label class="field cc-grow">
+                <span>Vault Label</span>
+                <input type="text" id="cc-vault-label" value="Family Multi-Chain Recovery" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>Heartbeat Interval</span>
+                <select id="cc-vault-days">
+                  <option value="30">30 Days (+7d grace)</option>
+                  <option value="90" selected>90 Days (+7d grace)</option>
+                  <option value="180">180 Days (+7d grace)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Authorized Heirs</span>
+                <select id="cc-vault-heirs">
+                  <option value="1">1 Heir</option>
+                  <option value="2" selected>2 Heirs</option>
+                  <option value="3">3 Heirs</option>
+                  <option value="5">5 Heirs</option>
+                </select>
+              </label>
+            </div>
+            <div class="cc-actions">
+              <button type="submit" class="btn pri sm">Seal Recovery Vault Preview</button>
+              <button type="button" class="btn sm" id="cc-vault-heartbeat">Send Heartbeat (Advance Ratchet)</button>
+            </div>
+          </form>
+          <div class="cc-card hidden" id="cc-vault-out">
+            <div class="card-row">
+              <strong>HoloVault Policy Status</strong>
+              <span class="pill ok" id="cc-vault-state">Sealed</span>
+            </div>
+            <p class="small" id="cc-vault-meta">--</p>
+            <div class="small muted" id="cc-vault-beat-time"></div>
+          </div>
+        </div>
+
+        <div class="cc-panel hidden" id="cc-panel-swap">
+          <div class="cc-oracle-banner">
+            <div>
+              <span class="label">VeyOracle Automatic Pricing</span>
+              <strong id="cc-oracle-status">No trades yet &mdash; awaiting first P2P / Pool settlement</strong>
+            </div>
+            <span class="pill preview">Zero Custody &middot; Dual-Hash HTLC</span>
+          </div>
+          <p class="notice-sm"><strong>OmniSwap:</strong> Native P2P atomic swaps with zero wrapped tokens and zero bridges. Foreign chain locks on <code>SHA-256</code>; Veylon binds on <code>BLAKE3</code> with strict timelock asymmetry (<code>Maker &ge; 2&times; Taker</code>). Chainlink feeds are reference-only.</p>
+          <form class="cc-form" id="cc-swap-form">
+            <div class="cc-row">
+              <label class="field">
+                <span>Foreign Asset</span>
+                <select id="cc-swap-chain">
+                  <option value="BTC">Bitcoin (BTC)</option>
+                  <option value="ETH">Ethereum (ETH)</option>
+                  <option value="SOL">Solana (SOL)</option>
+                  <option value="POL">Polygon (POL)</option>
+                  <option value="AVAX">Avalanche (AVAX)</option>
+                  <option value="BNB">BNB Chain (BNB)</option>
+                  <option value="TRX">TRON (TRX)</option>
+                  <option value="XRP">XRP Ledger (XRP)</option>
+                  <option value="XLM">Stellar (XLM)</option>
+                  <option value="ZEC">Zcash (ZEC)</option>
+                  <option value="NEAR">NEAR (NEAR)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Amount</span>
+                <input type="number" id="cc-swap-amount" step="0.01" min="0.0001" value="0.25" required>
+              </label>
+              <label class="field">
+                <span>Maker Lock (h)</span>
+                <input type="number" id="cc-swap-maker-hrs" min="2" max="48" value="4" required>
+              </label>
+              <label class="field">
+                <span>Taker Lock (h)</span>
+                <input type="number" id="cc-swap-taker-hrs" min="1" max="24" value="2" required>
+              </label>
+            </div>
+            <div class="cc-actions">
+              <button type="submit" class="btn pri sm">Generate Dual-Hash HTLC Preview</button>
+            </div>
+          </form>
+          <div class="cc-card hidden" id="cc-swap-out">
+            <div class="small" id="cc-swap-status">--</div>
+            <pre class="mono code-box" id="cc-swap-hashes">--</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Fullscreen Photo Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="photo-lightbox" role="dialog" aria-modal="true" aria-label="Photo viewer">
+    <div class="lightbox-shell">
+      <div class="lightbox-bar">
+        <div>
+          <strong id="lb-title">Photo</strong>
+          <div class="small muted mono" id="lb-meta">--</div>
+        </div>
+        <div class="lightbox-actions">
+          <a class="btn sm" id="lb-download" download>Download</a>
+          <button type="button" class="btn sm" id="lb-share">Share</button>
+          <button type="button" class="btn sm danger" id="lb-delete">Delete</button>
+          <button type="button" class="win-btn" id="lb-close" aria-label="Close viewer">&#10005;</button>
+        </div>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lb-img" alt="Decrypted holographic photo">
+      </div>
+    </div>
+  </div>
+
+  <!-- Cross-Device Vault Key Modal -->
+  <div class="modal-backdrop hidden" id="vault-key-modal" role="dialog" aria-modal="true" aria-label="VeilOS Vault Key">
+    <div class="modal-card">
+      <div class="card-row">
+        <strong>VeilOS Holographic Vault Key</strong>
+        <button type="button" class="win-btn" id="vault-modal-close" aria-label="Close">&#10005;</button>
+      </div>
+      <p class="small muted">
+        Your files are encrypted in memory with <strong>AES-256-GCM</strong> before leaving your device and stored directly on Veylon holographic nodes. Open VeilOS on any phone or computer with this same Vault Key to instantly access and decrypt all your files.
+      </p>
+      <div class="field">
+        <span>Active Vault Key (Wallet Seed or Passphrase)</span>
+        <div class="vault-input-row">
+          <input type="text" id="vault-key-input" class="mono" autocomplete="off" spellcheck="false" placeholder="Enter your Vault Key or recovery passphrase...">
+          <button type="button" class="btn sm" id="btn-vault-copy">Copy</button>
+        </div>
+      </div>
+      <div class="vault-meta small muted mono" id="vault-owner-preview">Owner ID: --</div>
+      <div class="cc-actions">
+        <button type="button" class="btn pri sm" id="btn-vault-apply">Sync My Files on This Device</button>
+        <button type="button" class="btn sm" id="btn-vault-generate">Generate New Key</button>
+      </div>
+      <div class="small muted" id="vault-modal-status"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="holo-toast hidden" id="holo-toast" role="status" aria-live="polite"></div>
+
+  <nav class="dock" aria-label="VeilOS App Dock">
+    <button type="button" class="dock-btn on" data-open="desktop" id="dock-desktop">
+      <span class="dock-ico">&#9638;</span>
+      <span>Desktop</span>
+    </button>
+    <button type="button" class="dock-btn dock-upload" id="dock-upload">
+      <span class="dock-ico">&#43;</span>
+      <span>Upload</span>
+    </button>
+    <button type="button" class="dock-btn" data-open="veyfs">
+      <span class="dock-ico">&#128193;</span>
+      <span>Files</span>
+    </button>
+    <button type="button" class="dock-btn" data-open="media">
+      <span class="dock-ico">&#9654;</span>
+      <span>Media</span>
+    </button>
+    <button type="button" class="dock-btn" data-open="docs">
+      <span class="dock-ico">&#128196;</span>
+      <span>Reader</span>
+    </button>
+    <button type="button" class="dock-btn" data-open="site">
+      <span class="dock-ico">&#127760;</span>
+      <span>Browse</span>
+    </button>
+    <button type="button" class="dock-btn" data-open="crosschain">
+      <span class="dock-ico">&#128279;</span>
+      <span>Cross-Chain</span>
+    </button>
+    <button type="button" class="dock-btn" data-open="market">
+      <span class="dock-ico">&#9878;</span>
+      <span>Market</span>
+    </button>
+  </nav>
+
+  <script src="../assets/veylon-mesh.js"></script>
+  <script src="./veilos.js?v=3.0.14" defer></script>
+  <script src="./veilos-holo.js" defer></script>
+  <script src="./veilos-media.js?v=3.0.14" defer></script>
+  <script src="./veilos-reader.js?v=3.0.14" defer></script>
+  <script src="./veilos-hologate.js" defer></script>
+  <script src="./veilos-crosschain.js" defer></script>
+  <script src="./veilos-shell.js?v=3.0.14" defer></script>
+  <script src="../assets/transparency.js?v=3.0.14" defer></script>
+</body>
+</html>

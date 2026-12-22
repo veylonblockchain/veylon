@@ -1,0 +1,14 @@
+# Single-machine devnet node (one validator is its own quorum).
+name = "dev0"
+data_dir = "data"
+genesis = "genesis.json"
+p2p_listen = "127.0.0.1:26600"
+rpc_listen = "127.0.0.1:8545"
+bootnodes = []
+validator_key = "keys/dev0.key"
+web_root = "../../website"
+faucet_key = "keys/faucet.key"
+faucet_amount_qvl = 100
+faucet_cooldown_secs = 60
+cors = true
+view_timeout_ms = 3000

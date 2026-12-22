@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src https: http://127.0.0.1:* http://localhost:*; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Capsule test (TESTNET) | Veylon Blockchain</title>
+<meta name="theme-color" content="#f59e0b">
+<link rel="icon" type="image/svg+xml" href="test-icon.svg">
+<link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="dev.css">
+<style>
+.cap-step{margin-top:12px}.cap-step h3{margin:0 0 6px}
+.cap-step input[type=radio]{width:auto;margin:0;flex:none}.cap-step label.cap-row{flex-wrap:nowrap;margin:4px 0}
+.cap-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.cap-row input[type=text],.cap-row input[type=number]{flex:1;min-width:150px;min-height:40px}
+.frags{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0}
+.frag{border:1px solid var(--line2);border-radius:6px;padding:6px 4px;text-align:center;font-size:.72rem;min-height:52px;overflow-wrap:anywhere}
+.frag b{display:block;font-size:.95rem}
+.frag.ok{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.55)}
+.frag.gone{background:rgba(248,113,113,.14);border-color:rgba(248,113,113,.6)}
+.frag.phone{background:rgba(96,165,250,.16);border-color:rgba(96,165,250,.7)}
+.nodes td,.nodes th{padding:5px 3px;font-size:.7rem;white-space:nowrap;overflow-wrap:normal}
+.nodes td:nth-child(2){white-space:normal}
+.nodes button{min-height:30px;min-width:0;padding:2px 6px;font-size:.72rem;white-space:nowrap}
+@media(max-width:560px){.nodes th:nth-child(4),.nodes td:nth-child(4){display:none}}
+.st-healthy{color:#6ee7b7}.st-degraded,.st-rebuilding{color:#fbbf24}.st-unavailable{color:#fca5a5}
+#site-frame{width:100%;height:330px;border:1px solid var(--line2);border-radius:6px;background:#10131a}
+#m1,#m2,#m5{white-space:pre-wrap;overflow-wrap:anywhere}
+#log{max-height:220px;overflow:auto;font-size:.74rem;padding-left:16px}
+</style>
+</head>
+<body class="dev" data-dev="1">
+<main class="wrap" style="max-width:760px">
+ <h1>Capsule test</h1>
+ <p>Upload a small site, open it by name, switch nodes off and watch it come back. The site is cut into <b>8 fragments</b>; <b>any 4</b> rebuild it. Everything here is <b>testnet</b>.</p>
+ <p class="small mut" id="c-avail">Asking the node&hellip;</p>
+
+ <div class="card cap-step" id="s1">
+  <h3>1. Your test name</h3>
+  <p class="small mut">A throwaway test key is made in this browser. It only holds test coins.</p>
+  <div class="cap-row"><button type="button" class="btn sec" id="b-coins">Get test coins</button><span class="small" id="t-balance"></span></div>
+  <div class="cap-row" style="margin-top:8px"><input type="text" id="i-name" maxlength="32" autocapitalize="none" autocomplete="off" spellcheck="false" aria-label="Test name without .vey"><span>.vey</span><button type="button" class="btn" id="b-reg">Register (1 test VEY)</button></div>
+  <p class="small" id="m1" role="status"></p>
+ </div>
+
+ <div class="card cap-step" id="s2">
+  <h3>2. Your small site</h3>
+  <label class="cap-row"><input type="radio" name="src" value="sample" checked> Use the sample shop (has a task inside)</label>
+  <label class="cap-row"><input type="radio" name="src" value="own"> My own files (needs index.html, up to 256 KiB)</label>
+  <input type="file" id="i-files" multiple class="hidden">
+  <div class="cap-row" style="margin-top:8px"><button type="button" class="btn big block" id="b-pub">Publish capsule</button></div>
+  <p class="small" id="m2" role="status"></p>
+ </div>
+
+ <div class="card cap-step" id="s3">
+  <h3>3. Open it by name</h3>
+  <p class="small"><a id="a-open" target="_blank" rel="noopener">Publish first</a></p>
+  <div class="cap-row"><button type="button" class="btn sec" id="b-show">Show it here</button><span class="small mut" id="t-open"></span></div>
+  <iframe id="site-frame" class="hidden" sandbox="allow-scripts" title="The capsule, served from fragments"></iframe>
+ </div>
+
+ <div class="card cap-step" id="s4">
+  <h3>4. Break it and watch</h3>
+  <div class="cap-row"><button type="button" class="btn" data-ctl="stop4">Stop 4 nodes</button><button type="button" class="btn sec" data-ctl="stop5">Stop 5 nodes</button><button type="button" class="btn sec" data-ctl="tamper">Damage a fragment</button><button type="button" class="btn sec" data-ctl="startall">Start all</button></div>
+  <p class="small" id="m4" role="status"></p>
+  <p>Status: <b id="t-status">&ndash;</b> &middot; fragments reachable <b id="t-reach">&ndash;</b></p>
+  <div class="frags" id="frags"></div>
+  <p class="small mut">Blue: a fragment on a phone or browser node. Stopped computer nodes come back by themselves after 5 minutes.</p>
+  <div class="kpi" id="numbers"></div>
+  <div class="tscroll"><table class="nodes"><thead><tr><th>Node</th><th>State</th><th>Frag.</th><th>KB</th><th>Points</th><th title="share of 1000">Share</th><th></th></tr></thead><tbody id="t-nodes"></tbody></table></div>
+  <p class="small mut">Points count proven work (audits passed, bytes served, bytes rebuilt, task processor time). Share is out of 1000. They are test points, not coins.</p>
+ </div>
+
+ <div class="card cap-step" id="s5">
+  <h3>5. Run a task on the pool</h3>
+  <p class="small mut">The capsule's <code>task.wasm</code> counts primes. Two nodes run it in a sandbox and sign the answer; if one is gone, another takes over.</p>
+  <div class="cap-row"><input type="number" id="i-task" value="50000" min="0" max="200000" aria-label="Count primes up to"><button type="button" class="btn" id="b-task">Count primes</button></div>
+  <p class="small" id="m5" role="status"></p>
+ </div>
+
+ <div class="card cap-step" id="s6">
+  <h3>6. Use this phone as a node</h3>
+  <p class="small mut">Stores up to 512 KB of fragments while this page is open. Close the tab and it behaves like a failed node. At most 3 of the 8 fragments go to phones, so losing them all never loses the site.</p>
+  <div class="cap-row"><button type="button" class="btn sec" id="b-phone">Join as a node</button><span class="small" id="t-phone">off</span></div>
+ </div>
+
+ <div class="card cap-step"><h3>Events</h3><ul id="log" class="mut"></ul></div>
+ <p class="small mut">Honest limits: one coordinator runs this test and the computer nodes are separate processes on one machine, so this shows how repair works, not how a world-wide network survives. Reed-Solomon coding, rendezvous placement and random audits are known techniques, not new cryptography. Capsules leave after 24 hours.</p>
+</main>
+<script src="../assets/site.js" data-root="../" data-net="testnet"></script>
+<script src="dev.js"></script><script type="module" src="capsule.js"></script>
+</body>
+</html>

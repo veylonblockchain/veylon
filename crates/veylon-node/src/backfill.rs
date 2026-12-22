@@ -1,0 +1,515 @@
+//! Range sync in both directions. A node that only dials out (NAT, proxy, relay) cannot be pulled
+//! from, so it has to push: find the last block both sides share, then send every block after it in
+//! order. Nothing is queued on disk: each sync round compares heights again, so the block log itself
+//! is the retry queue and a lost request is repaired on the next round, also after a restart.
+//! Every received block goes through the normal `add_block` checks; no consensus rule lives here.
+use crate::p2p::Net;
+use crate::pownode::{log, Shared};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use veylon_chain::Added;
+use veylon_crypto::hash::to_hex;
+use veylon_net::{get_json, request};
+use veylon_types::PowBlock;
+
+/// Blocks in one request.
+pub const BATCH: usize = 100;
+const BATCH_BYTES: usize = 1_500_000;
+/// A peer one block behind is normal propagation; from two blocks on it gets a backfill.
+pub const MIN_LAG: u64 = 2;
+/// Unknown-parent blocks further ahead than this are not buffered; the range sync brings them.
+pub const ORPHAN_AHEAD: u64 = 16;
+
+#[derive(Serialize, Deserialize)]
+pub struct Batch {
+    pub from: String,
+    pub blocks: Vec<PowBlock>,
+}
+
+/// Result of accepting a batch.
+pub struct Accepted {
+    pub height: u64,
+    pub work: u128,
+    pub added: usize,
+    pub error: Option<String>,
+}
+
+/// Receiver side of a batch: add in order, stop at the first block that is rejected or does not connect.
+/// The node lock is taken per block so that the API keeps answering during a long catch-up.
+pub fn accept(node: &Shared, blocks: Vec<PowBlock>) -> Accepted {
+    let (mut added, mut error) = (0, None);
+    for b in blocks.into_iter().take(BATCH) {
+        let height = b.header.height;
+        let mut n = node.lock().unwrap();
+        if !n.chain.known(&b.header.parent) {
+            error = Some(format!("block {height}: unknown parent"));
+            break;
+        }
+        match n.add_block(b, true) {
+            Ok(Added::Duplicate) => {}
+            Ok(_) => added += 1,
+            Err(e) => {
+                error = Some(format!("block {height}: {e}"));
+                break;
+            }
+        }
+    }
+    let n = node.lock().unwrap();
+    Accepted { height: n.chain.height(), work: n.chain.tip_work(), added, error }
+}
+
+/// Highest height at which the peer's best block is also ours. `None` when the peer does not answer
+/// or the fork is deeper than `max_reorg_depth` (it would refuse our branch).
+fn common_height(node: &Shared, peer: &str, peer_height: u64) -> Option<u64> {
+    let (my_height, max_reorg) = {
+        let n = node.lock().unwrap();
+        (n.chain.height(), n.chain.pp.max_reorg_depth)
+    };
+    let floor = peer_height.saturating_sub(max_reorg);
+    let mut h = peer_height.min(my_height);
+    let mut step = 1;
+    loop {
+        if h == 0 {
+            return Some(0);
+        }
+        let theirs: Vec<PowBlock> = get_json(peer, &format!("/p2p/pow/blocks?from={h}&limit=1")).ok()?;
+        let theirs = theirs.first()?.hash();
+        if node.lock().unwrap().chain.best.get(h as usize) == Some(&theirs) {
+            return Some(h);
+        }
+        if h <= floor {
+            return None;
+        }
+        h = h.saturating_sub(step).max(floor);
+        step *= 2;
+    }
+}
+
+fn next_batch(node: &Shared, from: u64) -> Vec<PowBlock> {
+    let n = node.lock().unwrap();
+    let (mut out, mut bytes) = (vec![], 0);
+    for h in from..from + BATCH as u64 {
+        let Some(b) = n.chain.block_at(h) else { break };
+        bytes += serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
+        if bytes > BATCH_BYTES && !out.is_empty() {
+            break;
+        }
+        out.push(b.clone());
+    }
+    out
+}
+
+fn peer_height(peer: &str) -> Option<u64> {
+    get_json::<Value>(peer, "/p2p/pow/status").ok()?["height"].as_u64()
+}
+
+/// A peer older than the batch endpoint takes one block per request and handles each in its own
+/// thread, so blocks go in small groups and the next group waits until the peer has the last one.
+fn push_singly(me: &str, peer: &str, blocks: &[PowBlock], before: u64) -> Result<(), String> {
+    for group in blocks.chunks(8) {
+        for b in group {
+            let body = serde_json::to_vec(&json!({"from": me, "block": b})).map_err(|e| e.to_string())?;
+            let (status, _) = request(peer, "POST", "/p2p/pow/block", Some(&body), Duration::from_secs(20))?;
+            if status != 200 {
+                return Err(format!("block {}: HTTP {status}", b.header.height));
+            }
+        }
+        let last = group.last().map(|b| b.header.height).unwrap_or(0);
+        if last <= before {
+            std::thread::sleep(Duration::from_millis(300)); // a fork it has not switched to yet
+            continue;
+        }
+        wait_for(peer, last, before)?;
+    }
+    Ok(())
+}
+
+fn wait_for(peer: &str, height: u64, before: u64) -> Result<(), String> {
+    let (mut best, mut since) = (before, Instant::now());
+    loop {
+        match peer_height(peer) {
+            Some(h) if h >= height => return Ok(()),
+            Some(h) if h > best => (best, since) = (h, Instant::now()),
+            _ if since.elapsed() > Duration::from_secs(30) => {
+                return Err(format!(
+                    "its height stays at {best}. A node without this fix ignores a block it has already seen as an orphan; \
+                     it catches up by pulling from a peer that has the blocks, or after a restart"
+                ))
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Send `peer` everything it is missing. Returns how many blocks were sent.
+pub fn push(node: &Shared, me: &str, peer: &str, their_height: u64) -> Result<usize, String> {
+    let common = common_height(node, peer, their_height).ok_or("no shared block within the reorg limit")?;
+    let (mut from, mut sent, mut height) = (common + 1, 0, their_height);
+    let mut batches = true;
+    loop {
+        let blocks = next_batch(node, from);
+        let Some(last) = blocks.last().map(|b| b.header.height) else { break };
+        let k = blocks.len();
+        if batches {
+            let body = serde_json::to_vec(&Batch { from: me.to_string(), blocks: blocks.clone() }).map_err(|e| e.to_string())?;
+            let (status, reply) = request(peer, "POST", "/p2p/pow/blocks", Some(&body), Duration::from_secs(90))?;
+            match status {
+                200 => {
+                    let r: Value = serde_json::from_slice(&reply).map_err(|e| e.to_string())?;
+                    if let Some(e) = r["error"].as_str() {
+                        return Err(e.to_string());
+                    }
+                    height = r["height"].as_u64().unwrap_or(height);
+                }
+                404 => {
+                    batches = false;
+                    continue;
+                }
+                s => return Err(format!("HTTP {s}")),
+            }
+        } else {
+            push_singly(me, peer, &blocks, height)?;
+            height = height.max(last);
+        }
+        sent += k;
+        from = last + 1;
+    }
+    Ok(sent)
+}
+
+#[derive(Default)]
+struct Slot {
+    running: bool,
+    fails: u32,
+    wait_until: Option<Instant>,
+}
+
+static SLOTS: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
+
+/// Pushes running at the same time, over all peers. A flood of new nodes (or fake identities) that all
+/// lag behind must not take every core and every upload slot: the others wait for the next sync round,
+/// which compares heights again, so nothing is lost by waiting.
+pub const MAX_PUSHES: usize = 4;
+
+/// Start a backfill towards `peer` in the background, one at a time per peer and at most
+/// `MAX_PUSHES` in total, with growing pauses after failures (15 s up to 8 minutes).
+pub fn spawn(node: Shared, net: Arc<Net>, peer: String, their_height: u64) {
+    {
+        let mut g = SLOTS.lock().unwrap();
+        let slots = g.get_or_insert_with(HashMap::new);
+        if slots.values().filter(|s| s.running).count() >= MAX_PUSHES {
+            return;
+        }
+        let s = slots.entry(peer.clone()).or_default();
+        if s.running || s.wait_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        s.running = true;
+    }
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        let r = push(&node, &net.me(), &peer, their_height);
+        let (name, height, tip) = {
+            let n = node.lock().unwrap();
+            (n.cfg.name.clone(), n.chain.height(), to_hex(&n.chain.tip()))
+        };
+        let mut g = SLOTS.lock().unwrap();
+        let s = g.get_or_insert_with(HashMap::new).entry(peer.clone()).or_default();
+        s.running = false;
+        match r {
+            Ok(k) => {
+                s.fails = 0;
+                s.wait_until = None;
+                if k > 0 {
+                    log(&name, &format!("backfill {peer}: sent {k} blocks in {:.1?} (peer was at {their_height}, we are at {height} {})", t.elapsed(), &tip[..12]));
+                }
+            }
+            Err(e) => {
+                s.fails = (s.fails + 1).min(6);
+                s.wait_until = Some(Instant::now() + Duration::from_secs(15 << (s.fails - 1)));
+                log(&name, &format!("backfill {peer} (peer at {their_height}, we are at {height}): {e}"));
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pownode::{p2p_handler, pull, MinerStats, PowConfig, PowNode, Pulled};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use veylon_chain::{pow_genesis, solve};
+    use veylon_pow::{Algo, PowParams};
+    use veylon_net::{post_json, Handler};
+    use veylon_wallet_core::Wallet;
+
+    /// Devnet parameters: cheap proof of work, mainnet reorg limit of 100.
+    fn pp() -> PowParams {
+        PowParams {
+            target_block_ms: 1_000,
+            lwma_window: 10,
+            initial_difficulty: [2, 2],
+            cpu_mem_kib: 8,
+            cpu_passes: 1,
+            gpu_mem_kib: 8,
+            gpu_passes: 1,
+            emission_divisor: 1_000_000,
+            slow_start_blocks: 0,
+            signal_window: 4,
+            signal_threshold_pct: 75,
+            max_reorg_depth: 100,
+            max_future_ms: 3_600_000,
+            ..PowParams::mainnet_default()
+        }
+    }
+
+    struct World {
+        dir: PathBuf,
+        genesis: PathBuf,
+    }
+
+    impl World {
+        fn new(tag: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("qv-backfill-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let genesis = dir.join("genesis.json");
+            let g = pow_genesis("veylon-devnet-backfill", crate::genesis_builder::now_ms() - 3_000_000, pp());
+            std::fs::write(&genesis, serde_json::to_string(&g).unwrap()).unwrap();
+            World { dir, genesis }
+        }
+        fn node(&self, name: &str) -> Shared {
+            let cfg: PowConfig = serde_json::from_value(json!({"name": name, "data_dir": self.dir.join(name), "genesis": Path::new(&self.genesis),
+                "no_default_bootnodes": true, "remote_seed_list": false, "update_check": false}))
+            .unwrap();
+            Arc::new(Mutex::new(PowNode::new(cfg, None).unwrap()))
+        }
+    }
+
+    /// Mine `k` blocks on `node`.
+    fn mine(node: &Shared, k: usize) -> Vec<PowBlock> {
+        // a new wallet per call, so that the blocks of two branches differ
+        let to = veylon_crypto::keys::Address::decode(&Wallet::generate().address().unwrap()).unwrap();
+        (0..k)
+            .map(|_| {
+                let mut n = node.lock().unwrap();
+                let parent_time = n.chain.block_at(n.chain.height()).map(|b| b.header.timestamp_ms).unwrap_or(crate::genesis_builder::now_ms() - 3_000_000);
+                let algo = if n.chain.height().is_multiple_of(2) { Algo::Cpu } else { Algo::Gpu };
+                let t = n.chain.template(&[(to.clone(), 1)], algo, &[], parent_time + 1_000, 0).unwrap();
+                let b = solve(&n.chain.pp, t, 0, 10_000_000).unwrap();
+                n.add_block(b.clone(), true).unwrap();
+                b
+            })
+            .collect()
+    }
+
+    fn give(node: &Shared, blocks: &[PowBlock]) {
+        for b in blocks {
+            node.lock().unwrap().add_block(b.clone(), true).unwrap();
+        }
+    }
+
+    fn head(node: &Shared) -> (u64, String) {
+        let n = node.lock().unwrap();
+        (n.chain.height(), to_hex(&n.chain.tip()))
+    }
+
+    /// Serve the peer protocol of `node`; `old` hides the batch endpoint like a 2.0.0 node.
+    fn listen(node: &Shared, old: bool) -> String {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let addr = format!("127.0.0.1:{port}");
+        let url = format!("http://{addr}");
+        let genesis = to_hex(&node.lock().unwrap().chain.genesis_hash);
+        let net = Net::new(url.clone(), "t".into(), genesis, vec![], [7; 32]);
+        let (n, st) = (node.clone(), Arc::new(MinerStats::default()));
+        let h: Handler = Arc::new(move |req| {
+            if old && req.method == "POST" && req.path == "/p2p/pow/blocks" {
+                return veylon_net::Response::error(404, "not found");
+            }
+            p2p_handler(&n, &net, &st, &req)
+        });
+        veylon_net::serve(&addr, false, h).unwrap();
+        url
+    }
+
+    const NAT: &str = "nat://sender";
+
+    #[test]
+    fn peer_600_blocks_behind_catches_up() {
+        let w = World::new("lag");
+        let (sender, seed) = (w.node("sender"), w.node("seed"));
+        let chain = mine(&sender, 650);
+        give(&seed, &chain[..50]);
+        let url = listen(&seed, false);
+        let t = Instant::now();
+        assert_eq!(push(&sender, NAT, &url, 50).unwrap(), 600);
+        assert_eq!(head(&seed), head(&sender));
+        println!("push: 50 -> {} in {:.2?}", head(&seed).0, t.elapsed());
+    }
+
+    #[test]
+    fn old_receiver_without_batch_endpoint_catches_up() {
+        let w = World::new("old");
+        let (sender, seed) = (w.node("sender"), w.node("seed"));
+        let chain = mine(&sender, 550);
+        give(&seed, &chain[..3]);
+        let url = listen(&seed, true);
+        assert_eq!(push(&sender, NAT, &url, 3).unwrap(), 547);
+        assert_eq!(head(&seed), head(&sender));
+    }
+
+    #[test]
+    fn heavier_fork_wins_and_too_deep_fork_is_refused() {
+        let w = World::new("fork");
+        let (sender, seed) = (w.node("sender"), w.node("seed"));
+        let shared = mine(&sender, 100);
+        give(&seed, &shared);
+        mine(&seed, 60); // the seed's own branch, deeper than the old 20-block look-back
+        mine(&sender, 560);
+        let url = listen(&seed, false);
+        push(&sender, NAT, &url, 160).unwrap();
+        assert_eq!(head(&seed), head(&sender));
+
+        let deep = w.node("deep");
+        give(&deep, &shared[..10]);
+        mine(&deep, 150);
+        let before = head(&deep);
+        let url = listen(&deep, false);
+        assert!(push(&sender, NAT, &url, 160).unwrap_err().contains("reorg limit"));
+        assert_eq!(head(&deep), before);
+    }
+
+    #[test]
+    fn fresh_and_forked_nodes_sync_from_one_seed() {
+        let w = World::new("pull");
+        let (seed, fresh, forked) = (w.node("seed"), w.node("fresh"), w.node("forked"));
+        let shared = mine(&seed, 100);
+        give(&forked, &shared);
+        mine(&forked, 60);
+        mine(&seed, 540);
+        let url = listen(&seed, false);
+        let stats = Arc::new(MinerStats::default());
+        for n in [&fresh, &forked] {
+            let h = head(n).0;
+            let t = Instant::now();
+            pull(n, &stats, &url, h);
+            assert_eq!(head(n), head(&seed));
+            println!("pull: {h} -> {} in {:.2?}", head(n).0, t.elapsed());
+        }
+    }
+
+    #[test]
+    fn gaps_bad_blocks_and_restart() {
+        let w = World::new("gaps");
+        let (a, b) = (w.node("a"), w.node("b"));
+        let chain = mine(&a, 40);
+        let url = listen(&b, false);
+
+        // a lone tip far ahead is neither buffered nor remembered, so a later copy still works
+        let tip = json!({"from": NAT, "block": chain[39]});
+        post_json::<Value>(&url, "/p2p/pow/block", &tip).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(head(&b).0, 0);
+
+        // a tampered block stops the batch there
+        let mut blocks = chain[..30].to_vec();
+        blocks[20].header.difficulty += 1; // a changed field that is always refused
+        let r: Value = post_json(&url, "/p2p/pow/blocks", &Batch { from: NAT.into(), blocks }).unwrap();
+        assert_eq!((r["ok"].as_bool(), r["height"].as_u64()), (Some(false), Some(20)));
+
+        give(&b, &chain[20..39]);
+        post_json::<Value>(&url, "/p2p/pow/block", &tip).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(head(&b), head(&a));
+
+        // blocks that arrive child first are both still there after a restart
+        let c = w.node("c");
+        give(&c, &chain[1..2]);
+        give(&c, &chain[..1]);
+        assert_eq!(head(&c).0, 2);
+        drop(c);
+        assert_eq!(head(&w.node("c")).0, 2);
+    }
+
+    /// Like `mine`, with `step_ms` between blocks: fast blocks raise the difficulty, slow ones lower it.
+    /// The difficulty compounds, so keep `step_ms` close to the target or mining takes for ever.
+    fn mine_paced(node: &Shared, k: usize, step_ms: u64) {
+        let to = veylon_crypto::keys::Address::decode(&Wallet::generate().address().unwrap()).unwrap();
+        for _ in 0..k {
+            let mut n = node.lock().unwrap();
+            let h = n.chain.height();
+            let parent_time = n.chain.block_at(h).map(|b| b.header.timestamp_ms).unwrap_or(crate::genesis_builder::now_ms() - 3_000_000);
+            let algo = if h.is_multiple_of(2) { Algo::Cpu } else { Algo::Gpu };
+            let t = n.chain.template(&[(to.clone(), 1)], algo, &[], parent_time + step_ms, 0).unwrap();
+            let b = solve(&n.chain.pp, t, 0, 100_000_000).unwrap();
+            n.add_block(b, true).unwrap();
+        }
+    }
+
+    fn work(node: &Shared) -> u128 {
+        node.lock().unwrap().chain.tip_work()
+    }
+
+    /// The case seen live: the local chain is much longer, the public one shorter but heavier.
+    #[test]
+    fn a_shorter_heavier_chain_is_adopted() {
+        let w = World::new("short");
+        let (public, local) = (w.node("public"), w.node("local"));
+        let shared = mine(&public, 20);
+        give(&local, &shared);
+        mine_paced(&local, 90, 4_000);
+        mine_paced(&public, 45, 500);
+        assert!(head(&public).0 + 20 < head(&local).0 && work(&public) > work(&local), "{} vs {}", work(&public), work(&local));
+        let url = listen(&public, false);
+        pull(&local, &Arc::new(MinerStats::default()), &url, head(&local).0.min(head(&public).0));
+        assert_eq!(head(&local), head(&public));
+    }
+
+    /// Finality: more than 100 blocks are never rewritten; the node says so and stops mining.
+    #[test]
+    fn a_fork_beyond_the_limit_is_never_applied_and_pauses_mining() {
+        let w = World::new("deep");
+        let (public, local) = (w.node("public"), w.node("local"));
+        local.lock().unwrap().guard.configure(&crate::guard::GuardConfig { enabled: Some(true), ..Default::default() }, false, Instant::now());
+        assert!(local.lock().unwrap().mining_gate().unwrap_err().contains("isolated"));
+        let shared = mine(&public, 20);
+        give(&local, &shared);
+        mine(&local, 120);
+        mine(&public, 140);
+        let url = listen(&public, false);
+        let before = head(&local);
+        local.lock().unwrap().guard.report(&url, work(&public), head(&public).0, Instant::now());
+        assert!(matches!(pull(&local, &Arc::new(MinerStats::default()), &url, before.0), Pulled::Refused));
+        assert_eq!(head(&local), before);
+        let n = local.lock().unwrap();
+        assert_eq!(n.health().state, "forked");
+        assert!(n.mining_gate().is_err());
+    }
+
+    /// Hostile drill against a node on this computer only (never a public door): 4,096 blocks with
+    /// made-up parents, about 200 KB each on the wire.
+    /// VEYLON_FLOOD_URL=http://127.0.0.1:PORT cargo test -p veylon-node -- --ignored flood_a_local_node
+    #[test]
+    #[ignore]
+    fn flood_a_local_node() {
+        let url = std::env::var("VEYLON_FLOOD_URL").expect("set VEYLON_FLOOD_URL");
+        assert!(url.starts_with("http://127.0.0.1:"), "only a node on this computer");
+        let mut real: Vec<PowBlock> = veylon_net::get_json(&url, "/p2p/pow/blocks?from=1&limit=1").unwrap();
+        let mut block = real.remove(0);
+        block.txs = vec![veylon_types::Tx::DomainRegister { owner_pk: vec![7; 100_000], name: "a".into(), terms: 1, price: 0, fee: 0, nonce: 0, sig: vec![] }];
+        block.header.tx_root = veylon_types::tx_root(&block.txs);
+        for parent in 0..256u64 {
+            block.header.parent = [0xAB; 32];
+            block.header.parent[..8].copy_from_slice(&parent.to_le_bytes());
+            for child in 0..16u64 {
+                block.header.timestamp_ms = child;
+                post_json::<Value>(&url, "/p2p/pow/block", &serde_json::json!({"from": "", "block": block})).unwrap();
+            }
+        }
+    }
+}

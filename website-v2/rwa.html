@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RWA (preview): Veylon Blockchain</title><meta name="description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="RWA (preview): Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+
+<div class="hero"><h1>RWA tokenization <span class="pill prev">PREVIEW</span></h1><p>Tokenise a real-world asset with issuer data, a document hash, transfer restrictions, freeze and redemption: VRC-4. This is a <b>testnet preview</b>: the form produces the VRC-4 descriptor and its BLAKE3 commitment; the on-chain VRC-4 module is specified but <b>not activated</b> yet (it will go live through a QIP and 90% miner signalling).</p></div>
+<section><div class="grid"><div class="card"><h3>Asset</h3>
+<label>Asset name</label><input id="a-name" value="Warehouse Unit 12, Sofia">
+<div class="row"><div><label>Symbol</label><input id="a-sym" value="WH12"></div><div><label>Units</label><input id="a-units" type="number" value="1000"></div></div>
+<label>Issuer (legal name)</label><input id="a-iss" value="Example Holdings Ltd">
+<label>Jurisdiction</label><input id="a-jur" value="BG">
+<label>Document (title deed / prospectus): its hash is computed locally, the file never leaves your browser</label><input id="a-doc" type="file">
+<label>Document SHA-256</label><input id="a-hash" readonly placeholder="choose a file">
+</div><div class="card"><h3>Rules</h3>
+<label><input type="checkbox" id="r-allow" checked style="width:auto"> Transfers only between allowlisted accounts</label>
+<label>Allowlist (account IDs, one per line)</label><textarea id="r-list" rows="3"></textarea>
+<label><input type="checkbox" id="r-freeze" checked style="width:auto"> Issuer can freeze accounts (court orders, lost keys)</label>
+<label><input type="checkbox" id="r-redeem" checked style="width:auto"> Redeemable: holders can burn units to claim the asset off-chain</label>
+<label>Attestor (auditor / notary account, optional)</label><input id="r-att">
+<h3 style="margin-top:12px">VRC-4 descriptor</h3><pre id="out"></pre></div></div></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('rwa.html'); veyFooter();</script>
+<script>const q = id => document.getElementById(id);
+function upd() { q('out').textContent = JSON.stringify({standard: 'VRC-4', version: 1, network: 'testnet-v3', name: q('a-name').value, symbol: q('a-sym').value.toUpperCase(), units: +q('a-units').value, issuer: q('a-iss').value, jurisdiction: q('a-jur').value, document_sha256: q('a-hash').value || null,
+  rules: {allowlist_only: q('r-allow').checked, allowlist: q('r-list').value.split(/\s+/).filter(Boolean), freeze_authority: q('r-freeze').checked, redeemable: q('r-redeem').checked, attestor: q('r-att').value || null}, status: 'preview: VRC-4 module not activated on chain'}, null, 1); }
+q('a-doc').onchange = async e => { const f = e.target.files[0]; if (!f) return; const h = await crypto.subtle.digest('SHA-256', await f.arrayBuffer()); q('a-hash').value = [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join(''); upd(); };
+document.querySelectorAll('input,textarea').forEach(i => i.oninput = i.onchange = i.onchange || upd); upd();</script>
+</body></html>

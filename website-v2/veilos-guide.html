@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>VeilOS Guide — how to use the Veylon desktop, files, player and tools</title>
+  <meta name="description" content="Step-by-step instructions for VeilOS: desktop, Tools window, Vault Key, Notes, file Reader, Media Player, .vey sites, and an honest status table of what is live, on testnet, or still a design.">
+  <meta name="theme-color" content="#120A2E">
+  <link rel="icon" type="image/png" href="./assets/logo-192.png">
+  <link rel="apple-touch-icon" href="./assets/logo-512.png">
+  <link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.14">
+  <style>
+    .gd-wrap{max-width:980px;margin:0 auto;padding:18px 18px 64px;color:#eef2ff}
+    .gd-hero{padding:24px;border-radius:22px;background:linear-gradient(135deg,rgba(6,182,212,.14),rgba(124,58,237,.16));border:1px solid rgba(34,211,238,.25);margin-bottom:18px}
+    .gd-hero h1{margin:0 0 6px;font-size:clamp(22px,3vw,30px)}
+    .gd-hero p{margin:0;color:#cbd5e1;font-size:14.5px;line-height:1.5}
+    .gd-card{background:rgba(15,18,36,.82);border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:20px 22px;margin-bottom:16px}
+    .gd-card h2{margin:0 0 8px;font-size:19px}
+    .gd-card p,.gd-card li{font-size:14px;line-height:1.6;color:#e2e8f0}
+    .gd-card ol,.gd-card ul{margin:8px 0 0 20px;padding:0}
+    .gd-table{width:100%;border-collapse:collapse;font-size:13.5px}
+    .gd-table th,.gd-table td{text-align:left;padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.1);vertical-align:top}
+    .gd-table th{color:#94a3b8;font-weight:600}
+    .gd-tag{display:inline-block;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;text-transform:uppercase;white-space:nowrap}
+    .gd-live{background:rgba(16,185,129,.2);color:#6ee7b7}
+    .gd-test{background:rgba(245,158,11,.2);color:#fcd34d}
+    .gd-design{background:rgba(148,163,184,.2);color:#cbd5e1}
+    .gd-note{color:#94a3b8;font-size:12.5px}
+    .gd-go{display:inline-block;margin-top:10px;text-decoration:none;color:#fff;font-weight:700;padding:10px 18px;border-radius:12px;background:linear-gradient(135deg,#7c3aed,#06b6d4)}
+  </style>
+</head>
+<body data-page="veilos-guide.html">
+  <div id="vey-header"></div>
+  <main class="gd-wrap">
+    <div id="vey-transparency-mount"></div>
+
+    <section class="gd-hero">
+      <h1>VeilOS Guide</h1>
+      <p>VeilOS is the Veylon desktop that runs in your browser, in the Windows and Linux apps, and in the Android app. This page shows how to use it and says honestly what already works.</p>
+      <a class="gd-go" href="./veilos/">Open VeilOS</a>
+    </section>
+
+    <section class="gd-card">
+      <h2>1. First steps</h2>
+      <ol>
+        <li>Open VeilOS. The desktop opens in the middle with the animated Veylon core logo, the window bar and the Start menu.</li>
+        <li>Pick the network at the top: <b>mainnet</b> (the real chain) or <b>testnet</b> (practice coins with no value). Try new things on testnet first.</li>
+        <li>Open the <b>Wallet</b> window to create or unlock your wallet. Your keys stay on your device.</li>
+        <li>On a phone, add VeilOS to the home screen (iPhone: Share, then Add to Home Screen). It then opens like an app.</li>
+      </ol>
+    </section>
+
+    <section class="gd-card">
+      <h2>2. Your files</h2>
+      <ol>
+        <li><b>Store</b>: open <b>Reader</b>, choose any file and tap <b>Store on network</b>. The file is encrypted on your device and split into pieces that are spread over the network.</li>
+        <li><b>My Files</b>: the button in Reader and in Media Player lists everything you stored with this wallet.</li>
+        <li><b>View</b>: PDF, images, text, Markdown, CSV and JSON open inside Reader. Audio and video go to the Media Player. Formats without a built-in viewer show file details and a Download button.</li>
+        <li><b>Edit</b>: for text files tap Edit, change the text, tap Save. A new version is stored and the old one is removed.</li>
+        <li><b>Delete</b>: tap Delete, then tap again within 4 seconds to confirm. There is no pop-up, and the delete cannot be undone.</li>
+      </ol>
+      <p class="gd-note">Today storing files is free while the network is small. A paid Storage Pass in VEY is a design (QIP-0033), not built yet.</p>
+    </section>
+
+    <section class="gd-card">
+      <h2>3. Movies and music</h2>
+      <p>Open <b>Media Player</b>. Choose a local file or tap <b>My Files</b> to play something you stored. Use the previous and next buttons to move through the queue. Music shows a live spectrum.</p>
+    </section>
+
+    <section class="gd-card">
+      <h2>4. Tools window</h2>
+      <p>The <b>Tools</b> window brings the everyday tools into VeilOS: the OmniLens risk scanner, OmniNotary proof check, .vey domain checker and HoloVault inheritance. They also work without holding VEY.</p>
+      <p><a href="./tools.html">Open the tools as a normal page</a></p>
+    </section>
+
+    <section class="gd-card">
+      <h2>5. Vault Key and Notes</h2>
+      <ul>
+        <li><b>Vault Key</b>: your private storage key. Write down the restore phrase and keep it offline. Anyone who has it can read your files, and nobody can recover it for you.</li>
+        <li><b>Notes</b>: a small encrypted notepad stored the same way as other files.</li>
+      </ul>
+    </section>
+
+    <section class="gd-card">
+      <h2>6. Sites on the chain (.vey)</h2>
+      <p>A .vey site is a signed record plus eight pieces of its files. Any four pieces rebuild the site, so it stays up if some nodes go away. Any node can serve it at <code>/g/&lt;name&gt;.vey/</code>. Names like <code>&lt;name&gt;.&lt;domain&gt;</code> with your own domain are planned (QIP-0030).</p>
+    </section>
+
+    <section class="gd-card">
+      <h2>7. What works today</h2>
+      <table class="gd-table">
+        <thead><tr><th>Feature</th><th>Status</th><th>Detail</th></tr></thead>
+        <tbody>
+          <tr><td>VeilOS desktop, Tools, Notes, Vault Key</td><td><span class="gd-tag gd-live">Built</span></td><td>Works in the browser on mainnet and testnet views.</td></tr>
+          <tr><td>Reader, Media Player, edit and delete</td><td><span class="gd-tag gd-test">Tested on testnet</span></td><td>Store, edit, replay and delete were run against the testnet. Not yet run on a real iPhone.</td></tr>
+          <tr><td>Windows and Linux apps with VeilOS inside</td><td><span class="gd-tag gd-design">In work</span></td><td>Today the apps open the VeilOS web page. An embedded desktop is being built.</td></tr>
+          <tr><td>Android app with the new VeilOS</td><td><span class="gd-tag gd-design">In work</span></td><td>The app package must be rebuilt first.</td></tr>
+          <tr><td>DEX with liquidity pools</td><td><span class="gd-tag gd-design">Not on a chain yet</span></td><td>Code passes local tests only. It needs a new node version and an activation block before it can run on testnet.</td></tr>
+          <tr><td>L2 (rollups) for tokens</td><td><span class="gd-tag gd-design">In work</span></td><td>The node has no working L2 today (rollups: 0). Tokens are created on L1.</td></tr>
+          <tr><td>Bridges to other chains</td><td><span class="gd-tag gd-design">Design / test only</span></td><td>No real-money deposits are enabled.</td></tr>
+          <tr><td>Paid storage (Storage Pass)</td><td><span class="gd-tag gd-design">Design</span></td><td>QIP-0033. Uploads are free for now.</td></tr>
+        </tbody>
+      </table>
+      <p class="gd-note">Nothing here has been audited by an outside firm. Speed, price and return numbers are not promised until they are measured on the live network.</p>
+    </section>
+  </main>
+  <div id="vey-footer"></div>
+  <script src="./assets/site.js?v=3.0.14" defer></script>
+  <script src="./assets/veylon-mesh.js" defer></script>
+  <script src="./assets/transparency.js?v=3.0.14" defer></script>
+</body>
+</html>

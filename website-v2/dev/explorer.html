@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Explorer (TESTNET) | Veylon Blockchain</title>
+<meta name="theme-color" content="#f59e0b">
+<link rel="icon" type="image/svg+xml" href="test-icon.svg">
+<link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="dev.css">
+</head>
+<body class="dev" data-dev="1">
+<main class="wrap">
+ <h1>Testnet Explorer</h1>
+ <p>Blocks, transactions and accounts of the <b>test chain</b> only. Mainnet data is never shown here.</p>
+ <form id="x-form" class="row" autocomplete="off">
+  <input id="x-q" style="flex:1;min-width:180px" placeholder="Block height, hash or veyt1 address" aria-label="Search the testnet" spellcheck="false" autocapitalize="none">
+  <button class="btn" type="submit">Search</button>
+ </form>
+ <p id="x-msg" class="small" role="status"></p>
+ <div class="card hidden" id="x-detail" style="margin-bottom:12px"></div>
+ <div class="kpi">
+  <div><b id="k-height">&ndash;</b><span>block height</span></div>
+  <div><b id="k-last">&ndash;</b><span>last block</span></div>
+  <div><b id="k-mp">&ndash;</b><span>waiting transactions</span></div>
+  <div><b id="k-mined">&ndash;</b><span>test coins mined</span></div>
+ </div>
+ <div class="card" style="margin-top:12px;overflow-x:auto"><h3>Latest blocks</h3><table id="x-blocks"><tr><td class="mut">loading&hellip;</td></tr></table></div>
+</main>
+<script src="../assets/site.js" data-root="../" data-net="testnet"></script>
+<script src="dev.js"></script><script src="explorer.js"></script>
+</body>
+</html>

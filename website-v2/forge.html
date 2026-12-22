@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Forge: tokens and L2 on Veylon Blockchain</title><meta name="description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Forge: tokens and L2 on Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+
+<div class="hero" style="padding-bottom:16px"><h1>Forge</h1><p class="lead">Create native tokens and anchor Layer 2 / Layer 3 rollups on Veylon. Real transactions on mainnet or testnet, signed with post-quantum keys in your own wallet.</p>
+<div class="row"><a class="btn big" href="wallet/#forge">Create a token in my wallet</a><a class="btn sec big" href="explorer.html">See tokens in the Explorer</a></div></div>
+<section><div class="grid">
+ <div class="card"><div class="ico">1</div><h3>Open your wallet</h3><p class="mut">Create or unlock your Veylon wallet (web or phone).</p></div>
+ <div class="card"><div class="ico">2</div><h3>Have a little VEY</h3><p class="mut">Creating a token costs 0.1 VEY on mainnet (the same on the public testnet, with test coins); half goes to the Genesis Treasury, half to the miner. Get <span class="coin">VEY</span> by mining.</p></div>
+ <div class="card"><div class="ico">3</div><h3>Tokens tab &rarr; Create</h3><p class="mut">Pick a symbol, name and supply. The full supply lands in your wallet after the next block.</p></div>
+</div></section>
+<section><div class="grid two">
+ <div class="card"><h3>Live token registry <span class="pill" id="tp">loading</span></h3><div class="tscroll" id="tok"></div></div>
+ <div class="card"><h3>Live L2 / L3 anchors <span class="pill" id="rp">loading</span></h3><div class="tscroll" id="rol"></div></div>
+</div></section>
+<section><h2>What is live, what is next</h2><div class="card tscroll"><table>
+ <tr><th>Feature</th><th>Status</th></tr>
+ <tr><td>VRC-1 fixed-supply tokens (create, send)</td><td><span class="pill live">Enabled on mainnet and public testnet</span></td></tr>
+ <tr><td>L2 / L3 state-root anchoring with data blobs (<code>l2-commit</code>)</td><td><span class="pill live">Enabled on mainnet and public testnet</span></td></tr>
+ <tr><td>Token key migration to SLH-DSA / hybrid (crypto-agility)</td><td><span class="pill live">Live, needs miner activation</span></td></tr>
+ <tr><td>VRC-2..VRC-7 (NFT, RWA, mintable, ...)</td><td><span class="pill prev">Specification</span></td></tr>
+ <tr><td>WASM smart contracts</td><td><span class="pill prev">Specification</span></td></tr>
+ <tr><td>Mainnet</td><td><span class="pill warn">genesis 2026-12-12 12:12 EET (10:12 UTC)</span></td></tr>
+</table></div></section>
+<section class="adv"><h2>CLI builder</h2><div class="grid two">
+ <div class="card"><h3>token-create</h3><div class="row"><div style="flex:1"><label>Symbol</label><input id="t-sym" value="MYT"></div><div style="flex:2"><label>Name</label><input id="t-name" value="My Token"></div></div>
+ <div class="row"><div style="flex:1"><label>Decimals</label><input id="t-dec" value="6"></div><div style="flex:1"><label>Supply (whole tokens)</label><input id="t-sup" value="1000000"></div></div>
+ <pre id="t-cmd" style="margin-top:12px"></pre><button class="btn sec" data-copy="t-cmd">Copy</button></div>
+ <div class="card"><h3>l2-commit (sequencer)</h3><div class="row"><div style="flex:1"><label>Rollup id</label><input id="l-id" value="1"></div><div style="flex:1"><label>L2 height</label><input id="l-h" value="1"></div></div>
+ <label>State root (64 hex)</label><input id="l-root" placeholder="&lt;state-root-hex&gt;"><label>Data file (optional)</label><input id="l-file" placeholder="batch.bin">
+ <pre id="l-cmd" style="margin-top:12px"></pre><button class="btn sec" data-copy="l-cmd">Copy</button></div>
+</div><p class="small mut">REST: <code>GET /api/tokens</code>, <code>GET /api/tokens/&lt;account-id&gt;</code>, <code>GET /api/rollups</code>. JSON-RPC: <code>veylon_getTokens</code>, <code>veylon_getTokenBalances</code>, <code>veylon_getRollups</code>.</p></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./"></script>
+<script>veyHeader('forge.html'); veyFooter();</script>
+<script>
+const q = id => document.getElementById(id);
+// Commands for the network of this page.
+const NET = VEY.net === 'testnet' ? '--network testnet-v2 --rpc 127.0.0.1:8545' : '--network mainnet --rpc 127.0.0.1:9545';
+function upd() {
+  const sym = q('t-sym').value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12), dec = Math.max(0, Math.min(18, parseInt(q('t-dec').value) || 0));
+  let sup = '0'; try { sup = (BigInt((q('t-sup').value.match(/\d+/) || ['1'])[0]) * 10n ** BigInt(dec)).toString(); } catch (_) {}
+  q('t-cmd').textContent = `veylon-wallet ${NET} --wallet wallet.json token-create --symbol ${sym} --name "${q('t-name').value.replace(/"/g, '')}" --decimals ${dec} --supply ${sup} --wait`;
+  const root = q('l-root').value.trim() || '<state-root-hex>';
+  q('l-cmd').textContent = `veylon-wallet ${NET} --wallet wallet.json l2-commit --rollup-id ${parseInt(q('l-id').value) || 0} --l2-height ${parseInt(q('l-h').value) || 1} --state-root ${root}${q('l-file').value.trim() ? ' --data-file ' + q('l-file').value.trim() : ''} --wait`;
+}
+document.querySelectorAll('section.adv input').forEach(i => i.oninput = upd); upd();
+async function load() {
+  try {
+    const [t, r] = await Promise.all([veyApi('/api/tokens'), veyApi('/api/rollups')]);
+    q('tp').className = 'pill live'; q('tp').textContent = t.length + ' tokens'; q('rp').className = 'pill live'; q('rp').textContent = r.length + ' rollups';
+    q('tok').innerHTML = t.length ? '<table><tr><th>Symbol</th><th>Name</th><th>Supply</th><th>Block</th></tr>' + t.map(x => `<tr><td><b>${veyEsc(x.symbol)}</b><div class="advi small k">${veyEsc(x.id)}</div></td><td>${veyEsc(x.name)}</td><td>${(x.supply / 10 ** x.decimals).toLocaleString('en-US')}</td><td>#${x.created_height}</td></tr>`).join('') + '</table>' : '<p class="mut">No tokens yet on this chain. Be the first: <a href="wallet/#forge">create one</a>.</p>';
+    q('rol').innerHTML = r.length ? '<table><tr><th>Rollup</th><th>L2 height</th><th>Commits</th><th>Data</th></tr>' + r.map(x => `<tr><td>#${x.rollup}</td><td>${x.l2_height}</td><td>${x.commits}</td><td>${x.data_bytes_total} B</td></tr>`).join('') + '</table>' : '<p class="mut">No rollup has anchored a state root yet.</p>';
+  } catch (e) { ['tp', 'rp'].forEach(i => { q(i).className = 'pill bad'; q(i).textContent = 'offline'; }); q('tok').innerHTML = q('rol').innerHTML = `<p class="notice err">Not connected to a node (${veyEsc(e.message)}). Nothing is shown rather than placeholder data.</p>`; }
+}
+load(); setInterval(load, 20000);
+</script>
+</body></html>

@@ -1,0 +1,17 @@
+[package]
+name = "veylon-zk-shielded"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Domain-separated v3-zk shielded pool envelope, witness blinding, state-trie ledger, and adversarial security suite for Veylon"
+
+[dependencies]
+blake3.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-proof.workspace = true
+veylon-state-trie.workspace = true
