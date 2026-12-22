@@ -1,7 +1,9 @@
 //! TLS client (rustls + Mozilla roots) for `https://` RPC and `wss://` P2P peers.
-//! NOTE: transport TLS is CLASSICAL (ECDHE / RSA / ECDSA certificates provided by hosting platforms).
+//! NOTE: the TLS key exchange is hybrid post-quantum (X25519MLKEM768, the `prefer-post-quantum` feature of rustls)
+//! whenever the server supports it (measured against the public door and GitHub Pages, 2026-12-22); with a server
+//! that does not, it falls back to classical ECDHE. Server certificates are still classical (hosting platforms).
 //! Veylon's own authentication on top (ML-DSA-65 node identity in the P2P hello, ML-DSA-65 on
-//! every block/vote/tx) is post-quantum; confidentiality of the transport is not.
+//! every block/vote/tx) is post-quantum. The `pq://` transport (VEYPQ/1) is post-quantum end to end.
 use std::net::TcpStream;
 use std::sync::{Arc, OnceLock};
 

@@ -4,6 +4,7 @@ mod balance;
 mod explore;
 mod holo;
 mod pages;
+mod shortcut;
 mod ui;
 mod veilos;
 mod veilos_embed;
@@ -569,6 +570,10 @@ fn main() {
         return;
     }
     let args: Vec<String> = std::env::args().collect();
+    if shortcut::handle_args(&args) {
+        return;
+    }
+    shortcut::first_start(&args);
     let name = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string())).unwrap_or_default();
     let edition = args.iter().position(|a| a == "--edition").and_then(|i| args.get(i + 1)).map(|e| Edition::from_name(e)).unwrap_or_else(|| Edition::from_name(&name));
     // OpenGL is the lightest; fall back to DirectX / Vulkan on PCs without it.

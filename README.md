@@ -10,7 +10,7 @@ wallet libraries, the shared crates, the desktop/Linux GUI apps and the
 static web wallet / explorer that the node serves.
 
 - Licence: [Apache License 2.0](LICENSE) (see also [NOTICE](NOTICE))
-- Current source version: **3.0.14**
+- Current source version: **3.0.15**
 - Website: <https://aegisai-sol.github.io/veylon-site/>
 - Downloads and signed releases: <https://aegisai-sol.github.io/veylon-site/download.html>
 
