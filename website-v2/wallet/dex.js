@@ -92,9 +92,38 @@ function renderStatus() {
 
 function fillTokens() {
   const sel = $('dx-token'), old = sel.value;
-  const opts = poolsList().map(x => `<option value="${esc(x.token)}">${esc(x.symbol)} - ${esc(x.name)}</option>`).join('');
+  const opts = poolsList().map(x => `<option value="${esc(x.token)}" title="${esc(x.name)}">${esc(x.symbol)}</option>`).join('');
   sel.innerHTML = opts || '<option value="">No pool yet</option>';
   if (old && poolsList().some(x => x.token === old)) sel.value = old;
+}
+
+const plain = (v, dec) => fmtUnits(v, dec, dec).replace(/,/g, '');
+function placeChips(t, sel) {
+  const selEl = $('dx-token'), inC = $('dx-in-chip'), outC = $('dx-out-chip');
+  const tokenSide = DIR ? outC : inC, veySide = DIR ? inC : outC;
+  veySide.textContent = 'VEY';
+  tokenSide.textContent = '';
+  tokenSide.appendChild(selEl);
+  const vb = 'Balance: ' + fmtUnits(availVey(), 9, 4) + ' VEY';
+  const tb = 'Balance: ' + (t ? fmtUnits(tokBal(sel), t.decimals) + ' ' + t.symbol : '-');
+  $('dx-in-bal').textContent = DIR ? vb : tb;
+  $('dx-out-bal').textContent = DIR ? tb : vb;
+}
+function maxInput() {
+  const sel = $('dx-token').value, t = tokOf(sel);
+  if (DIR) { const m = availVey() - feeVey(); return m > 0n ? plain(m, 9) : ''; }
+  return t ? plain(tokBal(sel), t.decimals) : '';
+}
+function renderTrending() {
+  const box = $('dx-trending'); if (!box) return;
+  const list = poolsList().slice().sort((a, b) => ((b.pool.swaps || 0) - (a.pool.swaps || 0)) || (Number(BigInt(b.pool.reserve_vey) - BigInt(a.pool.reserve_vey))));
+  if (!list.length) { box.innerHTML = '<p class="small mut">No pool yet.</p>'; return; }
+  box.innerHTML = list.slice(0, 5).map(x => {
+    const rv = BigInt(x.pool.reserve_vey), rt = BigInt(x.pool.reserve_tok);
+    const price = rt > 0n ? fmtUnits(rv * 10n ** BigInt(x.decimals) / rt, 9, 6) : '-';
+    return `<button type="button" class="mm-trow" data-pick="${esc(x.token)}"><span><b>${esc(x.symbol)}</b> <small>${esc(x.name)}</small></span><span>${price} VEY<br><small>${x.pool.swaps || 0} swaps</small></span></button>`;
+  }).join('');
+  box.querySelectorAll('[data-pick]').forEach(b => { b.onclick = () => { $('dx-token').value = b.dataset.pick; renderSwap(); }; });
 }
 
 function renderSwap() {
@@ -103,7 +132,8 @@ function renderSwap() {
   const t = tokOf(sel), pool = poolOf(sel);
   $('dx-in-label').textContent = DIR ? 'You pay (VEY)' : 'You pay (' + (t ? t.symbol : 'token') + ')';
   $('dx-out-label').textContent = DIR ? 'You receive (' + (t ? t.symbol : 'token') + ')' : 'You receive (VEY)';
-  $('dx-amt').placeholder = DIR ? '0.0 VEY' : '0.0 ' + (t ? t.symbol : '');
+  $('dx-amt').placeholder = '0';
+  placeChips(t, sel);
   if (!netOn() || !pool || !q) {
     $('dx-out').textContent = '-';
     $('dx-rate').textContent = '-'; $('dx-fee').textContent = '-'; $('dx-impact').textContent = '-'; $('dx-min').textContent = '-';
@@ -333,6 +363,7 @@ function renderAll() {
   // tab switch: disable forms while the DEX is not active on this chain
   document.querySelectorAll('[data-dx]').forEach(b => { b.disabled = b.dataset.dx !== 'swap' && !netOn(); });
   if (VIEW === 'swap') renderSwap();
+  renderTrending();
   renderPools();
   renderPositions();
   if (FORM && $('dx-form') && !$('dx-form').classList.contains('hidden')) { /* keep the open form */ }
@@ -368,7 +399,8 @@ export function initDex(hooks) {
   $('dx-token').onchange = renderSwap;
   $('dx-amt').oninput = () => { $('dx-amt').value = $('dx-amt').value.replace(',', '.'); renderSwap(); };
   $('dx-slip').onchange = renderSwap;
-  $('dx-arrow').onclick = () => { DIR = !DIR; renderSwap(); };
+  $('dx-arrow').onclick = () => { DIR = !DIR; $('dx-amt').value = ''; renderSwap(); };
+  $('dx-max').onclick = () => { $('dx-amt').value = maxInput(); renderSwap(); };
   $('dx-swap-go').onclick = () => {
     const q = quoteCur(); if (!q || busy) return;
     const W = H.getWallet(); const tok = q.sel;
