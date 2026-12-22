@@ -42,7 +42,7 @@
   <img src="../assets/logo-192.png" alt="" width="72" height="72" style="border-radius:18px;box-shadow:0 0 40px rgba(124,58,237,.4)">
   <h1 style="font-size:2rem;margin-top:16px">Your Veylon Blockchain wallet</h1>
   <p class="mut small" id="stark-honesty" style="border:1px solid #6d4aff55;border-radius:8px;padding:8px 10px;margin:8px 0">Shielded payments are experimental and not zero-knowledge yet: treat them as high risk. <a href="../review.html">Security</a></p>
-  <p class="mut">Post-quantum keys, created and kept only on this device. Mainnet (v2.0.0): coins can have real value, so start with a small amount.</p>
+  <p class="mut">Post-quantum keys, created and kept only on this device. Mainnet: coins can have real value, so start with a small amount.</p>
   <p class="mut small hidden" id="legacy-hint">A testnet v2 wallet saved earlier in this browser is kept separately and is not used here. To use the same recovery key on mainnet, choose &ldquo;restore&rdquo;.</p>
   <div class="grid" style="grid-template-columns:1fr">
    <button class="btn big block" id="b-create">Create a new wallet</button>
@@ -93,7 +93,7 @@
   <button class="btn sec hidden" id="m-back" type="button" style="margin-bottom:10px">&#8592; Back</button>
   <div class="card hidden" id="m-node"></div>
   <div class="card bal-card">
-   <div class="row" style="justify-content:space-between"><span class="pill warn">Mainnet (v2.0.0) &middot; real value</span><span class="small mut" id="m-sync">not synced</span></div>
+   <div class="row" style="justify-content:space-between"><span class="pill warn">Mainnet &middot; real value</span><span class="small mut" id="m-sync">not synced</span></div>
    <div class="bal-label">Wallet balance</div>
    <div class="bal" id="m-bal" title="Tap to copy">&mdash;</div>
    <div class="bal-parts hidden" id="m-parts"><span>Private <b id="m-priv"></b></span><span>Public <b id="m-pub"></b></span></div>
@@ -380,6 +380,6 @@
 </div></main>
 <script src="../assets/site.js" data-root="../" data-net="mainnet"></script>
 <script src="boot.js"></script><script type="module" src="apk.js"></script>
-<script src="pw-eye.js"></script><script src="bip39-en.js"></script>
+<script src="qr.js"></script><script src="receive-extra.js"></script><script src="pw-eye.js"></script><script src="bip39-en.js"></script>
 <script type="module" src="app.js"></script>
 </body></html>
