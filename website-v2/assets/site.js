@@ -36,8 +36,8 @@ function veySetMode(m, fromUser) {
   document.dispatchEvent(new CustomEvent('vey-mode', {detail: m}));
 }
 // Primary pages (the same seven are the nodes of the home orb); the rest sit under "More".
-const VEY_NAV = [['explorer.html', 'Explorer'], ['wallet/', 'Wallet'], ['pool.html', 'Mine'], ['download.html', 'Download'], ['wallet/#domains', 'Domains'], ['launchpad.html', 'Launchpad'], ['market.html', 'Market'], ['tools.html', 'Tools'], ['holographic.html', 'Storage']];
-const VEY_MORE = [['home.html', 'Home'], ['veilos/', 'VeilOS'], ['veilos-guide.html', 'VeilOS guide'], ['superapp/', 'SuperApp'], ['dex.html', 'DEX'], ['technology.html', 'Technology'], ['compare.html', 'Compare'], ['whitepaper.html', 'Whitepaper'], ['forge.html', 'Forge'], ['operators.html', 'Run a node'], ['roadmap.html', 'Roadmap'], ['rwa.html', 'RWA'], ['docs.html', 'Docs'], ['review.html', 'Security']];
+const VEY_NAV = [['wallet/', 'Wallet'], ['wallet/#dex', 'DEX'], ['wallet/#launch', 'Launch'], ['wallet/#domains', 'Domains'], ['explorer.html', 'Explorer'], ['pool.html', 'Mine'], ['veilos/', 'VeilOS'], ['download.html', 'Download']];
+const VEY_MORE = [['home.html', 'Home'], ['market.html', 'Market (test arena)'], ['launchpad.html', 'L2 Launchpad (test arena)'], ['holographic.html', 'Storage'], ['tools.html', 'Tools'], ['veilos-guide.html', 'VeilOS guide'], ['technology.html', 'Technology'], ['compare.html', 'Compare'], ['whitepaper.html', 'Whitepaper'], ['forge.html', 'Forge'], ['operators.html', 'Run a node'], ['roadmap.html', 'Roadmap'], ['rwa.html', 'RWA'], ['docs.html', 'Docs'], ['review.html', 'Security']];
 function veyHeader(active) {
   const R = VEY.root;
   const sb = document.createElement('div'); sb.className = 'statusbar';
@@ -49,8 +49,8 @@ function veyHeader(active) {
   const inMore = active !== 'home.html' && VEY_MORE.some(m => m[0] === active);
   h.innerHTML = `<div class="wrap"><a class="brand" href="${R}home.html"><img src="${R}assets/logo-512.png" alt="" width="28" height="28">Veylon Blockchain</a>
     <button class="burger" aria-label="Menu" aria-expanded="false">&#9776;</button>
-    <nav class="main">${VEY_NAV.map(link).join('')}
-    <div class="more"><button type="button" aria-haspopup="true" aria-expanded="false" class="${inMore ? 'on' : ''}">More &#9662;</button><div class="menu">${VEY_MORE.map(link).join('')}<button type="button" class="devbtn">Developer Mode</button></div></div>
+    <nav class="main">${VEY_NAV.map(link).join('')}<button type="button" class="devtop" title="Free test coins on a separate test network">Developer Mode</button>
+    <div class="more"><button type="button" aria-haspopup="true" aria-expanded="false" class="${inMore ? 'on' : ''}">More &#9662;</button><div class="menu">${VEY_MORE.map(link).join('')}</div></div>
     <form class="hsearch" action="${R}explorer.html" role="search"><input name="q" type="search" placeholder="Block, tx, address, name.vey" aria-label="Search the chain" autocomplete="off" spellcheck="false"></form></nav></div>`;
   document.body.prepend(h); document.body.prepend(sb);
   // Inside an unlocked wallet the page is shown under the wallet's own back bar.
@@ -77,7 +77,7 @@ function veyHeader(active) {
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMore(); });
   // a link to the page you are on (for example Domains inside the wallet) closes the phone menu
   nav.addEventListener('click', ev => { if (ev.target.closest('a')) { nav.classList.remove('open'); bg.setAttribute('aria-expanded', 'false'); closeMore(); } });
-  h.querySelector('.devbtn').onclick = () => { nav.classList.remove('open'); bg.setAttribute('aria-expanded', 'false'); closeMore(); veyDevDialog(); };
+  h.querySelector('.devtop').onclick = () => { nav.classList.remove('open'); bg.setAttribute('aria-expanded', 'false'); closeMore(); veyDevDialog(); };
   veySetMode(VEY.mode);
   veyLive();
 }
@@ -348,7 +348,7 @@ function veyFooter() {
   f.innerHTML = `<div class="wrap"><div class="row"><div><b style="color:var(--t)">Veylon Blockchain</b> &middot; post-quantum Layer 1 &middot; ${VEY.net === 'mainnet' ? 'Mainnet' : 'public beta testnet'}</div>
     <div><a href="${R}explorer.html">Explorer</a> &middot; <a href="${R}market.html">Market</a> &middot; <a href="${R}tools.html">Tools</a> &middot; <a href="${R}download.html">Download</a> &middot; <a href="${R}wallet/">Wallet</a> &middot; <a href="${R}compare.html">Compare</a> &middot; <a href="${R}whitepaper.html">Whitepaper</a> &middot; <a href="${R}docs.html">Docs</a> &middot; <a href="${R}agent.json">agent.json</a> &middot; <a href="#" id="vey-rpc-f">Node connection</a></div></div>
     <div class="row" style="margin-top:12px"><button type="button" class="btn sec devbtn">Developer Mode &middot; testnet</button></div>
-    <div class="fstat">${VEY.net === 'mainnet' ? `<span>Mainnet live</span><a class="aibadge" id="vey-audit" href="${R}review.html"><i>&#10003;</i>AI-audited weekly</a><a href="${R}roadmap.html">External audit: on the roadmap</a>` : '<span>Test network: coins have no value and the chain may be reset.</span>'}</div>
+    <div class="fstat">${VEY.net === 'mainnet' ? `<span>Mainnet live</span><a class="aibadge" id="vey-audit" href="${R}review.html"><i>&#10003;</i>Weekly AI self-check, not an external audit</a><a href="${R}roadmap.html">External audit: on the roadmap</a>` : '<span>Test network: coins have no value and the chain may be reset.</span>'}</div>
     <p class="small" style="margin-top:10px">No premine, no token sale, no admin keys. <a href="${R}review.html">Security</a></p></div>`;
   document.body.append(f);
   fetch(R + 'ai-review.json', {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject()).then(d => {

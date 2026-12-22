@@ -92,12 +92,12 @@
       <button type="button" class="mk-tab" data-mk-tab="swap">3. P2P Atomic Swap (HTLC)</button>
     </div>
 
-    <!-- TAB 1: LIVE P2P ORDERBOOK -->
+    <!-- TAB 1: P2P ORDERBOOK (test arena) -->
     <section data-mk-panel="orders">
       <div class="mk-grid-2">
         <div class="mk-card">
-          <h2>Post a Live P2P Order</h2>
-          <p class="mk-lead">Published directly to the live Veylon node so every user on Web, VeilOS, and SuperApp sees it immediately.</p>
+          <h2>Post a test order (play coins)</h2>
+          <p class="mk-lead">Test arena: orders use play coins, are shown to other test users, and are not real trades or prices.</p>
           <form id="ord-form">
             <div class="mk-row-2">
               <div class="mk-field">
@@ -148,8 +148,8 @@
         <div class="mk-card">
           <div class="mk-toolbar">
             <div>
-              <h2 style="margin:0">Shared Live Orderbook</h2>
-              <div class="mk-muted">Real orders read directly from the active Mainnet or Testnet node.</div>
+              <h2 style="margin:0">Shared orderbook (test arena)</h2>
+              <div class="mk-muted">Test arena: orders here use play coins and are not real trades or real prices.</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <select id="ord-filter-side" aria-label="Filter by side">
