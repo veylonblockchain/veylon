@@ -24,6 +24,10 @@ pub struct OwnedNote {
     pub pending: bool,
     pub memo: String,
     pub height: u64,
+    /// Wallet height when the note was locked by a payment of ours (0 = unknown / older wallet file).
+    /// A lock whose payment never appears on chain is released by `release_stale_pending`.
+    #[serde(default)]
+    pub pending_since: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -99,7 +103,7 @@ impl Wallet {
     fn try_add(&mut self, cm: &H256, enc: &veylon_crypto::note::EncryptedNote, position: u64, height: u64) {
         if let Some((note, memo)) = try_decrypt_note(&self.scan.kem, &self.scan.owner_tag, enc, cm) {
             let nf = note.nullifier(&self.scan.nk);
-            self.data.notes.push(OwnedNote { note, position, cm: *cm, nf, spent: false, pending: false, memo, height });
+            self.data.notes.push(OwnedNote { note, position, cm: *cm, nf, spent: false, pending: false, memo, height, pending_since: 0 });
         }
     }
 
@@ -207,8 +211,25 @@ impl Wallet {
         for n in self.data.notes.iter_mut() {
             if nfs.contains(&n.nf) {
                 n.pending = true;
+                n.pending_since = self.data.synced_height;
             }
         }
+    }
+
+    /// A payment that was signed but never reached a block (lost connection, closed app, dropped by the
+    /// node) would keep its notes locked as "pending" for ever. Release every lock older than
+    /// `max_age_blocks` whose notes are still unspent on chain. A payment that is in fact still waiting
+    /// is then refused by the node as a double spend, so nothing can be lost. Returns how many notes were freed.
+    pub fn release_stale_pending(&mut self, max_age_blocks: u64) -> usize {
+        let h = self.data.synced_height;
+        let mut freed = 0;
+        for n in self.data.notes.iter_mut() {
+            if n.pending && !n.spent && h >= n.pending_since.saturating_add(max_age_blocks) {
+                n.pending = false;
+                freed += 1;
+            }
+        }
+        freed
     }
 
     fn select(&self, needed: u64) -> Result<Vec<OwnedNote>, String> {

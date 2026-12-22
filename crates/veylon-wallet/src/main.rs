@@ -202,8 +202,11 @@ enum Cmd {
     /// `.vey` registrations and transparent transfers on chains with shielded transactions enabled.
     /// The amount becomes public; the spent notes stay private.
     Unshield {
+        #[arg(long, required_unless_present = "max", conflicts_with = "max")]
+        amount: Option<String>,
+        /// Move everything spendable (minus the fee), merging small notes first
         #[arg(long)]
-        amount: String,
+        max: bool,
         /// destination account (64-hex account id or a Veylon address); default: this wallet's account
         #[arg(long)]
         to: Option<String>,
@@ -584,7 +587,39 @@ fn follow_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     w.ingest_genesis(&g)
 }
 
+/// Sync, then free notes whose payment never reached a block (they would stay "pending" for ever).
+/// 60 blocks = 10 minutes on mainnet.
 fn sync(w: &mut Wallet, rpc: &str) -> Result<(), String> {
+    sync_chain(w, rpc)?;
+    // not while this very command is merging: its own merge payments may still be waiting for a block
+    if !MERGING.load(std::sync::atomic::Ordering::Relaxed) {
+        w.release_stale_pending(60);
+    }
+    Ok(())
+}
+
+static MERGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `send --to <64-hex account id | acct:<id> | treasury>` on a shielded network is an unshield to that account
+/// (e.g. straight to the Genesis Treasury): same merging, same `--max`, no second command to learn.
+fn account_send_to_unshield(rpc: &str, cmd: Cmd) -> Cmd {
+    let Cmd::Send { to, amount, max, fee, wait, .. } = &cmd else { return cmd };
+    let t = to.trim();
+    let t = t.strip_prefix("acct:").unwrap_or(t);
+    let hex = t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit());
+    if !hex && t != "treasury" {
+        return cmd;
+    }
+    let Ok(g) = get_json::<Genesis>(rpc, "/api/genesis") else { return cmd };
+    if g.pow.as_ref().map(|p| !p.shielded_enabled).unwrap_or(false) {
+        return cmd;
+    }
+    let dest = if hex { t.to_string() } else { to_hex(&veylon_types::treasury::treasury_id(&g.chain_id)) };
+    println!("recipient is an account id: sending from your private balance to that public account (the amount becomes public)");
+    Cmd::Unshield { amount: amount.clone(), max: *max, to: Some(dest), fee: fee.clone(), wait: *wait }
+}
+
+fn sync_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     follow_chain(w, rpc)?;
     // fast path: compact scan (v0.1.2+ nodes) — only blocks that touch the shielded pool
     #[derive(serde::Deserialize)]
@@ -624,6 +659,13 @@ fn sync(w: &mut Wallet, rpc: &str) -> Result<(), String> {
 /// Merge small notes in rounds (each round: groups of 4 notes become 1 note) until one payment of
 /// `needed` is possible, or until nothing is left to merge. Waits for each round to confirm.
 fn consolidate(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
+    MERGING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = consolidate_rounds(w, rpc, path, fee, needed, keep, per_round);
+    MERGING.store(false, std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
+fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
     let started = std::time::Instant::now();
     let mut sent = 0usize;
     let mut best = usize::MAX;
@@ -843,7 +885,8 @@ fn main() {
 
 fn run(cli: Cli) -> Result<(), String> {
     let rpc = cli.rpc.as_str();
-    match cli.cmd {
+    let cmd = account_send_to_unshield(rpc, cli.cmd);
+    match cmd {
         Cmd::Treasury { cmd: treasury_cmd::TreasuryCmd::Info } => treasury_cmd::print_info(rpc)?,
         Cmd::Treasury { cmd } => {
             let (w, _) = load(&cli.wallet)?;
@@ -854,7 +897,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if cli.wallet.exists() {
                 return Err(format!("{} already exists; refusing to overwrite", cli.wallet.display()));
             }
-            let (w, show_seed) = match &cli.cmd {
+            let (w, show_seed) = match &cmd {
                 Cmd::Import { seed: Some(s), .. } => (Wallet::from_seed_hex(s)?, false),
                 Cmd::Import { seed_file: Some(f), .. } => {
                     let s = Zeroizing::new(std::fs::read_to_string(f).map_err(|e| e.to_string())?);
@@ -1004,6 +1047,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 let dest = match handle_account {
                     Some(a) => a,
+                    None if to.trim() == "treasury" => veylon_types::treasury::treasury_id(&g.chain_id),
+                    None if to.trim().starts_with("acct:") => veylon_crypto::hash::from_hex32(to.trim().trim_start_matches("acct:"))?,
                     None => veylon_crypto::keys::Address::decode(to.trim())?.account_id,
                 };
                 let a = get_json::<serde_json::Value>(rpc, &format!("/api/account/{}", to_hex(&w.current_account_id())))?;
@@ -1181,14 +1226,36 @@ fn run(cli: Cli) -> Result<(), String> {
             let v = get_json::<serde_json::Value>(rpc, &format!("/api/domain/{label}"))?;
             println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
         }
-        Cmd::Unshield { amount, to, fee, wait } => {
+        Cmd::Unshield { amount, max, to, fee, wait } => {
             let (mut w, _) = load(&cli.wallet)?;
             sync(&mut w, rpc)?;
+            let mut amount = amount.unwrap_or_default();
+            if max {
+                let f = parse_qvl(&fee)?;
+                if w.free_notes() > 4 {
+                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first ...", w.free_notes());
+                    consolidate(&mut w, rpc, &cli.wallet, f, None, 4, 20)?;
+                }
+                let total = w.payable();
+                if total <= f {
+                    return Err(format!("nothing to move: spendable {} does not cover the fee {}", fmt_qvl(total), fmt_qvl(f)));
+                }
+                let a = total - f;
+                amount = format!("{}.{:09}", a / UNIT, a % UNIT);
+                println!("moving everything spendable: {} (fee {})", fmt_qvl(a), fmt_qvl(f));
+            }
             let dest = match to.as_deref().map(str::trim) {
                 None => None,
                 Some(t) if t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit()) => Some(veylon_crypto::hash::from_hex32(t).map_err(|e| format!("{e:?}"))?),
                 Some(t) => Some(veylon_crypto::keys::Address::decode(t)?.account_id),
             };
+            if !max {
+                let need = parse_qvl(&amount)?.saturating_add(parse_qvl(&fee)?);
+                if w.payable() < need && w.balance().spendable >= need {
+                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
+                    consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, 20)?;
+                }
+            }
             let amt = parse_qvl(&amount)?;
             let tx = w.build_unshield(dest, amt, parse_qvl(&fee)?)?;
             let to_acc = match &tx { Tx::Unshield { to, .. } => to_hex(to), _ => unreachable!() };

@@ -47,6 +47,9 @@ const MAX_DAYS: u64 = 365;
 /// Test price: base units per MiB per day (1 VEY = 10^9 base units).
 const PRICE_MIB_DAY: u64 = 20_000;
 const MIN_PRICE: u64 = 1_000_000;
+/// Test price of deleting a finished capsule (base units). Uploading and deleting cost VEY, editing costs
+/// nothing (owner decision 2026-12-22). A flat fee also stops free-tier recycling (upload, delete, upload).
+const DELETE_FEE: u64 = 100_000;
 const UPLOAD_SLOTS: usize = 3;
 const READ_SLOTS: usize = 6;
 const CACHE_CHUNKS: usize = 12;
@@ -94,6 +97,42 @@ struct Pay {
     paid: u64,
     paid_ms: Option<u64>,
     memo: String,
+    /// Exact amount to send to the Genesis Treasury (price plus a few base units that tie it to this capsule).
+    #[serde(default)]
+    due: u64,
+    #[serde(default)]
+    tx: String,
+    /// Chain height to start looking for the payment at (0 = set on the first check).
+    #[serde(default)]
+    from_h: u64,
+}
+
+/// Payment for deleting a finished capsule: the owner asks, pays with the memo, then deletes.
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct DelPay {
+    fee: u64,
+    paid: u64,
+    memo: String,
+    asked_ms: Option<u64>,
+    paid_ms: Option<u64>,
+    #[serde(default)]
+    due: u64,
+    #[serde(default)]
+    tx: String,
+    #[serde(default)]
+    from_h: u64,
+}
+
+/// Keeping a file longer: the owner asks, pays the Genesis Treasury the exact amount, and the end date moves.
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct Renew {
+    price: u64,
+    days: u64,
+    due: u64,
+    tx: String,
+    from_h: u64,
+    asked_ms: Option<u64>,
+    count: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -138,6 +177,10 @@ struct Cap {
     views: u64,
     reads: u64,
     pay: Pay,
+    #[serde(default)]
+    del: DelPay,
+    #[serde(default)]
+    renew: Renew,
     key: Option<String>,
     proof: Option<Proof>,
     site: bool,
@@ -157,6 +200,51 @@ impl Cap {
     fn paid(&self) -> bool {
         self.pay.price == 0 || self.pay.paid >= self.pay.price
     }
+    /// What deleting costs now: nothing for an unfinished, rejected or taken-down capsule (clean-up
+    /// must stay free), otherwise the flat fee. `None` = free.
+    fn delete_due(&self, fee: u64) -> Option<u64> {
+        (fee > 0 && self.live()).then_some(fee)
+    }
+}
+
+/// A few base units (1 to 9999, under 0.00001 VEY) that tie one payment to one capsule and one purpose.
+fn pay_tag(id: &str, what: &str) -> u64 {
+    let h = veylon_capsule::hash("veylon.capsule2.paytag.v1", &[id.as_bytes(), what.as_bytes()]);
+    1 + u64::from_le_bytes(h[..8].try_into().unwrap()) % 9999
+}
+
+fn hex32(h: &[u8; 32]) -> String {
+    veylon_crypto::hash::to_hex(h)
+}
+
+/// Transfers to the Genesis Treasury in blocks `from..=tip`: (amount, tx hash). The chain, not this
+/// service, holds the money: nobody here can spend it.
+fn treasury_in(node: &Shared, from: u64) -> (u64, Vec<(u64, String)>) {
+    let n = node.lock().unwrap();
+    let tip = n.chain.height();
+    let vault = veylon_types::treasury::treasury_id(&n.chain.genesis.chain_id);
+    let mut out = vec![];
+    for h in from.max(1)..=tip {
+        if let Some(b) = n.chain.block_at(h) {
+            for t in &b.txs {
+                if let veylon_types::Tx::Transfer { to, amount, .. } = t {
+                    if *to == vault {
+                        out.push((*amount, hex32(&t.hash())));
+                    }
+                }
+            }
+        }
+    }
+    (tip, out)
+}
+
+fn vault_hex(node: &Shared) -> String {
+    let n = node.lock().unwrap();
+    hex32(&veylon_types::treasury::treasury_id(&n.chain.genesis.chain_id))
+}
+
+fn delete_fee() -> u64 {
+    env_u64("QV_CAPSULE_DELETE_FEE", DELETE_FEE)
 }
 
 struct Store {
@@ -269,9 +357,9 @@ pub fn quote(bytes: u64, days: u64, mode: &str) -> Value {
     json!({"bytes": bytes, "mib": mib, "days": days, "mode": if period {"period"} else {"once"}, "free": free, "price": price,
         "price_vey": format!("{}.{:09}", price / 1_000_000_000, price % 1_000_000_000),
         "per": if period {"every 30 days"} else {"once"}, "rate_per_mib_day": PRICE_MIB_DAY,
-        "free_tier": {"bytes": FREE_BYTES, "days": FREE_DAYS},
+        "free_tier": {"bytes": FREE_BYTES, "days": FREE_DAYS}, "delete_fee": delete_fee(), "edit_fee": 0,
         "stored_as": "8 pieces, any 4 rebuild it (2x the size on nodes); the price already includes it",
-        "goes_to": "the nodes that prove they hold and serve the pieces (testnet: tracked, not paid out)",
+        "goes_to": "the Genesis Treasury, by a plain transfer; nobody here holds your money (nothing is burned)",
         "hidden_fees": 0, "note": "TESTNET test coins; not a mainnet price"})
 }
 
@@ -676,7 +764,7 @@ impl Files {
             manifests: vec![None; chunks as usize],
             chunk_sha: vec![String::new(); chunks as usize],
             place: vec![vec![]; chunks as usize],
-            pay: Pay { mode: q["mode"].as_str().unwrap_or("once").into(), days: qd, price, paid: 0, paid_ms: None, memo: format!("capsule:{id}") },
+            pay: Pay { mode: q["mode"].as_str().unwrap_or("once").into(), days: qd, price, paid: 0, paid_ms: None, memo: format!("capsule:{id}"), due: if price > 0 { price + pay_tag(&id, "up") } else { 0 }, tx: String::new(), from_h: 0 },
             kind: "pending".into(),
             mime: "application/octet-stream".into(),
             ..Default::default()
@@ -684,7 +772,7 @@ impl Files {
         st.caps.insert(id.clone(), c);
         st.event(format!("{id}: new capsule, {} MiB in {chunks} chunks, {visibility}{}", size.div_ceil(MIB), if encrypted { ", encrypted on the device" } else { "" }));
         self.save(&st, &id);
-        Ok(json!({"id": id, "owner_token": token, "chunk": CHUNK, "chunks": chunks, "seal": if encrypted { SEAL } else { 0 }, "quote": q}))
+        Ok(json!({"id": id, "owner_token": token, "chunk": CHUNK, "chunks": chunks, "seal": if encrypted { SEAL } else { 0 }, "quote": q, "pay_due": st.caps.get(&id).map(|c| c.pay.due).unwrap_or(0)}))
     }
 
     fn upload(&self, node: &Shared, id: &str, i: u64, req: &Request) -> Result<Value, (u16, String)> {
@@ -705,6 +793,9 @@ impl Files {
             }
             if c.finished_ms.is_some() {
                 return Err((409, "already finished".into()));
+            }
+            if !c.paid() {
+                return Err((402, format!("payment required: send exactly {} base units to the Genesis Treasury first (the capsule opens when the transfer is in a block)", c.pay.due)));
             }
             if i >= c.chunks {
                 return Err((400, "no such chunk".into()));
@@ -1012,6 +1103,8 @@ impl Files {
         if owner {
             v["owner"] = json!(true);
             v["pay"] = json!(c.pay);
+            v["delete_pay"] = json!(c.del);
+            v["renew"] = json!({"waiting": c.renew.due > 0, "send_amount": c.renew.due, "price": c.renew.price, "days": c.renew.days, "times": c.renew.count});
             v["reports"] = json!(c.reports);
             v["shares"] = json!(c
                 .shares
@@ -1321,33 +1414,90 @@ impl Files {
         }
     }
 
-    /// Test payments: test VEY sent to the coordinator's wallet with memo `capsule:<id>`.
+    /// Payments: a plain transfer of VEY to the Genesis Treasury (the chain's own vault, no key, no
+    /// custody here). The exact amount (price plus a small tag) says which capsule and which purpose.
     fn check_payments(&self, node: &Shared) {
-        let waiting: HashSet<String> = self.lock().caps.values().filter(|c| c.pay.price > 0 && c.pay.paid < c.pay.price).map(|c| c.pay.memo.clone()).collect();
-        if waiting.is_empty() {
+        let need = {
+            let st = self.lock();
+            st.caps.values().any(|c| (c.pay.price > 0 && c.pay.paid < c.pay.price) || (c.del.fee > 0 && c.del.paid < c.del.fee) || c.renew.due > 0)
+        };
+        if !need {
             return;
         }
-        let Ok(got) = crate::faucet::received(node, "capsule:") else { return };
+        let tip = node.lock().unwrap().chain.height();
+        let from = {
+            let mut st = self.lock();
+            let mut lo = u64::MAX;
+            for c in st.caps.values_mut() {
+                if c.pay.price > 0 && c.pay.paid < c.pay.price {
+                    if c.pay.from_h == 0 {
+                        c.pay.from_h = tip.saturating_sub(30).max(1);
+                    }
+                    lo = lo.min(c.pay.from_h);
+                }
+                if c.del.fee > 0 && c.del.paid < c.del.fee {
+                    if c.del.from_h == 0 {
+                        c.del.from_h = tip.saturating_sub(30).max(1);
+                    }
+                    lo = lo.min(c.del.from_h);
+                }
+                if c.renew.due > 0 {
+                    if c.renew.from_h == 0 {
+                        c.renew.from_h = tip.saturating_sub(30).max(1);
+                    }
+                    lo = lo.min(c.renew.from_h);
+                }
+            }
+            lo
+        };
+        if from == u64::MAX {
+            return;
+        }
+        let (_, got) = treasury_in(node, from);
         let mut st = self.lock();
+        let used: HashSet<String> = st.caps.values().flat_map(|c| [c.pay.tx.clone(), c.del.tx.clone(), c.renew.tx.clone()]).filter(|t| !t.is_empty()).collect();
+        let mut used = used;
         let mut done = vec![];
         for c in st.caps.values_mut() {
-            if !waiting.contains(&c.pay.memo) {
-                continue;
-            }
-            let sum: u64 = got.iter().filter(|g| g.0 == c.pay.memo).map(|g| g.1).sum();
-            if sum > c.pay.paid {
-                c.pay.paid = sum;
-                if c.pay.paid >= c.pay.price {
+            if c.pay.price > 0 && c.pay.paid < c.pay.price && c.pay.due > 0 {
+                if let Some(g) = got.iter().find(|g| g.0 == c.pay.due && !used.contains(&g.1)) {
+                    used.insert(g.1.clone());
+                    c.pay.paid = g.0;
+                    c.pay.tx = g.1.clone();
                     c.pay.paid_ms = Some(now_ms());
                     if c.pay.mode == "period" {
                         c.expires_ms = c.expires_ms.max(now_ms() + 30 * DAY_MS);
                     }
-                    done.push((c.id.clone(), sum));
+                    done.push(format!("{}: paid {} VEY to the Genesis Treasury (tx {})", c.id, g.0 as f64 / 1e9, &g.1[..16]));
+                    continue;
+                }
+            }
+            if c.renew.due > 0 {
+                if let Some(g) = got.iter().find(|g| g.0 == c.renew.due && !used.contains(&g.1)) {
+                    used.insert(g.1.clone());
+                    let days = c.renew.days.clamp(1, MAX_DAYS);
+                    c.expires_ms = c.expires_ms.max(now_ms()) + days * DAY_MS;
+                    c.renew.tx = g.1.clone();
+                    c.renew.due = 0;
+                    c.renew.from_h = 0;
+                    c.renew.count += 1;
+                    done.push(format!("{}: kept {} more days; paid {} VEY to the Genesis Treasury", c.id, days, g.0 as f64 / 1e9));
+                    continue;
+                }
+            }
+            if c.del.fee > 0 && c.del.paid < c.del.fee && c.del.due > 0 {
+                if let Some(g) = got.iter().find(|g| g.0 == c.del.due && !used.contains(&g.1)) {
+                    used.insert(g.1.clone());
+                    c.del.paid = g.0;
+                    c.del.tx = g.1.clone();
+                    c.del.paid_ms = Some(now_ms());
+                    done.push(format!("{}: delete fee paid to the Genesis Treasury; the owner can delete now", c.id));
                 }
             }
         }
-        for (id, sum) in done {
-            st.event(format!("{id}: paid {} test VEY", sum as f64 / 1e9));
+        for line in done {
+            let id = line.split(':').next().unwrap_or("").to_string();
+            st.event(line);
             self.save(&st, &id);
         }
     }
@@ -1419,7 +1569,7 @@ impl Files {
         }
     }
 
-    fn info(&self) -> Value {
+    fn info(&self, vault: &str) -> Value {
         let st = self.lock();
         let stores: Vec<Value> = st.stores.iter().map(|(k, s)| json!({"node": k, "up": s.seen.elapsed() < UP_WITHIN, "silent_ms": s.seen.elapsed().as_millis() as u64, "bad": s.bad})).collect();
         let pieces: HashMap<&str, usize> = st.caps.values().flat_map(|c| c.place.iter().flatten()).filter(|n| !n.is_empty()).fold(HashMap::new(), |mut m, n| {
@@ -1427,11 +1577,11 @@ impl Files {
             m
         });
         json!({"enabled": true, "chunk": CHUNK, "pieces": N, "need": K, "max_bytes": self.max_bytes, "free_tier": {"bytes": FREE_BYTES, "days": FREE_DAYS},
-            "price_per_mib_day": PRICE_MIB_DAY, "upload_slots": UPLOAD_SLOTS, "read_slots": READ_SLOTS, "uploads_now": self.uploads.load(Ordering::SeqCst),
+            "delete_fee": delete_fee(), "edit_fee": 0, "price_per_mib_day": PRICE_MIB_DAY, "upload_slots": UPLOAD_SLOTS, "read_slots": READ_SLOTS, "uploads_now": self.uploads.load(Ordering::SeqCst),
             "reads_now": self.readers.load(Ordering::SeqCst), "mempool_yield": MEMPOOL_YIELD, "stores": stores, "pieces_per_node": pieces,
             "capsules": st.caps.len(), "counters": st.n, "batches": st.batches, "recent_reads": st.reads, "rollup": ROLLUP,
             "events": st.events.iter().map(|(t, e)| json!({"t": t, "text": e})).collect::<Vec<_>>(),
-            "pay_to": crate::faucet::address_hint(), "note": "TESTNET prototype: one coordinator, test coins only"})
+            "pay_to_account": vault, "pay_to_name": "Genesis Treasury", "note": "payments are plain transfers to the Genesis Treasury; this service never holds your money"})
     }
 }
 
@@ -1537,12 +1687,22 @@ pub fn api(node: &Shared, req: &Request) -> Response {
     };
     let m = req.method.as_str();
     match (m, parts.as_slice()) {
-        ("GET", ["info"]) => Response::json(&f.info()),
+        ("GET", ["info"]) => Response::json(&f.info(&vault_hex(node))),
         ("GET", ["quote"]) => {
             let n = |k: &str| req.q(k).and_then(|v| v.parse::<u64>().ok());
             Response::json(&quote(n("bytes").unwrap_or(MIB), n("days").unwrap_or(FREE_DAYS), req.q("mode").unwrap_or("once")))
         }
-        ("POST", ["new"]) => reply(f.new_capsule(req)),
+        ("POST", ["new"]) => {
+            let vault = vault_hex(node);
+            reply(f.new_capsule(req).map(|mut v| {
+                let due = v["pay_due"].as_u64().unwrap_or(0);
+                if due > 0 {
+                    v["pay"] = json!({"send_amount": due, "send_vey": format!("{}.{:09}", due / 1_000_000_000, due % 1_000_000_000), "pay_to_account": vault, "pay_to_name": "Genesis Treasury",
+                        "how": "send exactly send_amount from your wallet as a plain transfer to the Genesis Treasury; the capsule opens when the transfer is in a block"});
+                }
+                v
+            }))
+        }
         ("GET", ["list"]) => {
             let st = f.lock();
             let list: Vec<Value> = st
@@ -1658,10 +1818,54 @@ pub fn api(node: &Shared, req: &Request) -> Response {
             f.save(&st, id);
             Response::json(&json!({"ok": true}))
         }
+        ("POST", [id, "renew"]) => {
+            let vault = vault_hex(node);
+            let b: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let mut st = f.lock();
+            let Some(c) = st.caps.get_mut(*id).filter(|c| Files::owner_of(c, req)) else { return Response::error(404, "no such capsule") };
+            if !c.live() {
+                return Response::error(409, "only a finished, live capsule can be kept longer");
+            }
+            let days = if c.pay.mode == "period" { 30 } else { b["days"].as_u64().unwrap_or(30).clamp(1, MAX_DAYS) };
+            if c.expires_ms.saturating_sub(now_ms()) + days * DAY_MS > MAX_DAYS * DAY_MS {
+                return Response::error(400, "a file can be kept at most 365 days ahead");
+            }
+            let q = quote(c.size, days, if c.pay.mode == "period" { "period" } else { "once" });
+            let price = q["price"].as_u64().unwrap_or(0).max(MIN_PRICE);
+            if c.renew.due == 0 || c.renew.price != price || c.renew.days != days {
+                c.renew.price = price;
+                c.renew.days = days;
+                c.renew.due = price + pay_tag(id, &format!("renew{}", c.renew.count));
+                c.renew.from_h = 0;
+                c.renew.asked_ms = Some(now_ms());
+            }
+            let body = json!({"error": "payment_required", "price": price, "days": days, "send_amount": c.renew.due, "pay_to_account": vault, "pay_to_name": "Genesis Treasury",
+                "note": "keeping the file longer is paid by a plain transfer to the Genesis Treasury; send exactly send_amount; the end date moves when it is in a block"});
+            f.save(&st, id);
+            Response { status: 402, content_type: "application/json".into(), body: serde_json::to_vec(&body).unwrap_or_default(), headers: vec![] }
+        }
         ("POST", [id, "delete"]) => {
+            let vault = vault_hex(node);
             let c = {
                 let mut st = f.lock();
-                let Some(c) = st.caps.get(*id).filter(|c| Files::owner_of(c, req)).cloned() else { return Response::error(404, "no such capsule") };
+                let fee = delete_fee();
+                let Some(c) = st.caps.get_mut(*id).filter(|c| Files::owner_of(c, req)) else { return Response::error(404, "no such capsule") };
+                if let Some(due) = c.delete_due(fee) {
+                    if c.del.paid < due {
+                        if c.del.memo.is_empty() {
+                            c.del.memo = format!("capsule-del:{id}");
+                            c.del.fee = due;
+                            c.del.due = due + pay_tag(id, "del");
+                            c.del.asked_ms = Some(now_ms());
+                        }
+                        let body = json!({"error": "payment_required", "fee": due, "fee_vey": format!("{}.{:09}", due / 1_000_000_000, due % 1_000_000_000), "paid": c.del.paid,
+                            "send_amount": c.del.due, "pay_to_account": vault, "pay_to_name": "Genesis Treasury", "memo": c.del.memo,
+                            "note": "deleting a stored capsule costs a small fee, paid by a plain transfer to the Genesis Treasury; send exactly send_amount; editing is free"});
+                        f.save(&st, id);
+                        return Response { status: 402, content_type: "application/json".into(), body: serde_json::to_vec(&body).unwrap_or_default(), headers: vec![] };
+                    }
+                }
+                let Some(c) = st.caps.get(*id).cloned() else { return Response::error(404, "no such capsule") };
                 st.caps.remove(*id);
                 f.save(&st, id);
                 st.cache.retain(|x| x.0 .0 != *id);
@@ -1914,6 +2118,20 @@ mod tests {
         assert_eq!(quote(1 << 30, 99, "period")["days"], 30);
         assert_eq!(quote(1, 1, "once")["price"], 0);
         assert_eq!(quote(30 * MIB, 1, "once")["price"], MIN_PRICE.max(30 * PRICE_MIB_DAY));
+    }
+
+    #[test]
+    fn deleting_costs_a_fee_only_for_live_capsules() {
+        let mut c = Cap { finished_ms: Some(1), ..Default::default() };
+        assert_eq!(c.delete_due(100_000), Some(100_000));
+        assert_eq!(c.delete_due(0), None);
+        c.takedown = Some("x".into());
+        assert_eq!(c.delete_due(100_000), None);
+        let unfinished = Cap::default();
+        assert_eq!(unfinished.delete_due(100_000), None);
+        let q = quote(MIB, 1, "once");
+        assert_eq!(q["edit_fee"], 0);
+        assert!(q["delete_fee"].as_u64().unwrap() > 0);
     }
 
     #[test]

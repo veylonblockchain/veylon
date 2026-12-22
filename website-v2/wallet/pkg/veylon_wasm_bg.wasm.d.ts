@@ -39,7 +39,9 @@ export const webwallet_build_stake: (a: number, b: number, c: number, d: number,
 export const webwallet_build_token_create: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const webwallet_build_token_launch: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: bigint) => [number, number, number, number];
 export const webwallet_build_token_transfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+export const webwallet_build_transfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint) => [number, number, number, number];
 export const webwallet_build_unshield: (a: number, b: bigint, c: bigint) => [number, number, number, number];
+export const webwallet_build_unshield_to: (a: number, b: number, c: number, d: bigint, e: bigint) => [number, number, number, number];
 export const webwallet_build_unstake: (a: number, b: number, c: number, d: number, e: bigint) => [number, number, number, number];
 export const webwallet_build_withdraw: (a: number, b: bigint, c: bigint) => [number, number, number, number];
 export const webwallet_capsule_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -55,6 +57,7 @@ export const webwallet_ingest_scan: (a: number, b: number, c: number) => [bigint
 export const webwallet_new: () => number;
 export const webwallet_notes: (a: number) => [number, number];
 export const webwallet_purse_redeem_envelope: (a: number, b: number, c: number, d: bigint) => [number, number, number, number];
+export const webwallet_release_stale_pending: (a: number, b: bigint) => bigint;
 export const webwallet_reset_state: (a: number) => void;
 export const webwallet_seed: (a: number) => [number, number];
 export const webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];

@@ -39,6 +39,18 @@ pub struct RamJob {
     pub state: Arc<Vec<H256>>,
 }
 
+/// QIP-0036 activation height on mainnet. `u64::MAX` = dormant until the owner sets a height.
+pub const GUARD_MAINNET_HEIGHT: u64 = u64::MAX;
+
+/// QIP-0038 (hashrate-shock protection): from this height a block stamped `ts` must carry the
+/// LWMA difficulty halved for every `STALL_HALF_LIFE_MS` of gap (since its parent) beyond
+/// `STALL_GRACE_MS`, and the per-block downward step is at least `STALL_MIN_DOWN_PCT` %.
+/// Mainnet and the public testnet stay off (`u64::MAX`) until the owner approves a height.
+pub const STALL_DECAY_MAINNET_HEIGHT: u64 = u64::MAX;
+pub const STALL_GRACE_MS: u64 = 30_000;
+pub const STALL_HALF_LIFE_MS: u64 = 20_000;
+pub const STALL_MIN_DOWN_PCT: u64 = 50;
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub block: PowBlock,
@@ -113,6 +125,15 @@ pub struct PowChain {
     pub checkpoints: Vec<Checkpoint>,
     pub reorgs: u64,
     pub max_reorg_seen: u64,
+    /// QIP-0036 reorg guard: heavier branches that were kept as side branches because they did not
+    /// carry enough extra work for their depth, and the deepest/latest of them.
+    pub guard_held: u64,
+    pub guard_held_deepest: u64,
+    pub guard_held_at_height: u64,
+    /// Tests and labs only: activation height of the guard instead of the chain table.
+    pub guard_override: Option<u64>,
+    /// Test/devnet override of the QIP-0038 activation height.
+    pub stall_override: Option<u64>,
     /// Operator opt-out: do not add the software's own module signals to mined blocks.
     pub no_auto_signal: bool,
     /// QIP-0029: treasury proposals this miner approves. Empty unless the node's owner says so.
@@ -153,6 +174,11 @@ impl PowChain {
             checkpoints: vec![],
             reorgs: 0,
             max_reorg_seen: 0,
+            guard_held: 0,
+            guard_held_deepest: 0,
+            guard_held_at_height: 0,
+            guard_override: None,
+            stall_override: None,
             no_auto_signal: false,
             treasury_yes: vec![],
             ram: Mutex::new(RamCaches::default()),
@@ -380,6 +406,39 @@ impl PowChain {
         veylon_pow::next_difficulty(&self.pp, algo, &samples)
     }
 
+    /// Height from which the QIP-0038 stall decay applies on this chain.
+    pub fn stall_from(&self) -> u64 {
+        if let Some(h) = self.stall_override {
+            return h;
+        }
+        match self.genesis.chain_id.as_str() {
+            "veylon-mainnet" | "veylon-testnet-v3" => STALL_DECAY_MAINNET_HEIGHT,
+            _ => 0,
+        }
+    }
+
+    /// Difficulty required of a block stamped `ts_new_ms` on top of `parent` (QIP-0038 aware).
+    pub fn required_difficulty(&self, parent: &H256, algo: Algo, ts_new_ms: u64) -> u64 {
+        let h_new = self.parent_info(parent).map(|p| p.0 + 1).unwrap_or(0);
+        if h_new < self.stall_from() {
+            return self.next_difficulty(parent, algo);
+        }
+        let w = self.pp.lwma_window as usize + 1;
+        let anc = self.ancestors(parent, w * 8);
+        let mut samples: Vec<Sample> = anc.iter().filter(|h| h.algo == algo as u8).take(w).map(|h| Sample { ts_ms: h.timestamp_ms, difficulty: h.difficulty }).collect();
+        if samples.len() < w && anc.len() < w * 8 {
+            samples.push(Sample { ts_ms: self.genesis.genesis_time_ms, difficulty: self.pp.initial_difficulty[algo as usize] });
+        }
+        samples.reverse();
+        let mut p = self.pp.clone();
+        p.max_down_pct = p.max_down_pct.max(STALL_MIN_DOWN_PCT);
+        let d = veylon_pow::StallDecay { grace_ms: STALL_GRACE_MS, half_life_ms: STALL_HALF_LIFE_MS };
+        // the stall is measured from the PARENT block (any algorithm): nobody found a block at all
+        let parent_ts = anc.first().map(|h| h.timestamp_ms).unwrap_or(self.genesis.genesis_time_ms);
+        let base = veylon_pow::next_difficulty(&p, algo, &samples);
+        veylon_pow::apply_stall_decay(base, ts_new_ms as i64 - parent_ts as i64, d)
+    }
+
     pub fn median_time_past(&self, parent: &H256) -> u64 {
         let mut ts: Vec<u64> = self.ancestors(parent, 11).iter().map(|h| h.timestamp_ms).collect();
         if ts.len() < 11 {
@@ -410,7 +469,7 @@ impl PowChain {
         }
         // fair launch: nothing before the public start time (and nothing at all while TBA)
         self.pp.launch_gate(hd.timestamp_ms)?;
-        let need = self.next_difficulty(&hd.parent, algo);
+        let need = self.required_difficulty(&hd.parent, algo, hd.timestamp_ms);
         if hd.difficulty != need {
             return Err(format!("wrong difficulty {} (expected {need})", hd.difficulty));
         }
@@ -466,6 +525,8 @@ impl PowChain {
                         Err(e)
                     }
                 }
+            } else if self.guard_holds(h) {
+                Ok(Added::Side)
             } else {
                 self.reorg_to(h)
             }
@@ -523,6 +584,62 @@ impl PowChain {
         while self.snaps.len() as u64 > self.pp.max_reorg_depth.max(1) {
             self.snaps.pop_front();
         }
+    }
+
+    /// Height from which the reorg guard of QIP-0036 applies on this chain. Mainnet stays off
+    /// (`u64::MAX`) until the owner approves an activation height; every test network has it on.
+    pub fn guard_from(&self) -> u64 {
+        if let Some(h) = self.guard_override {
+            return h;
+        }
+        let id = self.genesis.chain_id.as_str();
+        if id == "veylon-mainnet" {
+            GUARD_MAINNET_HEIGHT
+        } else {
+            0
+        }
+    }
+
+    pub fn guard_active(&self) -> bool {
+        self.height() + 1 >= self.guard_from()
+    }
+
+    /// QIP-0036: a branch that would replace the last `d` blocks (d > 2) must carry more work than
+    /// the blocks it replaces by `10 % x (d - 2)`: depth 6 needs 40 % more, depth 12 needs 100 %
+    /// more, depth 30 needs 280 % more. Blocks stay valid and are kept; the node only does not
+    /// switch yet. The test uses only the two branches since their fork point, so every node that
+    /// holds the same blocks and the same tip decides the same way. Natural one- and two-block
+    /// races are never held.
+    fn guard_holds(&mut self, new_tip: H256) -> bool {
+        if !self.guard_active() {
+            return false;
+        }
+        let mut cur = new_tip;
+        loop {
+            let Some(e) = self.entries.get(&cur) else { return false };
+            if self.best.get(e.height as usize) == Some(&cur) {
+                break;
+            }
+            cur = e.block.header.parent;
+            if cur == self.genesis_hash {
+                break;
+            }
+        }
+        let (fork_h, fork_work) = if cur == self.genesis_hash { (0, 0) } else { self.entries.get(&cur).map(|e| (e.height, e.work)).unwrap_or((0, 0)) };
+        let depth = self.height().saturating_sub(fork_h);
+        if depth <= 2 {
+            return false;
+        }
+        let new_seg = self.entries[&new_tip].work.saturating_sub(fork_work);
+        let old_seg = self.tip_work().saturating_sub(fork_work);
+        let need_pct = 100u128 + 10 * (depth as u128 - 2);
+        if new_seg.saturating_mul(100) > old_seg.saturating_mul(need_pct) {
+            return false;
+        }
+        self.guard_held += 1;
+        self.guard_held_deepest = self.guard_held_deepest.max(depth);
+        self.guard_held_at_height = self.height();
+        true
     }
 
     fn reorg_to(&mut self, new_tip: H256) -> Result<Added, String> {
@@ -660,7 +777,7 @@ impl PowChain {
             tx_root: tx_root(&txs),
             timestamp_ms: ts,
             algo: algo as u8,
-            difficulty: self.next_difficulty(&parent, algo),
+            difficulty: self.required_difficulty(&parent, algo, ts),
             nonce: 0,
         };
         Ok(PowBlock { header, txs })

@@ -80,6 +80,7 @@ fn reason(s: u16) -> &'static str {
     match s {
         200 => "OK",
         204 => "No Content",
+        402 => "Payment Required",
         301 => "Moved Permanently",
         400 => "Bad Request",
         403 => "Forbidden",

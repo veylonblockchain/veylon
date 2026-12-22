@@ -52,6 +52,7 @@ pub struct WalletUi {
     amount: String,
     memo: String,
     unshield: String,
+    treasury_amount: String,
     unshield_to: String,
     seed_in: String,
     pub created: String,
@@ -68,6 +69,9 @@ impl WalletUi {
         WalletUi { file: default_wallet(env).display().to_string(), ..Default::default() }
     }
 }
+
+/// Public account of the Genesis Treasury on mainnet (it has no vey1 address; the wallet pays it directly).
+const TREASURY_MAINNET: &str = "813943c93f1c7ffc67aee2ed0d2e2e4d7d724f977f1e4eb5bb5c44db74dc3853";
 
 fn valid_amount(a: &str) -> bool {
     let a = a.trim();
@@ -242,7 +246,8 @@ impl App {
     }
 
     fn confirm_send(&mut self, detail: String, lines: Vec<String>, to: String, amount: String, memo: String) {
-        let mut args = vec!["send".to_string(), "--to".into(), to, "--amount".into(), amount];
+        // "MAX" = everything that can be spent: the wallet merges small coins by itself, then sends all in one payment
+        let mut args = if amount.eq_ignore_ascii_case("max") { vec!["send".to_string(), "--to".into(), to, "--max".into()] } else { vec!["send".to_string(), "--to".into(), to, "--amount".into(), amount] };
         if !memo.is_empty() {
             args.push(format!("--memo={memo}"));
         }
@@ -603,16 +608,48 @@ impl App {
             self.create_wallet_card(ui);
             return;
         }
+        if self.env.mainnet() {
+            card(ui, |ui| {
+                title(ui, self.t("Send to the Treasury", "Изпрати към Treasury"));
+                hint(ui, self.t("The address is already filled in. Choose the amount (or MAX) and press the button.", "Адресът е вече зареден. Избери сума (или MAX) и натисни бутона."));
+                let amount_hint = self.t("Amount in VEY", "Сума във VEY").to_string();
+                ui.horizontal(|ui| {
+                    input(ui, &mut self.wallet.treasury_amount, &amount_hint, 200.0);
+                    if button(ui, "MAX", false, idle) {
+                        self.wallet.treasury_amount = "MAX".into();
+                    }
+                });
+                let amount = self.wallet.treasury_amount.trim().to_string();
+                let ok = idle && (valid_amount(&amount) || amount.eq_ignore_ascii_case("max"));
+                if button(ui, self.t("Send to the Treasury", "Изпрати към Treasury"), true, ok) {
+                    let to = TREASURY_MAINNET.to_string();
+                    let shown = if amount.eq_ignore_ascii_case("max") { self.t("everything spendable", "всичко налично").to_string() } else { format!("{amount} VEY") };
+                    let lines = vec![
+                        format!("{}: {shown}", self.t("Amount", "Сума")),
+                        format!("{}: Genesis Treasury", self.t("To", "До")),
+                        self.t("The amount of this payment becomes public. Small coins are merged automatically first.", "Сумата на това плащане става публична. Дребните монети се сливат първо автоматично.").to_string(),
+                        format!("{}: 0.0001 VEY", self.t("Network fee", "Такса")),
+                    ];
+                    self.confirm_send(format!("{shown} -> Treasury"), lines, to, amount, String::new());
+                }
+            });
+        }
         card(ui, |ui| {
             title(ui, self.t("Send privately (shielded)", "Изпрати скрито (shielded)"));
             let (a, b, c) = (self.t("Recipient address or short name (vey1@...)", "Адрес или кратко име на получателя (vey1@...)"), self.t("Amount in VEY", "Сума във VEY"), self.t("Note for the recipient (optional)", "Бележка до получателя (по желание)"));
             input(ui, &mut self.wallet.to, a, f32::INFINITY);
-            input(ui, &mut self.wallet.amount, b, 200.0);
+            ui.horizontal(|ui| {
+                input(ui, &mut self.wallet.amount, b, 200.0);
+                if button(ui, "MAX", false, idle) {
+                    self.wallet.amount = "MAX".into();
+                }
+            });
             input(ui, &mut self.wallet.memo, c, f32::INFINITY);
             let to = self.wallet.to.trim();
             let named = core::is_name(to);
             let full = to.starts_with(self.env.address_prefix()) && to.len() > 100 && to.chars().all(|c| c.is_ascii_alphanumeric());
-            let ok = idle && valid_amount(&self.wallet.amount) && (named || full);
+            let account_id = to.len() == 64 && to.chars().all(|c| c.is_ascii_hexdigit());
+            let ok = idle && (valid_amount(&self.wallet.amount) || self.wallet.amount.trim().eq_ignore_ascii_case("max")) && (named || full || account_id);
             if button(ui, self.t("Review and send", "Провери и изпрати"), true, ok) {
                 let (to, amount, memo) = (self.wallet.to.trim().to_string(), self.wallet.amount.trim().to_string(), self.wallet.memo.trim().to_string());
                 if named {

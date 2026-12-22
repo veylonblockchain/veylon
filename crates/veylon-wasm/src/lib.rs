@@ -152,6 +152,13 @@ impl WebWallet {
         self.w.mark_pending(&tx);
         Ok(serde_json::to_string(&tx).unwrap())
     }
+    /// Move private VEY straight to another public account (64 hex), e.g. the Genesis Treasury. The amount becomes public.
+    pub fn build_unshield_to(&mut self, to_account_hex: &str, amount_base: u64, fee_base: u64) -> Result<String, JsValue> {
+        let to = veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)?;
+        let tx = self.w.build_unshield(Some(to), amount_base, fee_base).map_err(e)?;
+        self.w.mark_pending(&tx);
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
     pub fn build_unstake(&self, validator: u32, amount: &str, nonce: u64) -> Result<String, JsValue> {
         let tx = self.w.build_unstake(validator, parse_qvl(amount).map_err(e)?, nonce).map_err(e)?;
         Ok(serde_json::to_string(&tx).unwrap())
@@ -238,6 +245,13 @@ impl WebWallet {
         let tx = self.w.build_pool_swap(token, vey_in, amt, min, deadline, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
         Ok(serde_json::to_string(&tx).unwrap())
     }
+    /// Plain account transfer (base units) to an account id (64 hex). Used to pay the Genesis Treasury for storage.
+    pub fn build_transfer(&mut self, to_account_hex: &str, amount: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let to = veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)?;
+        let amt: u64 = amount.trim().parse().map_err(|_| e("amount must be a whole number of base units"))?;
+        let tx = self.w.build_transfer(to, amt, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
     /// Forge L2: anchor a rollup state root (+ optional data blob, hex) on Veylon; this wallet is the sequencer.
     pub fn build_l2_commit(&mut self, rollup: u32, l2_height: u64, state_root_hex: &str, data_hex: &str, fee: &str) -> Result<String, JsValue> {
         let root = veylon_crypto::hash::from_hex32(state_root_hex.trim()).map_err(e)?;
@@ -308,6 +322,10 @@ impl WebWallet {
     }
     pub fn clear_pending(&mut self) {
         self.w.clear_pending();
+    }
+    /// Free notes locked by a payment that never reached a block (older than `max_age_blocks`). Returns how many.
+    pub fn release_stale_pending(&mut self, max_age_blocks: u64) -> u64 {
+        self.w.release_stale_pending(max_age_blocks) as u64
     }
     // ---------- offline payment purses (module PURSE v1, test chains only) ----------
     /// Lock `value` + `bond` for the accounts in `members_json` (array of account ids).

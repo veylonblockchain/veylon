@@ -74,9 +74,17 @@ export class WebWallet {
      */
     build_token_transfer(token_hex: string, to_account_hex: string, amount: string, fee: string): string;
     /**
+     * Plain account transfer (base units) to an account id (64 hex). Used to pay the Genesis Treasury for storage.
+     */
+    build_transfer(to_account_hex: string, amount: string, fee: string, nonce: bigint): string;
+    /**
      * Move private (shielded) VEY to this wallet's public account, e.g. to pay a ".vey" name.
      */
     build_unshield(amount_base: bigint, fee_base: bigint): string;
+    /**
+     * Move private VEY straight to another public account (64 hex), e.g. the Genesis Treasury. The amount becomes public.
+     */
+    build_unshield_to(to_account_hex: string, amount_base: bigint, fee_base: bigint): string;
     build_unstake(validator: number, amount: string, nonce: bigint): string;
     build_withdraw(amount_base: bigint, nonce: bigint): string;
     /**
@@ -116,6 +124,10 @@ export class WebWallet {
      * "VR1" | fee | key length | payee key | signature length | signature | packed cheque.
      */
     purse_redeem_envelope(cheque_hex: string, fee_base: bigint): string;
+    /**
+     * Free notes locked by a payment that never reached a block (older than `max_age_blocks`). Returns how many.
+     */
+    release_stale_pending(max_age_blocks: bigint): bigint;
     reset_state(): void;
     seed(): string;
     /**
@@ -264,7 +276,9 @@ export interface InitOutput {
     readonly webwallet_build_token_create: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly webwallet_build_token_launch: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: bigint) => [number, number, number, number];
     readonly webwallet_build_token_transfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly webwallet_build_transfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint) => [number, number, number, number];
     readonly webwallet_build_unshield: (a: number, b: bigint, c: bigint) => [number, number, number, number];
+    readonly webwallet_build_unshield_to: (a: number, b: number, c: number, d: bigint, e: bigint) => [number, number, number, number];
     readonly webwallet_build_unstake: (a: number, b: number, c: number, d: number, e: bigint) => [number, number, number, number];
     readonly webwallet_build_withdraw: (a: number, b: bigint, c: bigint) => [number, number, number, number];
     readonly webwallet_capsule_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -280,6 +294,7 @@ export interface InitOutput {
     readonly webwallet_new: () => number;
     readonly webwallet_notes: (a: number) => [number, number];
     readonly webwallet_purse_redeem_envelope: (a: number, b: number, c: number, d: bigint) => [number, number, number, number];
+    readonly webwallet_release_stale_pending: (a: number, b: bigint) => bigint;
     readonly webwallet_reset_state: (a: number) => void;
     readonly webwallet_seed: (a: number) => [number, number];
     readonly webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];

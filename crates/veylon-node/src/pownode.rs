@@ -259,6 +259,8 @@ pub struct PowNode {
     pub pool: Option<ShareChain>,
     pub pool_server: Option<crate::poolsrv::PoolServer>,
     pub mempool: Vec<Tx>,
+    /// transactions pushed out of a full mempool by better-paying ones
+    pub evicted: u64,
     /// Transparent txs whose nonce is ahead of the account (an earlier tx is still in flight from another
     /// peer): held here and promoted as soon as the gap closes, instead of being rejected.
     pub future: Vec<Tx>,
@@ -346,7 +348,7 @@ impl PowNode {
         let pool_server = cfg.pool_server.clone().map(|c| crate::poolsrv::PoolServer::new(c, &chain.genesis.chain_id, &cfg.name));
         chain.no_auto_signal = cfg.mining.no_auto_signal;
         chain.treasury_yes = cfg.mining.treasury_yes.clone();
-        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, mempool: vec![], future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
+        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, mempool: vec![], evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
         let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
         n.guard.configure(&n.cfg.guard, public_chain, Instant::now());
         n.replay()?;
@@ -532,7 +534,7 @@ impl PowNode {
             let mut progressed = false;
             let mut keep = vec![];
             for tx in std::mem::take(&mut self.future) {
-                if self.mempool.len() >= 5_000 {
+                if self.mempool.len() >= MEMPOOL_MAX {
                     keep.push(tx);
                     continue;
                 }
@@ -552,6 +554,26 @@ impl PowNode {
         }
     }
 
+    /// Congestion fee floor: protocol minimum x clamp(waiting / target, 1, 16) once more than
+    /// `MEMPOOL_CONGEST_TARGET` transactions wait; 0 (no extra rule) below that.
+    pub fn fee_floor(&self) -> u64 {
+        let len = self.mempool.len();
+        if len <= MEMPOOL_CONGEST_TARGET {
+            return 0;
+        }
+        let mult = (len / MEMPOOL_CONGEST_TARGET).clamp(1, CONGEST_MAX_MULT as usize) as u64;
+        self.chain.genesis.params.min_fee.saturating_mul(mult)
+    }
+
+    /// Where a transaction with this fee would stand in the queue (1 = next block) and a rough
+    /// wait in blocks, from the current mempool and the block size limit.
+    pub fn queue_position(&self, fee: u64) -> (usize, u64) {
+        let h = self.chain.height() + 1;
+        let ahead = self.mempool.iter().filter(|t| t.miner_fee(&self.chain.genesis.chain_id, h) > fee).count();
+        let per_block = (self.chain.genesis.params.max_block_txs as usize).max(1);
+        (ahead + 1, (ahead / per_block) as u64 + 1)
+    }
+
     pub fn submit_tx(&mut self, tx: Tx) -> Result<H256, String> {
         self.chain.pp.launch_gate(now_ms()).map_err(|e| format!("transactions refused: {e}"))?;
         let h = tx.hash();
@@ -561,8 +583,21 @@ impl PowNode {
         if matches!(tx, Tx::Coinbase { .. }) {
             return Err("coinbase cannot be submitted".into());
         }
-        if self.mempool.len() >= 5_000 {
-            return Err("mempool full".into());
+        let fee = tx.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1);
+        let floor = self.fee_floor();
+        if fee < floor {
+            return Err(format!("network busy: fee at least {floor} needed now (waiting: {}, queue priority follows the fee)", self.mempool.len()));
+        }
+        if self.mempool.len() >= MEMPOOL_MAX {
+            // full: a better-paying transaction takes the place of the cheapest one
+            let cheapest = self.mempool.iter().enumerate().min_by_key(|(_, t)| t.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1)).map(|(i, t)| (i, t.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1)));
+            match cheapest {
+                Some((i, f)) if fee > f => {
+                    self.mempool.remove(i);
+                    self.evicted += 1;
+                }
+                _ => return Err("mempool full: raise the fee to pass the queue".into()),
+            }
         }
         if let Err(e) = self.chain.check_tx(&tx, &self.mempool) {
             if Self::future_gap(&e) && self.future.len() < 1_000 {
@@ -628,7 +663,13 @@ impl PowNode {
             "faucet": crate::faucet::faucet_enabled(&c.genesis.chain_id), "halted": self.halted, "uptime_s": self.started.elapsed().as_secs(),
             "proof_system": veylon_proof::STARK_ID, "role": "full-node",
         });
+        out["congestion"] = json!({ "waiting": self.mempool.len(), "capacity": MEMPOOL_MAX, "congest_target": MEMPOOL_CONGEST_TARGET, "min_fee_now": self.chain.genesis.params.min_fee.max(self.fee_floor()), "evicted": self.evicted });
         if let Some(obj) = out.as_object_mut() {
+            let (level, conf, _) = security_level(&c);
+            obj.insert("security_level".into(), json!(level));
+            if !on_demand {
+                obj.insert("recommended_confirmations".into(), json!(conf));
+            }
             obj.insert("storage_mode".into(), json!(storage_mode));
             obj.insert("pruned".into(), json!(storage_mode != "archive"));
             obj.insert("full_history".into(), json!(storage_mode == "archive"));
@@ -1060,6 +1101,11 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
         ("POST", "/p2p/pow/tx") => {
             let Ok(m) = serde_json::from_slice::<TxMsg>(&req.body) else { return Response::error(400, "bad tx msg") };
             let h = m.tx.hash();
+            if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+                if !net.guard.lock().unwrap().allow_up_to(&format!("txg:{who}"), now_ms(), TX_GOSSIP_PER_WINDOW) {
+                    return Response::error(429, "too many transactions from this source; slow down");
+                }
+            }
             if net.mark_seen_pub(h) && node.lock().unwrap().submit_tx(m.tx).is_ok() {
                 net.post_all("/p2p/pow/tx", req.body.clone(), Some(&m.from));
             }
@@ -1337,6 +1383,16 @@ fn requester(req: &Request) -> String {
 
 /// Trust requests one source may make per rate window (10 s).
 const TRUST_PER_WINDOW: u32 = 300;
+
+/// Mempool bounds and congestion policy (node policy, not consensus; QIP-0038 companion).
+pub const MEMPOOL_MAX: usize = 5_000;
+/// Below this many waiting transactions the fee floor is the plain protocol minimum.
+pub const MEMPOOL_CONGEST_TARGET: usize = 1_000;
+/// Highest congestion multiplier of the minimum fee.
+pub const CONGEST_MAX_MULT: u64 = 16;
+/// Transactions one source may send per 10 s window: gossip and direct submit.
+const TX_GOSSIP_PER_WINDOW: u32 = 400;
+const TX_SUBMIT_PER_WINDOW: u32 = 200;
 
 /// Relayed requests one source may make per rate window (10 s).
 const RELAY_PER_WINDOW: u32 = 200;
@@ -1616,6 +1672,14 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
             s["onion"] = json!(crate::onion::current().is_some());
             Response::json(&s)
         }
+        ("GET", ["security"]) => Response::json(&security_report(&node.lock().unwrap().chain)),
+        ("GET", ["queue"]) => {
+            let n = node.lock().unwrap();
+            let fee = req.q("fee").and_then(|f| f.parse::<u64>().ok()).unwrap_or(n.chain.genesis.params.min_fee);
+            let (pos, blocks) = n.queue_position(fee);
+            let floor = n.fee_floor();
+            Response::json(&json!({"waiting": n.mempool.len(), "fee": fee, "accepted_now": fee >= floor.max(n.chain.genesis.params.min_fee), "min_fee_now": n.chain.genesis.params.min_fee.max(floor), "queue_position": pos, "eta_blocks": blocks, "eta_seconds": blocks * n.chain.pp.target_block_ms / 1000}))
+        }
         ("GET", ["genesis"]) => Response::json(&node.lock().unwrap().chain.genesis),
         ("GET", ["faucet"]) | ("POST", ["faucet"]) => {
             if !crate::faucet::faucet_enabled(&node.lock().unwrap().chain.genesis.chain_id) {
@@ -1738,6 +1802,11 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
                 Ok(t) => t,
                 Err(e) => return Response::error(400, &format!("bad tx json: {e}")),
             };
+            if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+                if !net.guard.lock().unwrap().allow_up_to(&format!("txs:{who}"), now_ms(), TX_SUBMIT_PER_WINDOW) {
+                    return Response::error(429, "too many transactions from this source; slow down");
+                }
+            }
             let r = node.lock().unwrap().submit_tx(tx.clone());
             match r {
                 Ok(h) => {
@@ -2338,6 +2407,39 @@ fn chain_status(n: &PowNode) -> Value {
 
 /// The last status computed, and when.
 static STATUS_CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+
+/// QIP-0036 early warning: plain numbers only, no node names and no addresses. The miner of a block
+/// is hidden on a shielded chain, so the share of one miner cannot be seen; what can be seen is a
+/// sudden jump in total mining power, deep reorganisations and branches the guard held back.
+/// Returns (level, confirmations to wait for a large payment, jump = short window / long window).
+fn security_level(c: &veylon_chain::PowChain) -> (&'static str, u64, f64) {
+    let short = c.hashrate(Algo::Cpu, 30);
+    let long = c.hashrate(Algo::Cpu, 300);
+    let jump = if long > 0.0 { short / long } else { 1.0 };
+    let recent_hold = c.guard_held > 0 && c.height().saturating_sub(c.guard_held_at_height) <= 200;
+    if jump >= 3.0 || (recent_hold && c.guard_held_deepest >= 6) {
+        ("alert", 60, jump)
+    } else if jump >= 1.5 || recent_hold || c.max_reorg_seen >= 6 {
+        ("watch", 30, jump)
+    } else {
+        ("normal", 10, jump)
+    }
+}
+
+fn security_report(c: &veylon_chain::PowChain) -> Value {
+    let (level, conf, jump) = security_level(c);
+    json!({
+        "level": level, "recommended_confirmations": conf,
+        "meaning": "normal: wait 10 confirmations for a large payment; watch: 30; alert: 60 and pause large deposits",
+        "network_hashrate": { "last_30_blocks": c.hashrate(Algo::Cpu, 30), "last_300_blocks": c.hashrate(Algo::Cpu, 300), "jump": (jump * 100.0).round() / 100.0 },
+        "reorgs": c.reorgs, "deepest_reorg_seen": c.max_reorg_seen, "max_reorg_allowed": c.pp.max_reorg_depth,
+        "stall_decay": { "name": "QIP-0038 hashrate-shock protection", "active": c.height() + 1 >= c.stall_from(), "active_from_height": if c.stall_from() == u64::MAX { Value::Null } else { json!(c.stall_from()) }, "grace_s": veylon_chain::STALL_GRACE_MS / 1000, "half_life_s": veylon_chain::STALL_HALF_LIFE_MS / 1000, "min_down_pct": veylon_chain::STALL_MIN_DOWN_PCT },
+        "guard": { "name": "QIP-0036 reorg guard", "active": c.guard_active(), "active_from_height": if c.guard_from() == u64::MAX { Value::Null } else { json!(c.guard_from()) },
+                   "rule": "a branch replacing more than 2 blocks needs 10% more work for every block beyond 2", "held_branches": c.guard_held, "deepest_held": c.guard_held_deepest, "last_held_at_height": c.guard_held_at_height },
+        "height": c.height(),
+        "limits": "the miner of a block is hidden (shielded rewards), so one miner's share cannot be measured; only jumps in total power, deep reorgs and held branches are watched",
+    })
+}
 
 fn status_snapshot(node: &Shared) -> Value {
     read_or_last(node, &STATUS_CACHE, chain_status)

@@ -365,6 +365,44 @@ pub fn next_difficulty(p: &PowParams, algo: Algo, hist: &[Sample]) -> u64 {
     next.min(u64::MAX as u128) as u64
 }
 
+/// CANDIDATE (testnet/devnet only, NOT consensus on mainnet): stall decay. The difficulty a block
+/// must meet falls with the gap between the block's own timestamp and its parent's: nothing
+/// changes while the gap is <= `grace_ms`, afterwards the difficulty halves every `half_life_ms`
+/// (linear interpolation inside a half-life, integer arithmetic only). It lets the chain recover
+/// from a sudden hashrate exit in minutes instead of hours (difficulty otherwise changes only
+/// when a block is found). Timestamps are bounded by `max_future_ms` and the median-time-past.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StallDecay {
+    pub grace_ms: u64,
+    pub half_life_ms: u64,
+}
+
+/// Largest halving count applied (2^-30): the floor stays above 1 for sane difficulties.
+pub const MAX_DECAY_SHIFT: u128 = 30;
+
+pub fn apply_stall_decay(base: u64, gap_ms: i64, d: StallDecay) -> u64 {
+    if d.half_life_ms == 0 || gap_ms <= d.grace_ms as i64 {
+        return base.max(1);
+    }
+    let x = (gap_ms as u128 - d.grace_ms as u128) * 256 / d.half_life_ms as u128;
+    let shift = x >> 8;
+    if shift >= MAX_DECAY_SHIFT {
+        return (base >> MAX_DECAY_SHIFT as u32).max(1);
+    }
+    let frac = (x & 255) as u64; // 2^-f ~ 1 - f/2 on [0,1)
+    let v = (base >> shift as u32) as u128 * (512 - frac as u128) / 512;
+    (v as u64).max(1)
+}
+
+/// Difficulty required of a block stamped `ts_new_ms` (candidate rule: LWMA base + stall decay).
+pub fn required_difficulty_at(p: &PowParams, algo: Algo, hist: &[Sample], ts_new_ms: u64, decay: Option<StallDecay>) -> u64 {
+    let base = next_difficulty(p, algo, hist);
+    match (decay, hist.last()) {
+        (Some(d), Some(par)) => apply_stall_decay(base, ts_new_ms as i64 - par.ts_ms as i64, d),
+        _ => base,
+    }
+}
+
 /// Block subsidy at `height` given the unmined reserve before the block.
 /// Smooth exponential decay: subsidy = reserve / emission_divisor (half-life = divisor * ln 2
 /// blocks; mainnet 4 years), multiplied by a LINEAR slow start (h+1)/slow_start_blocks during the
@@ -519,5 +557,22 @@ mod tests {
     fn mtp() {
         assert_eq!(median_time_past(&[1, 2, 3, 100, 5]), 3);
         assert_eq!(median_time_past(&[]), 0);
+    }
+
+    #[test]
+    fn stall_decay_is_monotonic_and_bounded() {
+        let d = StallDecay { grace_ms: 60_000, half_life_ms: 30_000 };
+        assert_eq!(apply_stall_decay(1_000_000, 0, d), 1_000_000);
+        assert_eq!(apply_stall_decay(1_000_000, 60_000, d), 1_000_000);
+        assert_eq!(apply_stall_decay(1_000_000, -5_000, d), 1_000_000);
+        let h = apply_stall_decay(1_000_000, 90_000, d); // one half-life
+        assert!((498_000..=502_000).contains(&h), "{h}");
+        let mut prev = u64::MAX;
+        for g in (0..2_000_000).step_by(997) {
+            let v = apply_stall_decay(1_000_000, g, d);
+            assert!(v <= prev && v >= 1);
+            prev = v;
+        }
+        assert_eq!(apply_stall_decay(5, 10_000_000_000, d), 1);
     }
 }

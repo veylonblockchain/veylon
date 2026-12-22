@@ -216,6 +216,7 @@ fn checkpoints_and_max_reorg_depth() {
     // max reorg depth: without checkpoints, a deep competing branch is refused
     let mut x = T::new(PowParams { max_reorg_depth: 3, ..pp() });
     let mut y = T::new(PowParams { max_reorg_depth: 3, ..pp() });
+    x.c.guard_override = Some(u64::MAX); // this test is about the hard ceiling, not the QIP-0036 guard
     for _ in 0..5 {
         x.mine(&alice, &[]);
     }
@@ -1210,4 +1211,95 @@ fn a_swapped_body_cannot_poison_a_real_block() {
     let mut b = T::new(pp());
     assert!(b.c.add_block(swapped, a.now, true).is_err());
     assert_eq!(b.c.add_block(b1, a.now, true).unwrap(), Added::Tip);
+}
+
+/// QIP-0036: a hidden branch that is only a little heavier is held; one that is heavy enough
+/// still wins; a natural two-block race is never held; with the guard off the old rule applies.
+#[test]
+fn reorg_guard_holds_hidden_branches() {
+    let alice = Wallet::generate();
+    let bob = Wallet::generate();
+    // common history of 3 blocks, then honest = 8 more, attacker = 9 more (depth 8, barely heavier)
+    fn forked(honest: usize, attacker: usize, guard: Option<u64>) -> (T, T, Vec<PowBlock>, Vec<PowBlock>) {
+        let alice = Wallet::generate();
+        let bob = Wallet::generate();
+        let mut a = T::new(pp());
+        let mut b = T::new(pp());
+        a.c.guard_override = guard;
+        for _ in 0..3 {
+            let blk = a.mine(&alice, &[]);
+            b.c.add_block(blk, a.now, true).unwrap();
+        }
+        b.now = a.now;
+        let ha: Vec<PowBlock> = (0..honest).map(|_| a.mine(&alice, &[])).collect();
+        let hb: Vec<PowBlock> = (0..attacker).map(|_| b.mine(&bob, &[])).collect();
+        (a, b, ha, hb)
+    }
+    let _ = (&alice, &bob);
+    // 1. barely heavier hidden branch of depth 8: held (needs 160 %), the node stays
+    let (mut a, b, _ha, hb) = forked(8, 9, Some(0));
+    let tip_before = a.c.tip();
+    assert!(b.c.tip_work() > a.c.tip_work());
+    for blk in &hb {
+        let r = a.c.add_block(blk.clone(), b.now, true).unwrap();
+        assert!(matches!(r, Added::Side | Added::Reorg { .. }), "{r:?}");
+    }
+    assert_eq!(a.c.tip(), tip_before, "a barely heavier hidden branch must not take over");
+    assert!(a.c.guard_held > 0 && a.c.guard_held_deepest >= 3);
+    assert_eq!(a.c.reorgs, 0);
+    // 2. the same blocks with the guard off: the old rule switches
+    let (mut a2, b2, _ha2, hb2) = forked(8, 9, Some(u64::MAX));
+    for blk in &hb2 {
+        a2.c.add_block(blk.clone(), b2.now, true).unwrap();
+    }
+    assert_eq!(a2.c.tip(), b2.c.tip());
+    assert_eq!(a2.c.reorgs, 1);
+    // 3. a branch that is much heavier (8 vs 22 blocks) still wins with the guard on
+    let (mut a3, b3, _ha3, hb3) = forked(8, 22, Some(0));
+    for blk in &hb3 {
+        a3.c.add_block(blk.clone(), b3.now, true).unwrap();
+    }
+    assert_eq!(a3.c.tip(), b3.c.tip(), "an overwhelming branch is not blocked (no permanent split)");
+    // 4. a natural race of depth 2 is never held
+    let (mut a4, b4, _ha4, hb4) = forked(2, 3, Some(0));
+    for blk in &hb4 {
+        a4.c.add_block(blk.clone(), b4.now, true).unwrap();
+    }
+    assert_eq!(a4.c.tip(), b4.c.tip());
+    assert_eq!(a4.c.guard_held, 0);
+    a4.c.state.check_supply().unwrap();
+}
+
+/// QIP-0038: a block stamped long after its parent needs a lower difficulty (halved per
+/// half-life beyond the grace); the old difficulty is then refused, and a normal-paced block
+/// is unaffected.
+#[test]
+fn stall_decay_lowers_required_difficulty_after_a_long_gap() {
+    let alice = Wallet::generate();
+    let mut t = T::new(PowParams { initial_difficulty: [4096, 4096], ..pp() });
+    t.c.stall_override = Some(0);
+    for _ in 0..4 {
+        t.mine(&alice, &[]);
+    }
+    let parent = t.c.tip();
+    let pts = t.c.ancestors(&parent, 1)[0].timestamp_ms;
+    let normal = t.c.required_difficulty(&parent, Algo::Cpu, pts + 1_000);
+    assert_eq!(normal, t.c.required_difficulty(&parent, Algo::Cpu, pts + STALL_GRACE_MS), "no decay inside the grace");
+    let late_ts = pts + 10 * 60 * 1_000;
+    let late = t.c.required_difficulty(&parent, Algo::Cpu, late_ts);
+    assert!(late < normal / 100, "10 minutes of stall must cut the difficulty a lot: {late} vs {normal}");
+    // a template built at that time carries the lowered difficulty and is accepted
+    let tpl = t.c.template(&[(addr(&alice), 1)], Algo::Cpu, &[], late_ts, 0).unwrap();
+    assert_eq!(tpl.header.difficulty, late);
+    let ok = solve(&t.c.pp, tpl.clone(), 0, 1_000_000).unwrap();
+    // the same block claiming the undecayed difficulty is refused
+    let mut cheat = tpl.clone();
+    cheat.header.difficulty = normal;
+    let cheat = solve(&t.c.pp, cheat, 0, 1_000_000).unwrap();
+    let err = t.c.add_block(cheat, late_ts, true).unwrap_err();
+    assert!(err.contains("wrong difficulty"), "{err}");
+    assert_eq!(t.c.add_block(ok, late_ts, true).unwrap(), Added::Tip);
+    // and the rule is off before its activation height
+    t.c.stall_override = Some(u64::MAX);
+    assert_eq!(t.c.required_difficulty(&t.c.tip(), Algo::Cpu, late_ts + 1_000_000), t.c.next_difficulty(&t.c.tip(), Algo::Cpu));
 }
