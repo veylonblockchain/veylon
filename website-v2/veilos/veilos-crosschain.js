@@ -232,7 +232,7 @@
         return;
       }
       const ts = Math.floor(Date.now() / 1000);
-      const nonce = Math.floor(Math.random() * 1e9);
+      const nonce = (function(){ const u = new Uint32Array(1); crypto.getRandomValues(u); return u[0] % 1000000000; })();
       const challenge = [
         "Veylon OmniNotary Quantum Shield v1",
         "Chain: " + chainKey,
