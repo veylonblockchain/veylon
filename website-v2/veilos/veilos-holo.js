@@ -120,19 +120,12 @@
   }
 
   function generatePassphrase() {
-    const words = [
-      "veil", "prism", "quantum", "nova", "cipher", "orbit", "lattice", "echo",
-      "shard", "aurora", "helix", "pulse", "comet", "zenith", "flux", "nebula",
-      "matrix", "horizon", "vector", "spark", "crest", "atlas", "quasar", "vortex"
-    ];
-    const rand = new Uint8Array(6);
+    // 128 random bits (16 bytes) from the browser CSPRNG, shown in groups of 4 hex digits.
+    const rand = new Uint8Array(16);
     crypto.getRandomValues(rand);
-    const picked = [];
-    for (let i = 0; i < rand.length; i += 1) {
-      picked.push(words[rand[i] % words.length]);
-    }
-    const suffix = ((rand[0] << 8) | rand[1]).toString(16).padStart(4, "0");
-    return "vey-" + picked.join("-") + "-" + suffix;
+    let hex = "";
+    for (let i = 0; i < rand.length; i += 1) hex += rand[i].toString(16).padStart(2, "0");
+    return "vey-" + hex.match(/.{4}/g).join("-");
   }
 
   function loadOrCreatePassphrase() {
