@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Explorer: Veylon Blockchain Mainnet</title><meta name="description" content="Search Veylon Blockchain Mainnet by block, transaction, account, address or .vey name. Live blocks, transactions, peers and a 3D network view, read directly from Veylon nodes."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Explorer: Veylon Blockchain Mainnet"><meta property="og:description" content="Search blocks, transactions, accounts and .vey names on Veylon Blockchain Mainnet, live."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.14"><link rel="stylesheet" href="./assets/explorer.css?v=rd1"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body class="has-bigsearch">
+<main class="wrap">
+<div id="vey-transparency-mount"></div>
+<section class="xhead">
+ <h1>Explorer <span class="pill" id="np">connecting</span></h1>
+ <form class="xsearch" id="sf" action="explorer.html" role="search"><input id="q" name="q" type="search" placeholder="Block, hash, account, address, vey1@name or name.vey" aria-label="Search the chain" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn" type="submit">Search</button></form>
+ <p class="xhint">Read live from Veylon Mainnet nodes. Shielded amounts and parties are never shown.</p>
+</section>
+<section id="detail-s" hidden><div class="card" id="detail" aria-live="polite"></div></section>
+<p class="notice err" id="off" hidden></p>
+<div class="xstat y" id="xstat" role="status" aria-live="polite" data-state="waiting"><span class="lamp" aria-hidden="true"></span><div><div class="tt" id="xs-title">Connecting&hellip;</div><div class="dd" id="xs-detail">Looking for Veylon nodes.</div></div><div class="chips" id="xs-chips"></div></div>
+<div class="seeds" id="seeds"></div>
+<div class="kpi xkpi" id="kpis">
+ <div><b id="k-h">&ndash;</b><span>Block height</span></div>
+ <div title="Time since the newest block"><b id="k-age">&ndash;</b><span>Last block</span></div>
+ <div title="Average over the last 30 blocks"><b id="k-avg">&ndash;</b><span id="k-avg-l">Block time</span></div>
+ <div title="Nodes this node talks to directly"><b id="k-peers">&ndash;</b><span>Peers</span></div>
+ <div title="Total computing power of all miners"><b id="k-hr">&ndash;</b><span>Mining speed</span></div>
+ <div title="Transactions waiting to be mined"><b id="k-mp">&ndash;</b><span>Waiting (mempool)</span></div>
+ <div title="Every VEY is created by mining: no premine, no dev fee"><b id="k-mined">&ndash;</b><span>Mined so far</span></div>
+ <div title="VEY held in private (shielded) notes"><b id="k-sh">&ndash;</b><span>Shielded pool</span></div>
+</div>
+<section id="treasury-s" hidden><div class="sec-h"><h2>Genesis Treasury</h2><span class="mut small" id="treasury-note"></span></div><div class="card" id="treasury"></div></section>
+<section class="xcols">
+ <div><div class="sec-h"><h2>Latest blocks</h2></div><div class="card tscroll xlist"><table id="blocks"><tr><td class="mut">Loading&hellip;</td></tr></table></div></div>
+ <div><div class="sec-h"><h2>Latest transactions</h2></div><div class="card tscroll xlist"><table id="txs"><tr><td class="mut">Loading&hellip;</td></tr></table></div></div>
+</section>
+<section>
+ <div class="sec-h"><h2>Network view</h2><span class="mut small">Drag to rotate &middot; tap a block</span></div>
+ <div class="xtop">
+  <div class="card vizcard" id="vizwrap"><canvas id="viz" tabindex="0" role="img" aria-label="Interactive 3D view of the Veylon core, the ring of recent blocks and connected network nodes. Drag to rotate, hover a block for details."></canvas>
+   <div class="vz-top"><span class="vz-badge" id="vz-badge">Connecting&hellip;</span><span class="mut" id="viz-l"></span></div>
+   <div class="vz-tip" id="vz-tip" role="tooltip"></div>
+   <button class="vz-reset" id="vz-reset" type="button">Reset view</button>
+   <div class="vz-leg"><span><i style="background:#2dd4bf"></i>Reward only</span><span><i style="background:#a78bfa"></i>Shielded</span><span><i style="background:#93c5fd"></i>Transparent</span><span><i style="background:#f472b6"></i>Contract / other</span><span><i style="background:#34d399;border-radius:50%"></i>Open door</span></div></div>
+  <div class="xadv adv" id="adv"></div>
+ </div>
+</section>
+<section id="orph-s" hidden><h2>Orphaned blocks</h2><div class="card tscroll" id="orph"></div></section>
+<section><h2>Holographic archive</h2><p class="mut">Chain history split into pieces so that any 4 of 6 rebuild it. <a href="holographic.html">What it gives and why it matters</a></p><div class="card" id="holo">Loading&hellip;</div></section>
+<section class="adv"><div class="grid two"><div class="card"><h3>Tokens (VRC-1)</h3><div class="tscroll" id="tokens">&hellip;</div></div><div class="card"><h3>Layer 2 / Layer 3 rollups</h3><div class="tscroll" id="rollups">&hellip;</div></div></div></section>
+<section><h2>Nodes</h2><p class="mut">How many nodes the network reports right now. Every node is equal.</p><div class="card tscroll"><table id="nodes"><tr><td class="mut">Checking&hellip;</td></tr></table></div></section>
+</main>
+<script src="./assets/veylon-mesh.js"></script>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script src="./assets/explorer-net.js?v=ql39"></script>
+<script>veyHeader('explorer.html'); veyFooter();</script>
+<script src="./assets/explorer-viz.js?v=ql39"></script>
+<script src="./assets/explorer.js?v=rd1"></script>
+<script>
+(async () => {
+  const box = document.getElementById('holo'), e = veyEsc;
+  const row = (k, v) => `<tr><th>${e(k)}</th><td>${e(v)}</td></tr>`;
+  const kb = b => (b / 1048576).toFixed(2) + ' MiB';
+  try {
+    const live = await veyApi('/api/storage').catch(() => null);
+    if (live && live.enabled) {
+      box.innerHTML = '<div class="tscroll"><table>' + row('Status', 'on at the connected node') + row('Archived periods', live.epochs) +
+        row('Pieces held', live.shards_held) + row('Stored by this node', kb(live.stored_bytes) + ' of ' + kb(live.archive_bytes)) +
+        row('Damaged pieces', live.shards_corrupt_local) + '</table></div>';
+      return;
+    }
+    const m = await (await fetch('storage-status.json', {cache: 'no-store'})).json();
+    box.innerHTML = '<p><span class="pill live">running on mainnet</span> The node this page is connected to does not have it switched on. Last measurement on our storage nodes:</p>' +
+      '<div class="tscroll"><table>' + row('Measured on', m.measured) + row('Storage nodes', m.nodes + ' (all on ' + m.independent_computers + ' computer)') +
+      row('Archived periods', m.epochs + ' (blocks 1 to ' + m.blocks + ')') + row('Stored per node', Math.round(m.stored_ratio_per_node * 100) + '% of the history') +
+      row('Rebuild from pieces', m.restore_from_fragments_ms + ' ms') + row('Full re-check of every proof of work', m.replay_with_proof_of_work_s + ' s') + '</table></div>';
+  } catch (_) { box.textContent = 'Archive status is not available right now.'; }
+})();
+</script>
+<script src="./assets/transparency.js?v=3.0.14" defer></script>
+</body></html>

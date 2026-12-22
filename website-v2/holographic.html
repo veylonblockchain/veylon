@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Holographic storage: Veylon Blockchain</title><meta name="description" content="How Veylon Blockchain keeps chain history in coded fragments so any 4 of 6 rebuild it: what it gives, why it matters, and what is live today."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Holographic storage: Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum proof-of-work Layer 1 blockchain. Mainnet v2.0.0 (genesis 2026-12-12 10:12 UTC)."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"><style>
+.hx-hero{display:grid;grid-template-columns:1.3fr 1fr;gap:26px;align-items:center}
+@media(max-width:760px){.hx-hero{grid-template-columns:1fr}}
+.hx-badge{display:inline-flex;align-items:center;gap:9px;padding:7px 14px;border-radius:999px;border:1px solid rgba(52,211,153,.5);background:rgba(52,211,153,.09);color:var(--ok);font-weight:700;font-size:.78rem;letter-spacing:.05em;text-transform:uppercase}
+.hx-badge i{width:9px;height:9px;border-radius:50%;background:var(--ok);animation:vpulse 2.4s ease-in-out infinite}
+.hx-art{text-align:center}
+.hx-row{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.hx{width:52px;height:60px;display:grid;place-items:center;font-weight:700;color:#fff;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);background:linear-gradient(160deg,#7C3AED,#22D3EE);animation:hx-turn 9s ease-in-out infinite}
+.hx:nth-child(2){animation-delay:-1.5s}.hx:nth-child(3){animation-delay:-3s}.hx:nth-child(4){animation-delay:-4.5s}.hx:nth-child(5){animation-delay:-6s}.hx:nth-child(6){animation-delay:-7.5s}
+@keyframes hx-turn{0%,62%{opacity:1;transform:none}72%,92%{opacity:.22;transform:translateY(4px)}100%{opacity:1;transform:none}}
+.hx-three{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.hx-off{border-color:rgba(251,191,36,.4)}.hx-off h3{color:var(--warn)}
+@media(prefers-reduced-motion:reduce){.hx,.hx-badge i{animation:none}}
+</style>
+</head><body>
+<main class="wrap">
+
+<div class="hero"><div class="hx-hero">
+<div>
+<p><span class="hx-badge"><i></i>Holographic storage: active on mainnet</span></p>
+<h1>Holographic <span class="grad">storage</span></h1>
+<p class="lead">The history of the chain is cut into 6 coded pieces. <b>Any 4 of them rebuild it completely.</b> The pieces sit on ordinary computers that run Veylon, so the network survives even if all known doors fall, as long as enough computers still hold them.</p>
+<div class="row"><a class="btn" href="download.html">Download Veylon</a><a class="btn sec" href="#platforms">Does my device do it?</a></div>
+</div>
+<div class="hx-art" aria-label="Six coded pieces, any four are enough">
+<div class="hx-row"><span class="hx">1</span><span class="hx">2</span><span class="hx">3</span><span class="hx">4</span><span class="hx">5</span><span class="hx">6</span></div>
+<p class="small mut">6 pieces. Lose any 2 and nothing is missing.</p>
+</div>
+</div></div>
+
+<section><h2>In plain words</h2><div class="hx-three">
+<div class="card"><h3>What it does</h3><p class="mut">Your computer keeps coded pieces of old payments and blocks. If other computers disappear, the history can be put together again from the pieces that are left. A changed piece fails its check and is thrown away.</p></div>
+<div class="card hx-off"><h3>If you leave it off</h3><p class="mut">Your coins, payments and mining work exactly the same. But your computer does not help keep the old history. If only a few people keep it and they disappear, a newcomer has no way to check that history.</p></div>
+<div class="card"><h3>What it is not</h3><p class="mut">Not a backup of your wallet: only your recovery words restore your money. Not paid: there are no storage rewards. Not a rule change: blocks and balances stay as they are.</p></div>
+</div></section>
+
+<section id="platforms"><h2>What each device does</h2><div class="card tscroll"><table>
+<tr><th>Device</th><th>Keeps pieces</th><th>What to do</th></tr>
+<tr><td>Windows app (Node + Miner)</td><td><span class="pill live">YES</span></td><td>On for new installations. Look for the green badge <b>Holography: active</b> on the left.</td></tr>
+<tr><td>Linux app (Node + Miner)</td><td><span class="pill live">YES</span></td><td>Same as Windows.</td></tr>
+<tr><td>Linux server, no screen</td><td><span class="pill live">YES</span></td><td>Run <code>veylon-node storage on</code>, then restart the node.</td></tr>
+<tr><td>Android app</td><td><span class="pill">NO</span></td><td>Light wallet and phone miner. It reads from a node and keeps no pieces.</td></tr>
+<tr><td>iPhone and iPad (web app)</td><td><span class="pill">NO</span></td><td>Light wallet. Keeps no pieces.</td></tr>
+<tr><td>Mac</td><td><span class="pill">NO</span></td><td>There is no Mac app yet. The web wallet works and keeps no pieces.</td></tr>
+<tr><td>Web wallet in a browser</td><td><span class="pill">NO</span></td><td>Keeps no pieces.</td></tr>
+</table></div>
+<p class="small mut">A phone or browser cannot help keep history today. Your money works the same there. To help, run Veylon on a Windows or Linux computer.</p></section>
+
+<section><h2>How it works</h2>
+<div class="flow">
+ <div class="step"><b>1. Group</b><br><span class="mut">Every 32 blocks form one period. A period is archived after 100 confirmations.</span></div><span class="arr">&rarr;</span>
+ <div class="step"><b>2. Split</b><br><span class="mut">Reed-Solomon coding turns it into 6 pieces; any 4 are enough.</span></div><span class="arr">&rarr;</span>
+ <div class="step"><b>3. Fingerprint</b><br><span class="mut">Every piece gets a BLAKE3 proof, and the list is signed with a post-quantum signature (ML-DSA-65).</span></div><span class="arr">&rarr;</span>
+ <div class="step"><b>4. Rebuild</b><br><span class="mut">A node collects pieces from others, checks them, then re-checks every block from the start.</span></div>
+</div>
+<p class="small mut">To survive the loss of any 2 holders, full copies need 3 times the space. These pieces need 1.5 times.</p></section>
+
+<section><h2>What is live today</h2><div class="card tscroll"><table>
+<tr><th>Part</th><th>Status</th></tr>
+<tr><td>Holographic Witnesses H-4/6: chain history in pieces on mainnet</td><td><span class="pill live">LIVE</span> our own storage nodes are on one computer so far; how many others keep pieces is not measured yet</td></tr>
+<tr><td>On by default for new installations of the desktop app, one button to turn it on or off</td><td><span class="pill live">LIVE</span></td></tr>
+<tr><td>Rebuild from pieces alone, with the known doors off</td><td><span class="pill warn">TESTNET</span> passed in our own tests</td></tr>
+<tr><td>Storage on computers run by other people</td><td><span class="pill warn">Needed</span> run a node to become one</td></tr>
+<tr><td>H-16/48 for files, sites and layer-2 data</td><td><span class="pill">DESIGN</span> not built</td></tr>
+<tr><td>Proof of the archive list recorded on chain</td><td><span class="pill">DESIGN</span></td></tr>
+<tr><td>Rewards for storing</td><td><span class="pill">None</span></td></tr>
+</table></div></section>
+
+<section><h2>Turn it on</h2><div class="card"><ol>
+<li>Install the current Veylon Node + Miner from the <a href="download.html">download page</a>, or let your app update itself.</li>
+<li>New installations start with it on. In an older one press <b>Turn on</b> on the Dashboard or on the Node page.</li>
+<li>Start the node. The badge reads <b>Holography: active</b> and the app shows how many pieces this computer keeps.</li>
+</ol><p class="mut">Each new node keeps all 6 pieces today: about 105 MB (measured 17 December 2026). Above 1 GB it keeps only 2 pieces of each new period, and it never goes over the 2 GB limit.</p>
+<p class="row"><a class="btn sec" href="explorer.html">See the archive</a><a class="btn sec" href="storage.html">Paid storage (design)</a><a class="btn sec" href="operators.html">Run a node</a></p></div></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('holographic.html'); veyFooter();</script>
+</body></html>

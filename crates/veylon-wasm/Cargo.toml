@@ -1,0 +1,21 @@
+[package]
+name = "veylon-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Veylon browser wallet core (WebAssembly bindings)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-wallet-core.workspace = true
+veylon-vey.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+hex.workspace = true
+wasm-bindgen = "=0.2.130"
+argon2.workspace = true
+qrcodegen = "1.8"

@@ -1,0 +1,2926 @@
+//! testnet-v2 node: proof-of-work full node, built-in miner, decentralized pool member, RPC + local
+//! web UI. Modes: full node (verify + relay, no mining), full node + mining, pool member.
+//! A full node that does not mine earns nothing (like Bitcoin) but is what keeps the network honest.
+use crate::config::split_url;
+use crate::genesis_builder::now_ms;
+use crate::p2p::{handle_hello, start_discovery, Net};
+use veylon_chain::pool::{PoolParams, Share, ShareAdded, ShareChain};
+use veylon_chain::{Added, Checkpoint, PowChain};
+use veylon_crypto::hash::{from_hex32, to_hex, H256};
+use veylon_crypto::keys::Address;
+use veylon_net::{get_json, Request, Response};
+use veylon_pow::Algo;
+use veylon_types::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MiningConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// payout address (vey1...)
+    #[serde(default)]
+    pub address: String,
+    #[serde(default = "one")]
+    pub threads: usize,
+    /// "cpu" | "gpu" | "both"  (the GPU algorithm is mined by the CPU reference code in this build)
+    #[serde(default = "cpu")]
+    pub algo: String,
+    /// duty cycle per thread, 1..=100
+    #[serde(default = "hundred")]
+    pub cpu_percent: u64,
+    /// Linux only: mine only while the 1-minute load average (minus our threads) is < 0.5
+    #[serde(default)]
+    pub only_when_idle: bool,
+    /// Linux only: pause while a battery is discharging
+    #[serde(default = "yes")]
+    pub pause_on_battery: bool,
+    /// BIP9-style signal bits to set in mined blocks
+    #[serde(default)]
+    pub signal_bits: u32,
+    /// do not signal for the modules this release supports (vey1@ names on mainnet)
+    #[serde(default)]
+    pub no_auto_signal: bool,
+    /// QIP-0029: treasury proposal ids this miner approves in the blocks it mines; empty by default
+    #[serde(default)]
+    pub treasury_yes: Vec<u32>,
+}
+
+impl Default for MiningConfig {
+    fn default() -> Self {
+        MiningConfig { enabled: false, address: String::new(), threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, treasury_yes: vec![] }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PoolConfig {
+    pub pool_id: String,
+    #[serde(default = "ratio")]
+    pub ratio: u64,
+    #[serde(default = "window")]
+    pub window: usize,
+}
+
+fn one() -> usize {
+    1
+}
+fn cpu() -> String {
+    "cpu".into()
+}
+fn hundred() -> u64 {
+    100
+}
+fn yes() -> bool {
+    true
+}
+fn ratio() -> u64 {
+    20
+}
+fn window() -> usize {
+    60
+}
+fn confs() -> u64 {
+    3
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PowConfig {
+    #[serde(default = "pow_mode")]
+    pub consensus: String,
+    pub name: String,
+    pub data_dir: PathBuf,
+    pub genesis: PathBuf,
+    #[serde(default = "rpc_default")]
+    pub rpc_listen: String,
+    /// public ws(s) URL of this node if it accepts inbound connections; otherwise nat://<name>
+    #[serde(default)]
+    pub p2p_external: Option<String>,
+    #[serde(default)]
+    pub bootnodes: Vec<String>,
+    /// HTTPS JSON seed lists (hints only)
+    #[serde(default)]
+    pub seed_urls: Vec<String>,
+    #[serde(default)]
+    pub web_root: Option<PathBuf>,
+    #[serde(default = "yes")]
+    pub cors: bool,
+    /// wallets only see blocks with at least this many confirmations (reorg safety)
+    #[serde(default = "confs")]
+    pub scan_confirmations: u64,
+    #[serde(default)]
+    pub mining: MiningConfig,
+    /// pause mining while isolated, behind or forked (on by default on mainnet and testnet)
+    #[serde(default)]
+    pub guard: crate::guard::GuardConfig,
+    #[serde(default)]
+    pub pool: Option<PoolConfig>,
+    /// optional built-in pool server for external workers (absent = disabled, the default)
+    #[serde(default)]
+    pub pool_server: Option<crate::poolsrv::PoolServerConfig>,
+    #[serde(default)]
+    pub checkpoints: Vec<Checkpoint>,
+    /// check the signed release manifest once a day and LOG if an update exists (never installs)
+    #[serde(default = "yes")]
+    pub update_check: bool,
+    /// T6 holographic N-of-K archive storage (absent = disabled)
+    #[serde(default)]
+    pub storage: Option<crate::holo::HoloConfig>,
+    /// T6 block storage mode: "archive" (default, keep every body) | "pruned" | "light"
+    #[serde(default)]
+    pub storage_mode: Option<String>,
+    /// pruned mode: number of most recent full block bodies kept (default 2048)
+    #[serde(default)]
+    pub prune_keep_blocks: Option<u64>,
+    /// extra listener that serves ONLY the peer protocol (/p2p/*), so any node can be a public
+    /// entry point without exposing its wallet/mining API. Set p2p_external to its public URL.
+    #[serde(default)]
+    pub p2p_listen: Option<String>,
+    /// ignore the compiled-in bootnodes, seed list mirrors and default seed URLs
+    #[serde(default)]
+    pub no_default_bootnodes: bool,
+    /// peers the operator added by hand or by invite link (tried first)
+    #[serde(default)]
+    pub add_peers: Vec<String>,
+    /// host names whose DNS records are public nodes (optionally host:port)
+    #[serde(default)]
+    pub dns_seeds: Vec<String>,
+    /// SOCKS5 proxy for every outgoing connection (Tor: "socks5://127.0.0.1:9050")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// more addresses of this node for its advertisement (e.g. an .onion address)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_addresses: Vec<String>,
+    /// extra mirrors of the signed seed list
+    #[serde(default)]
+    pub seed_list_urls: Vec<String>,
+    /// false = never fetch a seed list from the internet or from peers
+    #[serde(default = "yes")]
+    pub remote_seed_list: bool,
+    /// `start` and `mine` also run the other public chain (mainnet ↔ testnet v3) as a sibling
+    /// process with its own keys, RPC and data, reachable under `/testnet` on this node's address.
+    /// Devnet is never paired. On unless the operator writes false or sets QV_HOLD_BOTH=0.
+    #[serde(default = "yes")]
+    pub hold_both_chains: bool,
+    /// One-time yes: this node opens an inbound internet door itself (listen + UPnP/IPv6)
+    /// and advertises it. false = works normally, outbound-only (`nat://`), not a public door.
+    #[serde(default)]
+    pub public_door: bool,
+    /// Separate yes: if native inbound is blocked, this node may open a tunnel from its own
+    /// process. Default false — a tunnel is not opened unless the operator asks.
+    #[serde(default)]
+    pub public_tunnel: bool,
+    /// Tor onion service for this node (needs the yes for the public door). None = automatic: only if
+    /// no direct address can be opened. Some(true) = always. Some(false) = never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_onion: Option<bool>,
+    /// Optional public payout address (`vey1...`) for headless node storage/relay rewards.
+    /// When omitted, rewards route to the Public Protocol Treasury (`reward_mode: "public_protocol_treasury"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reward_address: Option<String>,
+}
+
+fn pow_mode() -> String {
+    "pow".into()
+}
+fn rpc_default() -> String {
+    "127.0.0.1:8545".into()
+}
+
+impl PowConfig {
+    pub fn load(path: &Path) -> Result<PowConfig, String> {
+        let s = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut c: PowConfig = toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        for p in [&mut c.data_dir, &mut c.genesis] {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        }
+        if let Some(p) = c.web_root.as_mut() {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        }
+        Ok(c)
+    }
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        // `load` joins relative paths onto the folder of node.toml. Writing those joined paths back
+        // would stack the folder again on the next start (`B\data` became `B\B\data`), so keep them relative.
+        let base = path.parent().unwrap_or(Path::new("."));
+        let mut c = self.clone();
+        for p in [&mut c.data_dir, &mut c.genesis] {
+            if let Ok(rel) = p.strip_prefix(base) {
+                *p = rel.to_path_buf();
+            }
+        }
+        if let Some(p) = c.web_root.as_mut() {
+            if let Ok(rel) = p.strip_prefix(base) {
+                *p = rel.to_path_buf();
+            }
+        }
+        std::fs::write(path, toml::to_string_pretty(&c).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+    pub fn store_mode(&self) -> Result<veylon_chain::prune::StoreMode, String> {
+        use veylon_chain::prune::{StoreMode, DEFAULT_PRUNE_KEEP};
+        match self.storage_mode.as_deref().unwrap_or("archive") {
+            "archive" => Ok(StoreMode::Archive),
+            "pruned" => Ok(StoreMode::Pruned { keep: self.prune_keep_blocks.unwrap_or(DEFAULT_PRUNE_KEEP) }),
+            "light" => Ok(StoreMode::Light),
+            m => Err(format!("unknown storage_mode {m} (archive | pruned | light)")),
+        }
+    }
+    pub fn external(&self) -> String {
+        self.p2p_external.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("nat://{}", self.name))
+    }
+}
+
+#[derive(Default)]
+pub struct MinerStats {
+    pub hashes: [AtomicU64; 2],
+    pub blocks_found: AtomicU64,
+    pub shares_found: AtomicU64,
+    pub template_gen: AtomicU64,
+    pub paused_reason: Mutex<String>,
+    pub started: Mutex<Option<Instant>>,
+    pub stop_all: AtomicBool,
+    pub running_threads: AtomicU64,
+    pub found: Mutex<Vec<Value>>,
+}
+
+pub struct PowNode {
+    pub cfg: PowConfig,
+    pub cfg_path: Option<PathBuf>,
+    pub chain: PowChain,
+    pub pool: Option<ShareChain>,
+    pub pool_server: Option<crate::poolsrv::PoolServer>,
+    pub mempool: Vec<Tx>,
+    /// Transparent txs whose nonce is ahead of the account (an earlier tx is still in flight from another
+    /// peer): held here and promoted as soon as the gap closes, instead of being rejected.
+    pub future: Vec<Tx>,
+    pub started: Instant,
+    store: Option<std::fs::File>,
+    share_store: Option<std::fs::File>,
+    pub halted: Option<String>,
+    /// T6 pruned / light store (None = legacy archive log)
+    pub disk: Option<veylon_chain::prune::DiskStore>,
+    /// fast-start checkpoint of the legacy archive log (None = pruned/light store)
+    fast: Option<veylon_chain::prune::FastStart>,
+    pub guard: crate::guard::Guard,
+}
+
+pub type Shared = Arc<Mutex<PowNode>>;
+
+/// Read access to the local chain for the Node Trust Protocol: one lock per question.
+struct ChainRead(Shared);
+
+impl crate::trust::ChainView for ChainRead {
+    fn snapshot(&self, probe: u64) -> (u64, H256, u128, Option<H256>) {
+        let n = self.0.lock().unwrap();
+        let c = &n.chain;
+        (c.height(), c.tip(), c.tip_work(), c.block_at(probe).map(|b| b.hash()))
+    }
+
+    fn pair(&self, height: u64, probe: u64) -> (Option<H256>, Option<H256>) {
+        let n = self.0.lock().unwrap();
+        let c = &n.chain;
+        (c.block_at(height).map(|b| b.hash()), c.block_at(probe).map(|b| b.hash()))
+    }
+
+    fn work_of(&self, block: &H256) -> Option<(u64, u128)> {
+        let n = self.0.lock().unwrap();
+        n.chain.get(block).map(|e| (e.height, e.work))
+    }
+
+    fn invalid(&self, block: &H256) -> bool {
+        self.0.lock().unwrap().chain.is_invalid(block)
+    }
+}
+
+pub fn log(name: &str, msg: &str) {
+    let ms = now_ms();
+    let s = ms / 1000;
+    println!("{:02}:{:02}:{:02}Z [{name}] {msg}", (s / 3600) % 24, (s / 60) % 60, s % 60);
+    let _ = std::io::stdout().flush();
+}
+
+impl PowNode {
+    pub fn new(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<PowNode, String> {
+        std::fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
+        let gs = std::fs::read_to_string(&cfg.genesis).map_err(|e| format!("{}: {e}", cfg.genesis.display()))?;
+        let genesis: Genesis = serde_json::from_str(&gs).map_err(|e| format!("genesis: {e}"))?;
+        let mode = cfg.store_mode()?;
+        let legacy_archive = mode == veylon_chain::prune::StoreMode::Archive && !cfg.data_dir.join("pow-snapshot.json").exists();
+        let mut fast = None;
+        let (mut chain, disk) = if legacy_archive {
+            let (fs, rebuilt) = veylon_chain::prune::FastStart::load(&cfg.data_dir, &genesis);
+            fast = Some(fs);
+            match rebuilt {
+                Some((c, h)) => {
+                    log(&cfg.name, &format!("fast start: state restored from the checkpoint at block {h}"));
+                    (c, None)
+                }
+                None => (PowChain::new(genesis)?, None),
+            }
+        } else {
+            let (c, d) = veylon_chain::prune::DiskStore::open(&cfg.data_dir, mode, genesis)?;
+            (c, Some(d))
+        };
+        if chain.is_light() && (cfg.mining.enabled || cfg.pool.is_some() || cfg.pool_server.is_some()) {
+            return Err("a light node (--light-node) cannot mine or run a pool: it holds no block bodies or state".into());
+        }
+        for c in &cfg.checkpoints {
+            chain.add_checkpoint(c.clone()).map_err(|e| format!("checkpoint {}: {e}", c.height))?;
+        }
+        if cfg.pool.is_some() && !chain.pp.shielded_enabled {
+            return Err("pool mining is OFF on this network (needs shielded payouts, disabled at genesis); mine solo with veylon-node mine / veylon-miner".into());
+        }
+        let pool = cfg.pool.as_ref().map(|p| ShareChain::new(PoolParams { pool_id: p.pool_id.clone(), ratio: p.ratio, window: p.window, fee_bps: 0 }));
+        if let Some(ps) = &cfg.pool_server {
+            ps.validate()?;
+        }
+        let pool_server = cfg.pool_server.clone().map(|c| crate::poolsrv::PoolServer::new(c, &chain.genesis.chain_id, &cfg.name));
+        chain.no_auto_signal = cfg.mining.no_auto_signal;
+        chain.treasury_yes = cfg.mining.treasury_yes.clone();
+        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, mempool: vec![], future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
+        let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
+        n.guard.configure(&n.cfg.guard, public_chain, Instant::now());
+        n.replay()?;
+        Ok(n)
+    }
+
+    /// How this node sees its place in the network.
+    pub fn health(&self) -> crate::guard::Health {
+        let tip_time = self.chain.block_at(self.chain.height()).map(|b| b.header.timestamp_ms).unwrap_or(0);
+        self.guard.assess(Instant::now(), self.chain.tip_work(), self.chain.height(), tip_time, now_ms())
+    }
+
+    /// May mining work be handed out now? The error is the reason, in plain words.
+    pub fn mining_gate(&self) -> Result<(), String> {
+        self.chain.pp.launch_gate(now_ms())?;
+        let h = self.health();
+        if h.mining_allowed {
+            Ok(())
+        } else {
+            Err(format!("mining paused, {}", h.warning.unwrap_or_else(|| h.state.to_string())))
+        }
+    }
+
+    fn blocks_path(&self) -> PathBuf {
+        self.cfg.data_dir.join("pow-blocks.jsonl")
+    }
+    fn shares_path(&self) -> PathBuf {
+        self.cfg.data_dir.join(format!("shares-{}.jsonl", self.cfg.pool.as_ref().map(|p| p.pool_id.as_str()).unwrap_or("none")))
+    }
+
+    fn replay(&mut self) -> Result<(), String> {
+        let t = Instant::now();
+        let mut n = 0;
+        if let Some(d) = self.disk.as_ref() {
+            log(&self.cfg.name, &format!("storage mode {:?}: restored height {} ({} bodies held)", d.mode, self.chain.height(), self.chain.bodies_kept()));
+            return Ok(());
+        }
+        // read line by line: the whole log in memory would not fit next to the chain on a small host
+        if let Ok(f) = std::fs::File::open(self.blocks_path()) {
+            let total = f.metadata().map(|m| m.len()).unwrap_or(0).max(1);
+            let mut read = 0u64;
+            let mut seen = Instant::now();
+            for line in std::io::BufRead::lines(std::io::BufReader::new(f)) {
+                let Ok(line) = line else { continue };
+                read += line.len() as u64 + 1;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(b) = serde_json::from_str::<PowBlock>(&line) {
+                    if self.chain.known(&b.hash()) {
+                        // already restored from the checkpoint as a header: give it its body back
+                        if self.chain.attach_body(b) {
+                            n += 1;
+                        }
+                    } else if self.chain.add_block(b, u64::MAX / 4, false).is_ok() {
+                        // own storage: skip PoW re-verification (everything else is re-checked)
+                        n += 1;
+                    }
+                }
+                LOAD_HEIGHT.store(self.chain.height(), Ordering::Relaxed);
+                LOAD_PERCENT.store((read * 100 / total).min(99), Ordering::Relaxed);
+                if seen.elapsed() >= Duration::from_secs(5) {
+                    seen = Instant::now();
+                    log(&self.cfg.name, &format!("loading stored chain: {n} blocks ({}%)", (read * 100 / total).min(100)));
+                }
+            }
+        }
+        let shares_path = self.shares_path();
+        if let Some(pool) = self.pool.as_mut() {
+            if let Ok(s) = std::fs::read_to_string(shares_path) {
+                for line in s.lines() {
+                    if let Ok(sh) = serde_json::from_str::<Share>(line) {
+                        let _ = pool.add_share(sh, &self.chain, false);
+                    }
+                }
+            }
+        }
+        self.store = Some(std::fs::OpenOptions::new().create(true).append(true).open(self.blocks_path()).map_err(|e| e.to_string())?);
+        if self.pool.is_some() {
+            self.share_store = std::fs::OpenOptions::new().create(true).append(true).open(self.shares_path()).ok();
+        }
+        log(&self.cfg.name, &format!("replayed {n} stored blocks in {:?}; height {}", t.elapsed(), self.chain.height()));
+        if std::env::var_os("VEYLON_LOG_STATE_DIGEST").is_some() {
+            log(&self.cfg.name, &format!("state digest {}", to_hex(&veylon_chain::prune::state_digest(&self.chain.state))));
+        }
+        self.fast_checkpoint();
+        Ok(())
+    }
+
+    /// Write the fast-start checkpoint when one is due (archive log only; cheap when not due).
+    fn fast_checkpoint(&mut self) {
+        let Some(fs) = self.fast.as_mut() else { return };
+        let t = Instant::now();
+        match fs.maybe_checkpoint(&mut self.chain) {
+            Ok(true) => log(&self.cfg.name, &format!("fast start: checkpoint written at block {} in {:?}", fs.snap_height, t.elapsed())),
+            Ok(false) => {}
+            Err(e) => log(&self.cfg.name, &format!("fast start: checkpoint not written: {e}")),
+        }
+    }
+
+    /// Add a block from the network / miner. Returns true if it changed our best chain.
+    pub fn add_block(&mut self, b: PowBlock, verify_pow: bool) -> Result<Added, String> {
+        if self.chain.is_light() {
+            return Err("light node: full blocks are not stored (headers only)".into());
+        }
+        let line = serde_json::to_string(&b).unwrap_or_default();
+        let h = b.header.height;
+        let bc = if self.disk.is_some() { Some(b.clone()) } else { None };
+        let tip_before = self.chain.tip();
+        let r = self.chain.add_block(b, now_ms(), verify_pow)?;
+        let connected = self.chain.height();
+        if matches!(r, Added::Tip | Added::Side | Added::Reorg { .. }) {
+            if let (Some(d), Some(bc)) = (self.disk.as_mut(), bc.as_ref()) {
+                if let Err(e) = d.append(&mut self.chain, bc) {
+                    log(&self.cfg.name, &format!("storage: {e}"));
+                }
+            } else if let Some(f) = self.store.as_mut() {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        // buffered children that this block connected must reach the log too, or a restart loses them
+        if self.chain.tip() != tip_before && connected > h {
+            for x in h + 1..=connected {
+                let Some(child) = self.chain.block_at(x).cloned() else { break };
+                if let Some(d) = self.disk.as_mut() {
+                    if let Err(e) = d.append(&mut self.chain, &child) {
+                        log(&self.cfg.name, &format!("storage: {e}"));
+                    }
+                } else if let Some(f) = self.store.as_mut() {
+                    let _ = writeln!(f, "{}", serde_json::to_string(&child).unwrap_or_default());
+                }
+            }
+        }
+        if let Added::Reorg { depth } = r {
+            log(&self.cfg.name, &format!("REORG depth {depth} -> height {}", self.chain.height()));
+        }
+        if matches!(r, Added::Tip | Added::Reorg { .. }) {
+            self.fast_checkpoint();
+            self.prune_mempool();
+            if h.is_multiple_of(10) || h < 5 {
+                log(&self.cfg.name, &format!("height {} tip {}", self.chain.height(), &to_hex(&self.chain.tip())[..12]));
+            }
+        }
+        Ok(r)
+    }
+
+    pub fn add_share(&mut self, s: Share, verify: bool) -> Result<ShareAdded, String> {
+        let line = serde_json::to_string(&s).unwrap_or_default();
+        let pool = self.pool.as_mut().ok_or("not a pool member")?;
+        let r = pool.add_share(s, &self.chain, verify)?;
+        if r != ShareAdded::Duplicate {
+            if let Some(f) = self.share_store.as_mut() {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        Ok(r)
+    }
+
+    fn prune_mempool(&mut self) {
+        let mut keep = vec![];
+        for tx in std::mem::take(&mut self.mempool) {
+            if self.chain.check_tx(&tx, &keep).is_ok() {
+                keep.push(tx);
+            }
+        }
+        self.mempool = keep;
+        self.promote_future();
+    }
+
+    /// "bad nonce N (expected M)" with M < N <= M + 64: the tx is valid-looking but early.
+    fn future_gap(err: &str) -> bool {
+        let Some(rest) = err.strip_prefix("bad nonce ") else { return false };
+        let mut it = rest.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty());
+        match (it.next().and_then(|x| x.parse::<u64>().ok()), it.next().and_then(|x| x.parse::<u64>().ok())) {
+            (Some(n), Some(m)) => n > m && n - m <= 64,
+            _ => false,
+        }
+    }
+
+    /// Move held future-nonce txs into the mempool once their predecessors are known; drop stale/invalid ones.
+    fn promote_future(&mut self) {
+        loop {
+            let mut progressed = false;
+            let mut keep = vec![];
+            for tx in std::mem::take(&mut self.future) {
+                if self.mempool.len() >= 5_000 {
+                    keep.push(tx);
+                    continue;
+                }
+                match self.chain.check_tx(&tx, &self.mempool) {
+                    Ok(()) => {
+                        self.mempool.push(tx);
+                        progressed = true;
+                    }
+                    Err(e) if Self::future_gap(&e) => keep.push(tx),
+                    Err(_) => {}
+                }
+            }
+            self.future = keep;
+            if !progressed || self.future.is_empty() {
+                break;
+            }
+        }
+    }
+
+    pub fn submit_tx(&mut self, tx: Tx) -> Result<H256, String> {
+        self.chain.pp.launch_gate(now_ms()).map_err(|e| format!("transactions refused: {e}"))?;
+        let h = tx.hash();
+        if self.mempool.iter().any(|t| t.hash() == h) {
+            return Ok(h);
+        }
+        if matches!(tx, Tx::Coinbase { .. }) {
+            return Err("coinbase cannot be submitted".into());
+        }
+        if self.mempool.len() >= 5_000 {
+            return Err("mempool full".into());
+        }
+        if let Err(e) = self.chain.check_tx(&tx, &self.mempool) {
+            if Self::future_gap(&e) && self.future.len() < 1_000 {
+                if !self.future.iter().any(|t| t.hash() == h) {
+                    self.future.push(tx);
+                }
+                return Ok(h);
+            }
+            return Err(e);
+        }
+        self.mempool.push(tx);
+        self.promote_future();
+        Ok(h)
+    }
+
+    pub fn status(&self) -> Value {
+        let c = &self.chain;
+        let s = &c.state;
+        let storage_mode = match self.disk.as_ref().map(|d| &d.mode) {
+            Some(veylon_chain::prune::StoreMode::Light) => "light",
+            Some(veylon_chain::prune::StoreMode::Pruned { .. }) => "pruned",
+            Some(veylon_chain::prune::StoreMode::Archive) | None => "archive",
+        };
+        let chain_disk_bytes = dir_disk_bytes(&self.cfg.data_dir, 3);
+        let h = c.height();
+        let estimated_light_bytes: u64 = 2 * 1024 * 1024;
+        let base_pruned = h.saturating_mul(580).saturating_add(3 * 1024 * 1024);
+        let estimated_pruned_bytes = if storage_mode == "pruned" && chain_disk_bytes > 0 {
+            chain_disk_bytes
+        } else {
+            base_pruned
+        };
+        let base_archive = h.saturating_mul(2_600).saturating_add(4 * 1024 * 1024);
+        let estimated_archive_bytes = if storage_mode == "archive" && chain_disk_bytes > 0 {
+            chain_disk_bytes.max(base_archive)
+        } else {
+            base_archive
+        };
+        // a single on-demand test miner has no peers: "isolated, mining waits" would be false there
+        let on_demand = crate::faucet::on_demand(&c.genesis.chain_id);
+        let mut health = json!(self.health().json(c.height(), c.tip_work()));
+        if on_demand {
+            health["state"] = json!("on-demand");
+            health["warning"] = Value::Null;
+            health["stale_tip"] = json!(false);
+        }
+        let mut out = json!({
+            "node": self.cfg.name, "consensus": "pow", "network": c.genesis.chain_id, "chain_id": c.genesis.chain_id,
+            "genesis_hash": to_hex(&c.genesis_hash), "height": c.height(), "tip": to_hex(&c.tip()), "chain_work": c.tip_work().to_string(),
+            "protocol_version": s.protocol_version, "supported_protocol_version": SUPPORTED_PROTOCOL_VERSION,
+            "difficulty": { "cpu": c.next_difficulty(&c.tip(), Algo::Cpu), "gpu": c.next_difficulty(&c.tip(), Algo::Gpu) },
+            "network_hashrate": { "cpu": c.hashrate(Algo::Cpu, 30), "gpu": c.hashrate(Algo::Gpu, 30) },
+            "algorithms": c.pp.algos().iter().map(|a| c.pp.algo_name(*a)).collect::<Vec<_>>(), "pow": if c.pp.ram.is_some() { "qv-ram-v1 (Proof of RAM, state-bound)" } else { "dual-argon2 (legacy prototype)" },
+            "target_block_ms": c.pp.target_block_ms, "block_time_ms": c.pp.target_block_ms,
+            "next_subsidy": veylon_pow::subsidy(&c.pp, c.height() + 1, s.reward_reserve),
+            "unmined_reserve": s.reward_reserve, "reward_reserve": s.reward_reserve, "mined_total": s.total_mined, "shielded_pool": s.shielded_pool,
+            "notes": s.tree.len(), "nullifiers": s.nullifiers.len(), "mempool": self.mempool.len(), "mempool_future": self.future.len(),
+            "tokens": s.tokens.len(), "rollups": s.rollups.len(), "reorgs": c.reorgs, "max_reorg_seen": c.max_reorg_seen,
+            "recommended_confirmations": if on_demand { 1 } else { 10 }, "scan_confirmations": self.cfg.scan_confirmations,
+            "checkpoints": c.checkpoints.len(), "deployments": s.deployments, "handles": { "enabled": s.handles_enabled(), "count": s.handles.len() },
+            "pool": self.pool.as_ref().map(|p| json!({"pool_id": p.params.pool_id, "share_height": p.height(), "members": p.members().len()})),
+            "health": health,
+            "faucet": crate::faucet::faucet_enabled(&c.genesis.chain_id), "halted": self.halted, "uptime_s": self.started.elapsed().as_secs(),
+            "proof_system": veylon_proof::STARK_ID, "role": "full-node",
+        });
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("storage_mode".into(), json!(storage_mode));
+            obj.insert("pruned".into(), json!(storage_mode != "archive"));
+            obj.insert("full_history".into(), json!(storage_mode == "archive"));
+            obj.insert("chain_disk_bytes".into(), json!(chain_disk_bytes));
+            obj.insert("estimated_light_bytes".into(), json!(estimated_light_bytes));
+            obj.insert("estimated_pruned_bytes".into(), json!(estimated_pruned_bytes));
+            obj.insert("estimated_archive_bytes".into(), json!(estimated_archive_bytes));
+            obj.insert(
+                "storage".into(),
+                json!({
+                    "mode": storage_mode,
+                    "disk_bytes": chain_disk_bytes,
+                    "light_bytes": estimated_light_bytes,
+                    "pruned_bytes": estimated_pruned_bytes,
+                    "archive_bytes": estimated_archive_bytes,
+                }),
+            );
+        }
+        out
+    }
+}
+
+fn dir_disk_bytes(path: &Path, depth: u8) -> u64 {
+    if depth == 0 {
+        return 0;
+    }
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total: u64 = 0;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_disk_bytes(&entry.path(), depth - 1));
+        }
+    }
+    total
+}
+
+// ------------------------------------------------------------------------------------- mining
+
+fn system_paused(cfg: &MiningConfig, own_threads: u64) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if cfg.pause_on_battery {
+            if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
+                for e in rd.flatten() {
+                    if std::fs::read_to_string(e.path().join("status")).map(|s| s.trim() == "Discharging").unwrap_or(false) {
+                        return Some("on battery".into());
+                    }
+                }
+            }
+        }
+        if cfg.only_when_idle {
+            if let Ok(s) = std::fs::read_to_string("/proc/loadavg") {
+                let l: f64 = s.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+                if l - own_threads as f64 > 0.5 {
+                    return Some(format!("computer busy (load {l:.2})"));
+                }
+            }
+        }
+    }
+    let _ = (cfg, own_threads);
+    None
+}
+
+/// Start `threads` miner threads (they stop when stats.stop_all is set or mining is disabled).
+pub fn start_miners(node: Shared, net: Arc<Net>, stats: Arc<MinerStats>) {
+    let cfg = node.lock().unwrap().cfg.mining.clone();
+    stats.stop_all.store(false, Ordering::SeqCst);
+    *stats.started.lock().unwrap() = Some(Instant::now());
+    // "both" needs at least one thread per algorithm
+    let single = node.lock().unwrap().chain.pp.ram.is_some();
+    let threads = cfg.threads.max(if cfg.algo == "both" && !single { 2 } else { 1 });
+    for i in 0..threads {
+        let algo = match cfg.algo.as_str() {
+            // QV-RAM: one algorithm for all hardware (the GPU kernel mines the same qv-ram-v1)
+            _ if single => Algo::Cpu,
+            "gpu" => Algo::Gpu,
+            "both" if i % 2 == 1 => Algo::Gpu,
+            _ => Algo::Cpu,
+        };
+        let (node, net, stats) = (node.clone(), net.clone(), stats.clone());
+        std::thread::spawn(move || miner_thread(i as u64, algo, node, net, stats));
+    }
+}
+
+fn miner_thread(idx: u64, algo: Algo, node: Shared, net: Arc<Net>, stats: Arc<MinerStats>) {
+    stats.running_threads.fetch_add(1, Ordering::SeqCst);
+    let mut nonce: u64 = (idx << 48) ^ (veylon_crypto::hash::random32()[0] as u64) << 40;
+    'outer: while !stats.stop_all.load(Ordering::SeqCst) {
+        let (cfg, nthreads) = {
+            let n = node.lock().unwrap();
+            (n.cfg.mining.clone(), n.cfg.mining.threads as u64)
+        };
+        if !cfg.enabled {
+            break;
+        }
+        if let Some(r) = system_paused(&cfg, nthreads) {
+            *stats.paused_reason.lock().unwrap() = r;
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        let gate = node.lock().unwrap().mining_gate();
+        if let Err(r) = gate {
+            *stats.paused_reason.lock().unwrap() = r;
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        // developer testnet: rest while there is nothing to confirm
+        if crate::faucet::on_demand(&node.lock().unwrap().chain.genesis.chain_id) && !crate::faucet::wants_block(&node) {
+            *stats.paused_reason.lock().unwrap() = "waiting for a transaction (on-demand mining)".into();
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        stats.paused_reason.lock().unwrap().clear();
+        let gen = stats.template_gen.load(Ordering::SeqCst);
+        // build a template (solo block or pool share)
+        let job = {
+            let n = node.lock().unwrap();
+            let now = now_ms();
+            match &n.pool {
+                Some(p) => p.template(&n.chain, &cfg.address, &n.cfg.p2p_external.clone().unwrap_or_default(), algo, &n.mempool, now).map(|s| {
+                    let sd = p.share_difficulty(s.block.header.difficulty);
+                    (s.block.clone(), Some(s), sd)
+                }),
+                None => Address::decode(&cfg.address)
+                    .and_then(|a| n.chain.template(&[(a, 1)], algo, &n.mempool, now, cfg.signal_bits))
+                    .map(|b| {
+                        let d = b.header.difficulty;
+                        (b, None, d)
+                    }),
+            }
+        };
+        let (mut block, share, target) = match job {
+            Ok(j) => j,
+            Err(e) => {
+                *stats.paused_reason.lock().unwrap() = format!("cannot build template: {e}");
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        let mut hasher = {
+            let job = node.lock().unwrap().chain.ram_job(&block.header.parent, block.header.height);
+            let ds = match job {
+                Ok(Some(j)) => Some(dataset_for(&node, &j.seed, &stats)),
+                _ => None,
+            };
+            match node.lock().unwrap().chain.miner_hasher(&block.header, ds) {
+                Ok(h) => h,
+                Err(e) => {
+                    *stats.paused_reason.lock().unwrap() = format!("cannot build hasher: {e}");
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+            }
+        };
+        let pre = block.header.pre_hash();
+        // refresh the template (and so its timestamp) every 2 s: stale timestamps would make
+        // solve times look shorter than they are and bias LWMA towards too-high difficulty
+        let t0 = Instant::now();
+        loop {
+            let tb = Instant::now();
+            for _ in 0..4 {
+                nonce = nonce.wrapping_add(1);
+                let hsh = hasher.hash(&pre, nonce);
+                stats.hashes[algo as usize].fetch_add(1, Ordering::Relaxed);
+                if veylon_pow::meets(&hsh, target) {
+                    block.header.nonce = nonce;
+                    let is_block = veylon_pow::meets(&hsh, block.header.difficulty);
+                    submit_found(&node, &net, &stats, block.clone(), share.clone().map(|mut s| {
+                        s.block.header.nonce = nonce;
+                        s
+                    }), is_block);
+                    continue 'outer;
+                }
+            }
+            let pct = cfg.cpu_percent.clamp(1, 100);
+            if pct < 100 {
+                std::thread::sleep(tb.elapsed() * (100 - pct) as u32 / pct as u32);
+            }
+            if stats.template_gen.load(Ordering::SeqCst) != gen || t0.elapsed() > Duration::from_secs(2) || stats.stop_all.load(Ordering::SeqCst) {
+                continue 'outer;
+            }
+        }
+    }
+    stats.running_threads.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Short id of a QV-RAM state view (lets external miners cache it).
+pub fn state_id(state: &[[u8; 32]]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"qv-ram-state-view");
+    for c in state {
+        h.update(c);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// QV-RAM fast-mode dataset shared by all miner threads (one per epoch seed; 2 GiB on mainnet).
+static DATASET: Mutex<Option<Arc<veylon_pow::ram::Dataset>>> = Mutex::new(None);
+
+fn dataset_for(node: &Shared, seed: &[u8; 32], stats: &Arc<MinerStats>) -> Arc<veylon_pow::ram::Dataset> {
+    let mut g = DATASET.lock().unwrap();
+    if let Some(d) = g.as_ref().filter(|d| d.seed == *seed) {
+        return d.clone();
+    }
+    *g = None; // free the old epoch's dataset first
+    let (cache, p, threads, name) = {
+        let n = node.lock().unwrap();
+        (n.chain.light_cache(seed), n.chain.pp.ram.clone().expect("ram"), n.cfg.mining.threads.max(1), n.cfg.name.clone())
+    };
+    *stats.paused_reason.lock().unwrap() = format!("building {} MiB mining dataset", p.dataset_mib);
+    let t = Instant::now();
+    let d = Arc::new(veylon_pow::ram::Dataset::new(&cache, &p, threads));
+    log(&name, &format!("QV-RAM dataset for epoch {} built: {} MiB in {:.1?}", to_hex(&seed[..4]), d.bytes() >> 20, t.elapsed()));
+    stats.paused_reason.lock().unwrap().clear();
+    *g = Some(d.clone());
+    d
+}
+
+fn submit_found(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, block: PowBlock, share: Option<Share>, is_block: bool) {
+    let name = node.lock().unwrap().cfg.name.clone();
+    if let Some(s) = share {
+        let r = node.lock().unwrap().add_share(s.clone(), false);
+        if let Ok(ShareAdded::Tip) = r {
+            stats.shares_found.fetch_add(1, Ordering::SeqCst);
+            net.mark_seen_pub(s.hash());
+            net.post_all("/p2p/pow/share", serde_json::to_vec(&json!({"from": net.me(), "share": s})).unwrap(), None);
+        }
+        stats.template_gen.fetch_add(1, Ordering::SeqCst);
+    }
+    if is_block && node.lock().unwrap().mining_gate().is_ok() {
+        let h = block.header.height;
+        let bh = block.hash();
+        let amount: u64 = match block.txs.last() {
+            Some(Tx::Coinbase { outputs, payouts, .. }) => outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>(),
+            _ => 0,
+        };
+        let r = node.lock().unwrap().add_block(block.clone(), false);
+        match r {
+            Ok(Added::Tip) | Ok(Added::Reorg { .. }) => {
+                stats.blocks_found.fetch_add(1, Ordering::SeqCst);
+                let mut f = stats.found.lock().unwrap();
+                f.push(json!({"height": h, "hash": to_hex(&bh), "algo": block.header.algo, "coinbase_total": amount, "ts_ms": now_ms()}));
+                if f.len() > 100 {
+                    f.remove(0);
+                }
+                drop(f);
+                log(&name, &format!("FOUND BLOCK height {h} ({} to coinbase)", fmt_qvl(amount)));
+                net.mark_seen_pub(bh);
+                net.post_all("/p2p/pow/block", serde_json::to_vec(&json!({"from": net.me(), "block": block})).unwrap(), None);
+            }
+            Ok(_) => {}
+            Err(e) => log(&name, &format!("own block rejected: {e}")),
+        }
+        stats.template_gen.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+// ------------------------------------------------------------------------------------- p2p
+
+#[derive(Deserialize)]
+struct BlockMsg {
+    from: String,
+    block: PowBlock,
+}
+#[derive(Deserialize)]
+struct TxMsg {
+    from: String,
+    tx: Tx,
+}
+#[derive(Deserialize)]
+struct ShareMsg {
+    from: String,
+    share: Share,
+}
+
+const MAX_MSG: usize = 4 * 1024 * 1024;
+
+pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+    if req.path.starts_with(veylon_net::RELAY_PREFIX) {
+        return relay(net, req);
+    }
+    if req.path.starts_with("/p2p/punch/") {
+        return crate::punch::handle(net, req);
+    }
+    // names have their own limits (a published site is larger than a peer message)
+    if crate::vey::is_route(&req.path) {
+        return crate::vey::handle(node, net, req);
+    }
+    if req.body.len() > MAX_MSG {
+        return Response::error(413, "message too large");
+    }
+    if let Some(r) = crate::holo::p2p(req) {
+        return r;
+    }
+    if req.path.starts_with("/p2p/trust") {
+        // signatures cost CPU: one source cannot ask without limit (this computer is not limited)
+        if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+            if !net.guard.lock().unwrap().allow_up_to(&format!("trust:{who}"), crate::genesis_builder::now_ms(), TRUST_PER_WINDOW) {
+                return Response::error(429, "too many trust requests; slow down");
+            }
+        }
+        return crate::trust::handle(net, &ChainRead(node.clone()), req);
+    }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/p2p/hello") => handle_hello(net, req),
+        ("GET", "/p2p/dialback") => dialback(net, node, req),
+        ("GET", "/p2p/pow/status") => {
+            let n = node.lock().unwrap();
+            Response::json(&json!({"height": n.chain.height(), "work": n.chain.tip_work().to_string(), "tip": to_hex(&n.chain.tip()),
+                "genesis_hash": to_hex(&n.chain.genesis_hash), "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "pool_height": n.pool.as_ref().map(|p| p.height()), "peers": net.public_peers()}))
+        }
+        ("GET", "/p2p/pow/blocks") => {
+            let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1);
+            let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(100usize).min(500);
+            let n = node.lock().unwrap();
+            let v: Vec<&PowBlock> = (from..from + limit as u64).filter_map(|h| n.chain.block_at(h)).collect();
+            json_maybe_compressed(req, &v)
+        }
+        ("GET", "/p2p/pow/headers") => {
+            let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1).max(1);
+            let limit: u64 = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(500u64).min(2000);
+            let mut n = node.lock().unwrap();
+            let mut v = vec![];
+            for h in from..from + limit {
+                let Some(b) = n.chain.block_at(h).cloned() else { break };
+                let notes = veylon_chain::prune::notes_of(&b);
+                let cum = n.chain.cum_notes_at(h).unwrap_or(0);
+                v.push(veylon_chain::prune::HeaderRec { header: b.header, cum_notes: cum, notes: notes.iter().map(|x| to_hex(x)).collect() });
+            }
+            json_maybe_compressed(req, &v)
+        }
+        ("GET", "/p2p/pow/snapshot") => {
+            let n = node.lock().unwrap();
+            let snap = n.chain.snapshot().or_else(|| {
+                let p = n.cfg.data_dir.join("pow-snapshot.json");
+                std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok())
+            });
+            match snap {
+                Some(s) => match veylon_chain::fast_sync::AuthenticatedSnapshot::from_snapshot(s) {
+                    Ok(auth) => json_maybe_compressed(req, &auth),
+                    Err(e) => Response::error(500, &e),
+                },
+                None => Response::error(404, "no snapshot available yet"),
+            }
+        }
+        ("GET", "/p2p/pow/shares") => {
+            let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1);
+            let n = node.lock().unwrap();
+            match &n.pool {
+                Some(p) => Response::json(&p.shares_from(from, 200)),
+                None => Response::json(&Vec::<Share>::new()),
+            }
+        }
+        ("GET", "/p2p/peers") => Response::json(&json!({"peers": net.public_peers()})),
+        ("GET", "/p2p/ads") => Response::json(&net.shared_ads(req.q("id"))),
+        ("GET", "/p2p/dht/find") => match throttled(net, req) {
+            Some(r) => r,
+            None => Response::json(&net.closest_ads(req.q("target").unwrap_or(""))),
+        },
+        ("POST", "/p2p/dht/store") => match throttled(net, req) {
+            Some(r) => r,
+            None => match serde_json::from_slice::<crate::seeds::Ad>(&req.body) {
+                Ok(ad) => {
+                    let who = requester(req);
+                    Response::json(&json!({"stored": net.accept_ad(ad, &who)}))
+                }
+                Err(_) => Response::error(400, "bad advertisement"),
+            },
+        },
+        ("GET", "/p2p/seedlist") => match net.disc.lock().unwrap().list.as_ref() {
+            Some((signed, _)) => Response::json(signed),
+            None => Response::error(404, "no seed list"),
+        },
+        ("POST", "/p2p/pow/block") => {
+            let Ok(m) = serde_json::from_slice::<BlockMsg>(&req.body) else { return Response::error(400, "bad block msg") };
+            let (n2, net2, st2, body) = (node.clone(), net.clone(), stats.clone(), req.body.clone());
+            std::thread::spawn(move || {
+                let h = m.block.hash();
+                if !net2.mark_seen_pub(h) {
+                    return;
+                }
+                net2.add_peer(&m.from, "");
+                let r = {
+                    let mut n = n2.lock().unwrap();
+                    let far = !n.chain.known(&m.block.header.parent) && m.block.header.height > n.chain.height() + crate::backfill::ORPHAN_AHEAD;
+                    if far { Ok(Added::Orphan) } else { n.add_block(m.block, true) }
+                };
+                if matches!(r, Ok(Added::Orphan) | Err(_)) {
+                    net2.unmark_seen(h);
+                }
+                if let Err(e) = &r {
+                    note_refusal(&n2.lock().unwrap(), e);
+                } else {
+                    n2.lock().unwrap().guard.contact(&m.from, Instant::now());
+                }
+                if let Ok(Added::Tip | Added::Reorg { .. } | Added::Side) = r {
+                    st2.template_gen.fetch_add(1, Ordering::SeqCst);
+                    net2.post_all("/p2p/pow/block", body, Some(&m.from));
+                }
+            });
+            Response::json(&json!({"ok": true}))
+        }
+        ("POST", "/p2p/pow/blocks") => {
+            let Ok(m) = serde_json::from_slice::<crate::backfill::Batch>(&req.body) else { return Response::error(400, "bad batch") };
+            net.add_peer(&m.from, "");
+            let r = crate::backfill::accept(node, m.blocks);
+            match &r.error {
+                Some(e) => note_refusal(&node.lock().unwrap(), e),
+                None => node.lock().unwrap().guard.contact(&m.from, Instant::now()),
+            }
+            if r.added > 0 {
+                stats.template_gen.fetch_add(1, Ordering::SeqCst);
+                let tip = {
+                    let n = node.lock().unwrap();
+                    n.chain.block_at(n.chain.height()).cloned()
+                };
+                if let Some(b) = tip {
+                    net.mark_seen_pub(b.hash());
+                    net.post_all("/p2p/pow/block", serde_json::to_vec(&json!({"from": net.me(), "block": b})).unwrap(), Some(&m.from));
+                }
+            }
+            Response::json(&json!({"ok": r.error.is_none(), "height": r.height, "work": r.work.to_string(), "added": r.added, "error": r.error}))
+        }
+        ("POST", "/p2p/pow/tx") => {
+            let Ok(m) = serde_json::from_slice::<TxMsg>(&req.body) else { return Response::error(400, "bad tx msg") };
+            let h = m.tx.hash();
+            if net.mark_seen_pub(h) && node.lock().unwrap().submit_tx(m.tx).is_ok() {
+                net.post_all("/p2p/pow/tx", req.body.clone(), Some(&m.from));
+            }
+            Response::json(&json!({"ok": true}))
+        }
+        ("POST", "/p2p/pow/share") => {
+            let Ok(m) = serde_json::from_slice::<ShareMsg>(&req.body) else { return Response::error(400, "bad share msg") };
+            let (n2, net2, st2, body) = (node.clone(), net.clone(), stats.clone(), req.body.clone());
+            std::thread::spawn(move || {
+                let sh = m.share.hash();
+                if !net2.mark_seen_pub(sh) {
+                    return;
+                }
+                let mut n = n2.lock().unwrap();
+                if n.pool.as_ref().map(|p| p.params.pool_id != m.share.pool_id).unwrap_or(true) {
+                    drop(n);
+                    net2.post_all("/p2p/pow/share", body, Some(&m.from)); // relay for other pools
+                    return;
+                }
+                let block = m.share.block.clone();
+                let r = n.add_share(m.share, true);
+                let main = n.chain.pow_of(&block.header).map(|h| veylon_pow::meets(&h, block.header.difficulty)).unwrap_or(false);
+                if main {
+                    let _ = n.add_block(block, false);
+                }
+                drop(n);
+                if r.is_ok() {
+                    st2.template_gen.fetch_add(1, Ordering::SeqCst);
+                    net2.post_all("/p2p/pow/share", body, Some(&m.from));
+                }
+            });
+            Response::json(&json!({"ok": true}))
+        }
+        _ => Response::error(404, "not found"),
+    }
+}
+
+/// A heavier chain beyond the reorg limit was refused: say so, never switch silently.
+fn note_refusal(n: &PowNode, error: &str) {
+    if error.contains("refusing reorg") {
+        n.guard.forked(error.to_string(), Instant::now());
+    }
+}
+
+/// What a catch-up attempt brought.
+pub(crate) enum Pulled {
+    /// the peer's blocks were read to its end
+    Done,
+    /// the peer did not answer a block request
+    NoAnswer,
+    /// a block was rejected, or nothing connects to our chain
+    Refused,
+}
+
+/// Fetch the peer's blocks from the last one we share, however far back the fork or the gap is.
+/// `low` is the lower of the two heights: a heavier chain can be much shorter than ours.
+pub(crate) fn pull(node: &Shared, stats: &Arc<MinerStats>, p: &str, low: u64) -> Pulled {
+    let max_reorg = node.lock().unwrap().chain.pp.max_reorg_depth;
+    let floor = low.saturating_sub(max_reorg * 2).max(1);
+    let mut back = 20;
+    let mut from = low.saturating_sub(back).max(floor);
+    for _ in 0..2_000 {
+        let Ok(blocks) = get_json::<Vec<PowBlock>>(p, &format!("/p2p/pow/blocks?from={from}&limit=200")) else { return Pulled::NoAnswer };
+        let Some(first) = blocks.first() else { break };
+        if !node.lock().unwrap().chain.known(&first.header.parent) {
+            if from <= floor {
+                let n = node.lock().unwrap();
+                log(&n.cfg.name, &format!("sync from {p}: no shared block within {} blocks", low - floor));
+                return Pulled::Refused;
+            }
+            back *= 2;
+            from = from.saturating_sub(back).max(floor);
+            continue;
+        }
+        let k = blocks.len();
+        for b in blocks {
+            from = b.header.height + 1;
+            // one lock per block: the API keeps answering during a long catch-up
+            let mut n = node.lock().unwrap();
+            if let Err(e) = n.add_block(b, true) {
+                log(&n.cfg.name, &format!("sync from {p}: {e}"));
+                note_refusal(&n, &e);
+                return Pulled::Refused;
+            }
+        }
+        node.lock().unwrap().guard.contact(p, Instant::now());
+        stats.template_gen.fetch_add(1, Ordering::SeqCst);
+        if k < 200 {
+            break;
+        }
+    }
+    Pulled::Done
+}
+
+/// Ask all peers for their status at the same time, so that one slow peer delays nobody.
+fn peer_statuses(peers: &[String]) -> Vec<(String, Value)> {
+    std::thread::scope(|s| {
+        let asked: Vec<_> = peers.iter().map(|p| (p, s.spawn(move || get_json::<Value>(p, "/p2p/pow/status").ok()))).collect();
+        asked.into_iter().filter_map(|(p, t)| Some((p.clone(), t.join().ok()??))).collect()
+    })
+}
+
+fn sync_loop(node: Shared, net: Arc<Net>, stats: Arc<MinerStats>) {
+    std::thread::spawn(move || loop {
+        let peers = net.peer_addrs();
+        let (gh, name) = {
+            let n = node.lock().unwrap();
+            (to_hex(&n.chain.genesis_hash), n.cfg.name.clone())
+        };
+        let mut answers: Vec<(u128, u64, String, Value)> = vec![];
+        for (p, s) in peer_statuses(&peers) {
+            if s["genesis_hash"].as_str() != Some(gh.as_str()) {
+                continue;
+            }
+            let work: u128 = s["work"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let height = s["height"].as_u64().unwrap_or(0);
+            node.lock().unwrap().guard.report(&p, work, height, Instant::now());
+            answers.push((work, height, p, s));
+        }
+        // heaviest chain first
+        answers.sort_by(|a, b| b.0.cmp(&a.0));
+        {
+            let n = node.lock().unwrap();
+            let h = n.health();
+            if n.guard.changed(&h) {
+                log(&name, &format!("network state: {}", h.warning.clone().unwrap_or_else(|| h.state.to_string())));
+            }
+        }
+        for (peer_work, peer_h, p, s) in answers {
+            let (my_h, my_work, my_pool) = {
+                let n = node.lock().unwrap();
+                (n.chain.height(), n.chain.tip_work(), n.pool.as_ref().map(|x| (x.params.pool_id.clone(), x.height())))
+            };
+            for a in s["peers"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).take(32) {
+                if !a.starts_with("nat://") && !net.peers.lock().unwrap().contains_key(a) {
+                    net.learn_from(a, "pex", &p);
+                }
+            }
+            if peer_work < my_work && (peer_h + crate::backfill::MIN_LAG <= my_h || peer_h > my_h) {
+                crate::backfill::spawn(node.clone(), net.clone(), p.clone(), peer_h);
+            }
+            if peer_work > my_work {
+                let pulled = pull(&node, &stats, &p, my_h.min(peer_h));
+                let trusted = net.peers.lock().unwrap().get(&p).is_some_and(|i| matches!(i.source.as_str(), "builtin" | "config" | "manual"));
+                let n = node.lock().unwrap();
+                let tip_known = s["tip"].as_str().and_then(|x| from_hex32(x).ok()).is_some_and(|t| n.chain.known(&t));
+                let delivered = tip_known && n.chain.tip_work() >= peer_work;
+                match pulled {
+                    Pulled::Done if delivered => n.guard.proven(&p),
+                    Pulled::Done => n.guard.unproven(&p, 4, Instant::now()),
+                    Pulled::NoAnswer => n.guard.unproven(&p, 1, Instant::now()),
+                    Pulled::Refused if trusted => n.guard.forked(format!("the chain of {p} is heavier and splits off too far back to switch"), Instant::now()),
+                    Pulled::Refused => n.guard.unproven(&p, 4, Instant::now()),
+                }
+            }
+            if let Some((pid, ph)) = my_pool {
+                if s["pool_id"].as_str() == Some(pid.as_str()) && s["pool_height"].as_u64().unwrap_or(0) > ph {
+                    if let Ok(shares) = get_json::<Vec<Share>>(&p, &format!("/p2p/pow/shares?from={}", ph.saturating_sub(20).max(1))) {
+                        let mut n = node.lock().unwrap();
+                        for sh in shares {
+                            let _ = n.add_share(sh, true);
+                        }
+                        stats.template_gen.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+        // next round in 3 s, or at once when a new connection appears (reconnect)
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(250));
+            if net.peer_addrs().iter().any(|p| !peers.contains(p)) {
+                break;
+            }
+        }
+    });
+}
+
+/// An address another machine on the internet can be reached at (not private, loopback, link-local,
+/// carrier-grade NAT, multicast or documentation space).
+pub(crate) fn dialable(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.is_documentation()
+                || o[0] == 0 || o[0] >= 224 || (o[0] == 100 && (o[1] & 0xC0) == 64))
+        }
+        std::net::IpAddr::V6(v) => {
+            let s = v.segments();
+            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || v.to_ipv4_mapped().is_some())
+        }
+    }
+}
+
+/// "Can you reach me from outside?" A node that opened a port asks a peer to connect back to the
+/// address this request came from. Only that address is dialled, only on the status path, with a short
+/// timeout and small limits, so it cannot be used to scan other machines. Answer: reachable true/false,
+/// or null when this peer cannot tell (the request came through a proxy or from a private address).
+fn dialback(net: &Arc<Net>, node: &Shared, req: &Request) -> Response {
+    static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let ip = req.peer.ip();
+    let proxied = ["x-forwarded-for", "cf-connecting-ip", "x-real-ip"].iter().any(|h| req.headers.contains_key(*h));
+    let lab = std::env::var("VEYLON_LAB_DIALBACK_LOCAL").is_ok();
+    if proxied || !(dialable(ip) || lab) {
+        return Response::json(&json!({"reachable": null, "error": "this request did not come straight from a public internet address"}));
+    }
+    let port: u16 = match req.q("port").and_then(|x| x.parse().ok()) {
+        Some(p) if p >= 1024 => p,
+        _ => return Response::error(400, "port must be 1024-65535"),
+    };
+    if !net.guard.lock().unwrap().allow_up_to(&format!("dialback:{ip}"), now_ms(), 4) {
+        return Response::error(429, "too many dial-back requests; slow down");
+    }
+    if BUSY.fetch_add(1, Ordering::SeqCst) >= 4 {
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+        return Response::error(503, "busy with other dial-back requests");
+    }
+    let host = match ip {
+        std::net::IpAddr::V4(v) => format!("{v}:{port}"),
+        std::net::IpAddr::V6(v) => format!("[{v}]:{port}"),
+    };
+    let ours = to_hex(&node.lock().unwrap().chain.genesis_hash);
+    let reachable = get_json::<Value>(&host, "/p2p/pow/status").ok().and_then(|v| v["genesis_hash"].as_str().map(|g| g == ours)).unwrap_or(false);
+    BUSY.fetch_sub(1, Ordering::SeqCst);
+    Response::json(&json!({"reachable": reachable, "port": port}))
+}
+
+#[cfg(test)]
+mod dialback_tests {
+    use super::dialable;
+    #[test]
+    fn only_public_internet_addresses_are_dialled() {
+        for ok in ["8.8.8.8", "34.170.11.113", "2001:4860:4860::8888"] {
+            assert!(dialable(ok.parse().unwrap()), "{ok}");
+        }
+        for no in ["127.0.0.1", "10.1.2.3", "192.168.1.5", "172.16.0.9", "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1"] {
+            assert!(!dialable(no.parse().unwrap()), "{no}");
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------- rpc
+
+pub(crate) fn is_local(req: &Request) -> bool {
+    // A P2P WebSocket frame is a peer speaking, never the owner: a tunnel or local proxy makes
+    // that peer look like 127.0.0.1.
+    req.conn_id.is_none()
+        && req.peer.ip().is_loopback()
+        && !req.headers.contains_key("x-forwarded-for")
+        && !req.headers.contains_key("cf-connecting-ip")
+        && !req.headers.contains_key("x-real-ip")
+        // A web page open in the owner's browser also connects from 127.0.0.1. Refuse foreign
+        // origins, and foreign host names (a domain re-pointed at 127.0.0.1, "DNS rebinding").
+        && req.headers.get("origin").map(|o| o.trim().split_once("://").is_some_and(|(_, rest)| local_host(rest))).unwrap_or(true)
+        && req.headers.get("host").map(|h| local_host(h.trim())).unwrap_or(true)
+}
+
+/// "host" or "host:port" that can only mean this computer.
+fn local_host(value: &str) -> bool {
+    let host = match value.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => value.split(':').next().unwrap_or(""),
+    };
+    matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1" | "tauri.localhost")
+}
+
+/// Who is asking: the socket address, or the tunnel's client header when the tunnel is on this computer.
+fn requester(req: &Request) -> String {
+    let ip = req.peer.ip();
+    if ip.is_loopback() {
+        req.client_ip()
+    } else {
+        ip.to_string()
+    }
+}
+
+/// Trust requests one source may make per rate window (10 s).
+const TRUST_PER_WINDOW: u32 = 300;
+
+/// Relayed requests one source may make per rate window (10 s).
+const RELAY_PER_WINDOW: u32 = 200;
+
+/// `/p2p/relay/<node id>/p2p/...`: pass a peer request to a node behind NAT over the connection it
+/// opened to us. Only peer paths, one hop, the body size limit of every peer message, and nothing is
+/// read or changed: the node signs its answers and the asker checks them.
+fn relay(net: &Arc<Net>, req: &Request) -> Response {
+    let rest = &req.path[veylon_net::RELAY_PREFIX.len()..];
+    let Some((id, path)) = rest.split_once('/') else { return Response::error(400, "bad relay path") };
+    let path = format!("/{path}");
+    if id.len() != 16 || !id.chars().all(|c| c.is_ascii_hexdigit()) || !path.starts_with("/p2p/") || path.starts_with(veylon_net::RELAY_PREFIX) {
+        return Response::error(400, "bad relay path");
+    }
+    if req.body.len() > MAX_MSG {
+        return Response::error(413, "message too large");
+    }
+    if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+        if !net.guard.lock().unwrap().allow_up_to(&format!("relay:{who}"), crate::genesis_builder::now_ms(), RELAY_PER_WINDOW) {
+            return Response::error(429, "too many relayed requests; slow down");
+        }
+    }
+    let Some(conn) = veylon_net::ws::lookup(&crate::p2p::relay_key(&id.to_ascii_lowercase())) else {
+        return Response::error(404, "that node is not connected here");
+    };
+    let mut query: Vec<String> = req.query.iter().filter(|(k, _)| k.as_str() != "relayed").map(|(k, v)| format!("{}={}", pct(k), pct(v))).collect();
+    query.push("relayed=1".into());
+    let target = format!("{path}?{}", query.join("&"));
+    let body = (!req.body.is_empty() || req.method == "POST").then_some(req.body.as_slice());
+    match conn.call(&req.method, &target, body, Duration::from_secs(20)) {
+        Ok((status, bytes)) => Response::bytes(status, "application/json", bytes),
+        Err(e) => Response::error(502, &format!("relay: {e}")),
+    }
+}
+
+fn pct(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn throttled(net: &Arc<Net>, req: &Request) -> Option<Response> {
+    let ok = net.guard.lock().unwrap().allow(&requester(req), crate::genesis_builder::now_ms());
+    (!ok).then(|| Response::error(429, "too many lookups; slow down"))
+}
+
+/// An operator entry: a network address, or a permanent node address with an optional hint.
+fn add_entry(net: &Arc<Net>, entry: &str) {
+    use crate::seeds;
+    if let Some((id, hint)) = seeds::parse_node(entry) {
+        {
+            let mut d = net.disc.lock().unwrap();
+            if !d.wanted.contains(&id) {
+                d.wanted.push(id.clone());
+            }
+        }
+        if let Some(h) = hint {
+            net.disc.lock().unwrap().expected.insert(h.clone(), id);
+            net.learn_from(&h, "node", "operator");
+        }
+    } else if let Ok(a) = seeds::parse_peer(entry) {
+        let mut d = net.disc.lock().unwrap();
+        if !d.manual.contains(&a) {
+            d.manual.push(a.clone());
+        }
+        drop(d);
+        net.learn_from(&a, "manual", "operator");
+    }
+}
+
+/// What the node knows about how to reach the network (for /api/peers and the desktop app).
+/// The entry registry as this node sees it: every signed self-announcement it holds, with the
+/// trust state it measured itself. No node is trusted because it is listed; clients check the
+/// signatures and the chain on their own.
+fn entry_registry(net: &Arc<Net>) -> Value {
+    let mut ads: Vec<crate::seeds::Ad> = net.ads.lock().unwrap().values().cloned().collect();
+    ads.extend(net.my_ad());
+    let me = net.my_address();
+    let trust = net.trust.lock().unwrap();
+    let mut counts: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    let entries: Vec<Value> = ads
+        .iter()
+        .map(|a| {
+            let id = crate::trust::id_of_pk(&a.node_pk);
+            let state = if id == me { "SELF" } else { trust.records.get(&id).map(|r| r.status()).unwrap_or("UNTRUSTED") };
+            *counts.entry(state).or_default() += 1;
+            json!({"id": id, "state": state, "group": crate::trust::trust_group(&a.addr), "ad": a})
+        })
+        .collect();
+    let expelled: Vec<Value> = trust.records.iter().filter(|(_, r)| r.banned()).take(256).map(|(id, r)| json!({"id": id, "reason": if r.evicted.is_empty() { &r.revoked } else { &r.evicted }})).collect();
+    json!({"me": me, "counts": counts, "entries": entries, "expelled": expelled, "evidence": trust.proofs.len(), "params": trust.params})
+}
+
+fn discovery_status(net: &Arc<Net>) -> Value {
+    use crate::seeds;
+    let (builtin, list, manual, dns, wanted) = {
+        let d = net.disc.lock().unwrap();
+        (d.builtin.clone(), d.list.as_ref().map(|x| x.1.clone()), d.manual.clone(), d.dns_seeds.clone(), d.wanted.clone())
+    };
+    let me = net.my_address();
+    let directory = net.ads.lock().unwrap().clone();
+    let first = net.first_peer.lock().unwrap().clone();
+    let book = net.peers.lock().unwrap();
+    let entry = |b: &seeds::Bootnode, from: &str| {
+        let p = book.get(&b.addr);
+        let status = match p {
+            Some(p) if p.up => "connected",
+            Some(p) if p.fails > 0 => "unreachable",
+            Some(p) if p.last_ok_ms > 0 => "reached before",
+            _ => "not tried yet",
+        };
+        json!({"addr": b.addr, "operator": b.operator, "region": b.region, "from": from, "status": status, "last_ok_ms": p.map(|p| p.last_ok_ms).unwrap_or(0)})
+    };
+    let mut bootnodes: Vec<Value> = builtin.iter().map(|b| entry(b, "built-in")).collect();
+    bootnodes.extend(list.iter().flat_map(|l| l.nodes.iter()).filter(|n| !builtin.iter().any(|b| b.addr == n.addr)).map(|n| entry(n, "signed seed list")));
+    // A door that does not answer is not listed to anyone.
+    bootnodes.retain(|b| b["status"] != "unreachable");
+    let public = |a: &str| seeds::valid_address(a) && !seeds::is_private(a);
+    // our own permanent address when we are public, else that of a public node we are connected to
+    let me_url = net.me();
+    let invite = if public(&me_url) {
+        Some(seeds::node_link(&me, Some(&me_url)))
+    } else {
+        directory.iter().find(|(_, a)| public(&a.addr) && book.get(&a.addr).is_some_and(|p| p.up)).map(|(id, a)| seeds::node_link(id, Some(&a.addr)))
+            .or_else(|| book.values().find(|p| p.up && public(&p.addr)).map(|p| format!("{}{}", seeds::INVITE, p.addr)))
+    };
+    let live = |id: &str, a: &seeds::Ad| {
+        public(&a.addr)
+            && !seeds::is_placeholder(&a.addr)
+            && veylon_net::ws::is_alive(&a.addr)
+            && book.get(&a.addr).is_some_and(|p| p.node_address == *id && (p.outbound || p.inbound))
+    };
+    let mut nodes: Vec<Value> = directory
+        .iter()
+        .filter(|(id, a)| live(id, a))
+        .map(|(id, a)| json!({"node_address": seeds::node_link(id, None), "addr": a.addr, "height": a.height, "signed_ms": a.ts_ms, "connected": true}))
+        .collect();
+    nodes.truncate(100);
+    json!({
+        "address_book": {"total": book.len(), "reached": book.values().filter(|p| p.last_ok_ms > 0).count(), "anchors": book.values().filter(|p| p.anchor).count()},
+        "bootnodes": bootnodes,
+        "added_peers": manual,
+        "dns_seeds": dns,
+        "seed_list": list.map(|l| json!({"version": l.version, "expires": l.expires, "nodes": l.nodes.len()})),
+        "node_address": seeds::node_link(&me, None),
+        "public": public(&me_url),
+        "advertisements": directory.len(),
+        "tesseract": {
+            "corner": crate::mesh::vertex(&me),
+            "edges_covered": crate::mesh::vertex(&me).map(|v| crate::mesh::edges_covered(v, book.values().filter(|p| p.up && (p.outbound || p.inbound)).filter_map(|p| crate::mesh::vertex(&p.node_address)))),
+        },
+        "nodes": nodes,
+        "wanted_nodes": wanted,
+        "rejected": {"advertisements": net.rejected_ads.load(Ordering::Relaxed), "seed_lists": net.rejected_lists.load(Ordering::Relaxed)},
+        "banned": net.guard.lock().unwrap().banned_count(crate::genesis_builder::now_ms()),
+        "dht": {"lookups": net.dht_stats[0].load(Ordering::Relaxed), "found": net.dht_stats[1].load(Ordering::Relaxed), "nodes_asked": net.dht_stats[2].load(Ordering::Relaxed)},
+        "proxy": veylon_net::proxy::enabled(),
+        "reachability": crate::door::label(),
+        "onion": crate::onion::current().is_some(),
+        "first_peer": first.map(|(ms, addr, source)| json!({"after_ms": ms, "addr": addr, "source": source})),
+        "invite": invite,
+    })
+}
+
+fn pow_block_summary(b: &PowBlock, with_txs: bool) -> Value {
+    let mut v = json!({
+        "height": b.header.height, "hash": to_hex(&b.hash()), "parent": to_hex(&b.header.parent),
+        "timestamp_ms": b.header.timestamp_ms, "algo": Algo::from_u8(b.header.algo).map(|a| a.name()).unwrap_or("?"),
+        "difficulty": b.header.difficulty, "nonce": b.header.nonce, "version": b.header.version,
+        "protocol_version": b.header.protocol_version(), "tx_count": b.txs.len(),
+        "coinbase_total": match b.txs.last() { Some(Tx::Coinbase { outputs, payouts, .. }) => outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>(), _ => 0 },
+        "size_bytes": serde_json::to_vec(b).map(|x| x.len()).unwrap_or(0),
+    });
+    if with_txs {
+        v["txs"] = json!(b.txs.iter().map(|t| crate::rpc::tx_summary_at(t, &b.header.chain_id, b.header.height)).collect::<Vec<_>>());
+    } else {
+        v["tx_kinds"] = json!(b.txs.iter().map(|t| t.kind()).collect::<Vec<_>>());
+    }
+    v
+}
+
+fn mining_status(n: &PowNode, stats: &MinerStats) -> Value {
+    let el = stats.started.lock().unwrap().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0).max(0.001);
+    let hc = stats.hashes[0].load(Ordering::Relaxed);
+    let hg = stats.hashes[1].load(Ordering::Relaxed);
+    let my = (hc + hg) as f64 / el;
+    let net_hr = n.chain.hashrate(Algo::Cpu, 30) + n.chain.hashrate(Algo::Gpu, 30);
+    let sub = veylon_pow::subsidy(&n.chain.pp, n.chain.height() + 1, n.chain.state.reward_reserve);
+    let blocks_per_day = 86_400_000.0 / n.chain.pp.target_block_ms as f64;
+    let est = if net_hr > 0.0 { (my / net_hr).min(1.0) * blocks_per_day * sub as f64 } else { 0.0 };
+    json!({
+        "enabled": n.cfg.mining.enabled, "address": n.cfg.mining.address, "threads": n.cfg.mining.threads, "algo": n.cfg.mining.algo,
+        "cpu_percent": n.cfg.mining.cpu_percent, "only_when_idle": n.cfg.mining.only_when_idle, "pause_on_battery": n.cfg.mining.pause_on_battery,
+        "running_threads": stats.running_threads.load(Ordering::SeqCst), "paused": *stats.paused_reason.lock().unwrap(),
+        "hashrate": { "cpu": hc as f64 / el, "gpu": hg as f64 / el, "total": my }, "hashes": { "cpu": hc, "gpu": hg },
+        "blocks_found": stats.blocks_found.load(Ordering::SeqCst), "shares_found": stats.shares_found.load(Ordering::SeqCst),
+        "found": *stats.found.lock().unwrap(), "network_hashrate": net_hr, "est_qvl_per_day": est / UNIT as f64,
+        "gpu_note": "this build mines the GPU algorithm with the CPU reference implementation; an OpenCL/CUDA kernel is a follow-up",
+        "pool": n.pool.as_ref().map(|p| p.params.pool_id.clone()),
+    })
+}
+
+fn metrics(n: &PowNode, stats: &MinerStats, peers: usize) -> String {
+    let c = &n.chain;
+    format!(
+        "# HELP qv_height Best chain height\n# TYPE qv_height gauge\nqv_height {}\nqv_peers {}\nqv_mempool {}\nqv_reorgs_total {}\nqv_difficulty{{algo=\"cpu\"}} {}\nqv_difficulty{{algo=\"gpu\"}} {}\nqv_network_hashrate{{algo=\"cpu\"}} {:.3}\nqv_network_hashrate{{algo=\"gpu\"}} {:.3}\nqv_local_hashes_total{{algo=\"cpu\"}} {}\nqv_local_hashes_total{{algo=\"gpu\"}} {}\nqv_blocks_found_total {}\nqv_shares_found_total {}\nqv_unmined_reserve {}\nqv_uptime_seconds {}\n",
+        c.height(), peers, n.mempool.len(), c.reorgs, c.next_difficulty(&c.tip(), Algo::Cpu), c.next_difficulty(&c.tip(), Algo::Gpu),
+        c.hashrate(Algo::Cpu, 30), c.hashrate(Algo::Gpu, 30), stats.hashes[0].load(Ordering::Relaxed), stats.hashes[1].load(Ordering::Relaxed),
+        stats.blocks_found.load(Ordering::SeqCst), stats.shares_found.load(Ordering::SeqCst), c.state.reward_reserve, n.started.elapsed().as_secs()
+    )
+}
+
+fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+    if let Some(r) = t6_api(node, net, req) {
+        return r;
+    }
+    if req.path == "/api/veilos" || req.path.starts_with("/api/veilos/") {
+        return crate::veilos_rpc::api(node, req);
+    }
+    if req.path == "/api/mesh" || req.path.starts_with("/api/mesh/") {
+        return crate::veilos_rpc::mesh_api(node, net, req);
+    }
+    if req.path == "/api/protocol/transparency" || req.path == "/api/protocol/transparency/" {
+        return crate::veilos_rpc::protocol_transparency_api(node, net, req);
+    }
+    if req.path == "/api/market" || req.path.starts_with("/api/market/") {
+        return crate::veilos_rpc::market_api(node, req);
+    }
+    if req.path == "/api/testnet/faucet" || req.path == "/api/testnet/faucet/" {
+        return crate::veilos_rpc::testnet_faucet_api(node, req);
+    }
+    if req.path == "/api/l2" || req.path.starts_with("/api/l2/") {
+        return crate::l2seq::api(node, req);
+    }
+    if req.path == "/api/launchpad" || req.path.starts_with("/api/launchpad/") {
+        return crate::veilos_rpc::launchpad_api(node, req);
+    }
+    if req.path == "/api/capsule" || req.path.starts_with("/api/capsule/") {
+        return crate::capsule::api(node, req);
+    }
+    if req.path == "/api/storage" || req.path.starts_with("/api/storage/") {
+        if req.path != "/api/storage" && !is_local(req) {
+            return Response::error(403, "local only");
+        }
+        let Some(st) = crate::holo::store() else { return Response::json(&json!({"enabled": false})) };
+        if req.path == "/api/storage" {
+            return Response::json(&st.status());
+        }
+        if let Some(e) = req.path.strip_prefix("/api/storage/archive/") {
+            let Ok(e) = e.parse::<u64>() else { return Response::error(400, "bad epoch") };
+            return match crate::holo::local_epoch_bytes(node, e) {
+                Some(b) => Response::bytes(200, "application/json", b),
+                None => Response::error(404, "epoch not complete"),
+            };
+        }
+        if req.path == "/api/storage/restore" && req.method == "POST" {
+            let mut peers = net.peer_addrs();
+            for p in net.shareable_peers() {
+                if !peers.contains(&p) {
+                    peers.push(p);
+                }
+            }
+            let rep = crate::holo::restore(&peers, Some(&st), None);
+            return Response::json(&rep);
+        }
+        return Response::error(404, "unknown storage endpoint");
+    }
+    let seg: Vec<&str> = req.path.trim_start_matches("/api/").split('/').collect();
+    match (req.method.as_str(), seg.as_slice()) {
+        ("GET", ["status"]) => {
+            let mut s = status_snapshot(node);
+            s["peers"] = json!(net.peer_addrs().len());
+            let (o, i, k) = net.mesh_counts();
+            s["p2p_outbound"] = json!(o);
+            s["p2p_inbound"] = json!(i);
+            s["p2p_known"] = json!(k);
+            s["p2p"] = json!(net.me());
+            s["reachability"] = json!(crate::door::label());
+            s["onion"] = json!(crate::onion::current().is_some());
+            Response::json(&s)
+        }
+        ("GET", ["genesis"]) => Response::json(&node.lock().unwrap().chain.genesis),
+        ("GET", ["faucet"]) | ("POST", ["faucet"]) => {
+            if !crate::faucet::faucet_enabled(&node.lock().unwrap().chain.genesis.chain_id) {
+                return Response::error(404, "no faucet on this node");
+            }
+            let amount = crate::faucet::amount();
+            if req.method == "GET" {
+                return match crate::faucet::info(node) {
+                    Ok(i) => Response::json(&json!({"enabled": true, "amount": amount, "max_amount": crate::faucet::max_ask(i.payable) * veylon_types::UNIT, "cooldown_s": crate::faucet::cooldown_s(),
+                        "address": i.address, "spendable": i.spendable, "pending": i.pending, "note": "testnet coins have no value"})),
+                    Err(e) => Response::error(503, &e),
+                };
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            // `account` pays the transparent balance (needed to register a name), `address` the private one
+            // `amount` (whole test coins, optional) asks for more than the default; the faucet limits it
+            let ask = match &body["amount"] {
+                Value::Null => None,
+                v => match v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse::<u64>().ok())) {
+                    Some(n) => Some(n),
+                    None => return Response::error(400, "amount must be a whole number of test coins"),
+                },
+            };
+            let sent = if let Some(account) = body["account"].as_str() {
+                let Ok(a) = from_hex32(account) else { return Response::error(400, "bad account id") };
+                crate::faucet::pay_account(node, a, &req.client_ip()).map(|h| (h, amount))
+            } else {
+                let Some(address) = body["address"].as_str() else { return Response::error(400, "send {\"address\": \"veyt1...\"}") };
+                crate::faucet::request(node, address.trim(), &req.client_ip(), ask)
+            };
+            match sent {
+                Ok((h, paid)) => Response::json(&json!({"tx_hash": to_hex(&h), "amount": paid, "note": "testnet coins have no value"})),
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("GET", ["scan"]) => {
+            let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1);
+            let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(500usize).min(2000);
+            let n = node.lock().unwrap();
+            let tip = n.chain.height().saturating_sub(n.cfg.scan_confirmations);
+            let mut blocks = vec![];
+            let mut to = tip;
+            for h in from..=tip {
+                if let Some(c) = n.chain.block_at(h).and_then(|b| b.compact()) {
+                    blocks.push(c);
+                    if blocks.len() >= limit {
+                        to = h;
+                        break;
+                    }
+                }
+            }
+            Response::json(&json!({"from": from, "to": to, "tip": tip, "blocks": blocks}))
+        }
+        ("GET", ["orphans"]) => {
+            let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(50usize).min(200);
+            let n = node.lock().unwrap();
+            let (count, side) = n.chain.side_blocks(limit);
+            let blocks: Vec<Value> = side
+                .into_iter()
+                .map(|e| {
+                    let mut v = pow_block_summary(&e.block, false);
+                    v["orphan_height"] = json!(e.height);
+                    v["orphan_hash"] = json!(to_hex(&e.hash));
+                    v["replaced_by"] = json!(n.chain.best.get(e.height as usize).map(|h| to_hex(h)));
+                    v
+                })
+                .collect();
+            Response::json(&json!({"count": count, "reason": "a heavier chain replaced these blocks; their rewards do not count", "blocks": blocks}))
+        }
+        ("GET", ["blocks", "latest"]) => {
+            let limit: u64 = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(20u64).min(200);
+            let n = node.lock().unwrap();
+            let h = n.chain.height();
+            let v: Vec<Value> = (h.saturating_sub(limit - 1).max(1)..=h).rev().filter_map(|x| n.chain.block_at(x)).map(|b| pow_block_summary(b, false)).collect();
+            Response::json(&v)
+        }
+        // full block as signed (handle proofs need the signatures)
+        ("GET", ["raw-block", height]) => {
+            let n = node.lock().unwrap();
+            match height.parse::<u64>().ok().and_then(|h| n.chain.block_at(h)) {
+                Some(b) => Response::json(b),
+                None => Response::error(404, "block not found"),
+            }
+        }
+        ("GET", ["block", id]) => {
+            let n = node.lock().unwrap();
+            let b = match id.parse::<u64>() {
+                Ok(h) => n.chain.block_at(h).cloned(),
+                Err(_) => from_hex32(id).ok().and_then(|h| n.chain.get(&h).map(|e| e.block.clone())),
+            };
+            match b {
+                Some(b) => Response::json(&pow_block_summary(&b, true)),
+                None => Response::error(404, "block not found"),
+            }
+        }
+        ("GET", ["tx", h]) => {
+            let Ok(h) = from_hex32(h) else { return Response::error(400, "bad hash") };
+            let n = node.lock().unwrap();
+            if let Some(t) = n.mempool.iter().find(|t| t.hash() == h) {
+                let mut v = crate::rpc::tx_summary_at(t, &n.chain.state.chain_id, n.chain.height() + 1);
+                v["status"] = json!("pending");
+                return Response::json(&v);
+            }
+            let tip = n.chain.height();
+            for height in (tip.saturating_sub(5_000).max(1)..=tip).rev() {
+                if let Some(b) = n.chain.block_at(height) {
+                    if let Some(i) = b.txs.iter().position(|t| t.hash() == h) {
+                        let mut v = crate::rpc::tx_summary_at(&b.txs[i], &b.header.chain_id, height);
+                        v["status"] = json!("committed");
+                        v["height"] = json!(height);
+                        v["confirmations"] = json!(tip - height + 1);
+                        return Response::json(&v);
+                    }
+                }
+            }
+            Response::error(404, "unknown tx (or older than 5000 blocks)")
+        }
+        ("POST", ["submit"]) => {
+            let tx: Tx = match serde_json::from_slice(&req.body) {
+                Ok(t) => t,
+                Err(e) => return Response::error(400, &format!("bad tx json: {e}")),
+            };
+            let r = node.lock().unwrap().submit_tx(tx.clone());
+            match r {
+                Ok(h) => {
+                    net.mark_seen_pub(h);
+                    net.post_all("/p2p/pow/tx", serde_json::to_vec(&json!({"from": net.me(), "tx": tx})).unwrap(), None);
+                    stats.template_gen.fetch_add(1, Ordering::SeqCst);
+                    Response::json(&json!({"tx_hash": to_hex(&h)}))
+                }
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("GET", ["supply"]) => {
+            let n = node.lock().unwrap();
+            let b = n.chain.state.supply_breakdown();
+            let total: u128 = b.iter().map(|x| x.1 as u128).sum();
+            Response::json(&json!({"breakdown": b, "total": total.to_string(), "invariant_ok": total == TOTAL_SUPPLY as u128, "premine": 0, "mined_total": n.chain.state.total_mined}))
+        }
+        // Plain-text single numbers for coin trackers (whole VEY with up to 9 decimals). circulating = total = coins mined so far; max = the hard cap.
+        ("GET", ["supply", which]) if matches!(*which, "circulating" | "total" | "max") => {
+            let v = if *which == "max" { TOTAL_SUPPLY as u128 } else { node.lock().unwrap().chain.state.total_mined as u128 };
+            let txt = format!("{}.{:09}", v / 1_000_000_000, v % 1_000_000_000);
+            let txt = txt.trim_end_matches('0').trim_end_matches('.').to_string();
+            Response::bytes(200, "text/plain; charset=utf-8", txt.into_bytes())
+        }
+        ("GET", ["modules"]) => {
+            let n = node.lock().unwrap();
+            let st = &n.chain.state;
+            let v: Vec<_> = veylon_types::modules::MODULES.iter().map(|m| {
+                let live = match m.stage {
+                    veylon_types::modules::Stage::Genesis => true,
+                    veylon_types::modules::Stage::Deployable => st.deployments.values().any(|d| Some(d.name.as_str()) == m.deployment && d.status == "active"),
+                    veylon_types::modules::Stage::Spec => false,
+                };
+                json!({"id": m.id, "version": m.version, "name": m.name, "stage": m.stage, "deployment": m.deployment, "qip": m.qip, "active": live})
+            }).collect();
+            // deployments that this binary knows but no registry module describes (e.g. new QIPs)
+            let mut v = v;
+            for d in st.deployments.values() {
+                if !veylon_types::modules::MODULES.iter().any(|m| m.deployment == Some(d.name.as_str())) && d.name.starts_with("qip-") {
+                    v.push(json!({"id": d.name, "version": 1, "name": d.name, "stage": "Deployable", "deployment": d.name, "active": d.status == "active", "status": d.status}));
+                }
+            }
+            Response::json(&v)
+        }
+        // Module DEX v1 ("Veylon Pools"): every token on the chain is listed; a token with a pool shows its numbers.
+        ("GET", ["dex"]) | ("GET", ["dex", "pools"]) => Response::json(&dex_info(&node.lock().unwrap().chain.state)),
+        ("GET", ["dex", "quote"]) => {
+            let n = node.lock().unwrap();
+            let s = &n.chain.state;
+            let Some(token) = req.q("token").and_then(|x| from_hex32(&x).ok()) else { return Response::error(400, "token=<64 hex>") };
+            let Some(pool) = s.dex_pool(&token) else { return Response::error(404, "this token has no pool yet") };
+            let vey_in = matches!(req.q("vey_in").as_deref(), Some("1") | Some("true"));
+            let Some(amount) = req.q("amount").and_then(|x| x.parse::<u64>().ok()) else { return Response::error(400, "amount=<base units>") };
+            let q = veylon_types::dex::quote(pool, vey_in, amount);
+            Response::json(&json!({ "enabled": s.dex_enabled(), "quote": q, "reserve_vey": pool.reserve_vey, "reserve_tok": pool.reserve_tok, "max_in": (if vey_in { pool.reserve_vey } else { pool.reserve_tok }) as u128 * veylon_types::dex::DEX_MAX_TRADE_PERCENT / 100 }))
+        }
+        ("GET", ["dex", "positions", acc]) => {
+            let Ok(a) = from_hex32(acc) else { return Response::error(400, "bad account id") };
+            let n = node.lock().unwrap();
+            let s = &n.chain.state;
+            let rows: Vec<Value> = s
+                .dex_positions_of(&a)
+                .into_iter()
+                .filter_map(|(t, sh)| {
+                    let p = s.dex_pool(&t)?;
+                    Some(json!({ "token": to_hex(&t), "symbol": s.tokens.get(&t).map(|x| x.symbol.clone()), "shares": sh, "of_total": p.shares,
+                        "locked_shares": s.dex_lock_of(&t, &a).map(|l| l.0).unwrap_or(0), "locked_until": s.dex_lock_of(&t, &a).map(|l| l.1).unwrap_or(0),
+                        "vey_value": (sh as u128 * p.reserve_vey as u128 / p.shares as u128) as u64, "token_value": (sh as u128 * p.reserve_tok as u128 / p.shares as u128) as u64 }))
+                })
+                .collect();
+            Response::json(&json!({ "positions": rows }))
+        }
+        ("GET", ["tokens"]) => Response::json(&node.lock().unwrap().chain.state.tokens.values().cloned().collect::<Vec<_>>()),
+        ("GET", ["tokens", acc]) => {
+            let Ok(a) = from_hex32(acc) else { return Response::error(400, "bad account id") };
+            Response::json(&node.lock().unwrap().chain.state.token_balances_of(&a))
+        }
+        ("GET", ["account", acc]) => {
+            let Ok(a) = from_hex32(acc) else { return Response::error(400, "bad account id") };
+            let n = node.lock().unwrap();
+            let mut v = serde_json::to_value(n.chain.state.account_view(&a)).unwrap();
+            v["tokens"] = json!(n.chain.state.token_balances_of(&a));
+            v["handle"] = json!(n.chain.state.handle_of(&a).map(|r| &r.name));
+            Response::json(&v)
+        }
+        // Module HANDLE v1 (vey1@ names). A wallet checks a resolved record against the signed
+        // transaction `record.tx` (GET /api/tx/<hash>) and shows `fingerprint` before a first payment.
+        // Module PURSE v1 (test chains): what a wallet caches while online to check payments offline.
+        ("GET", ["purses", acc]) => {
+            let Ok(a) = from_hex32(acc) else { return Response::error(400, "bad account id") };
+            let n = node.lock().unwrap();
+            let s = &n.chain.state;
+            Response::json(&json!({
+                "enabled": s.purses_enabled(), "chain_id": s.chain_id, "height": s.height,
+                "min_fee": s.params.min_fee,
+                "faults": s.purse_faults.get(&to_hex(&a)).copied().unwrap_or(0),
+                "purses": s.purses_of(&a),
+            }))
+        }
+        ("GET", ["purse", id]) => {
+            let Ok(id) = from_hex32(id) else { return Response::error(400, "bad purse id") };
+            let n = node.lock().unwrap();
+            match n.chain.state.purse(&id) {
+                Some(p) => Response::json(p),
+                None => Response::error(404, "no such purse (or it is closed)"),
+            }
+        }
+        ("GET", ["handle", name]) => {
+            let n = node.lock().unwrap();
+            // browsers send the "@" of vey1@name percent-encoded
+            match n.chain.state.resolve_handle(&name.replace("%40", "@")) {
+                Err(e) => Response::error(400, &e),
+                Ok(Some(h)) => Response::json(&h),
+                Ok(None) => Response::error(404, "no wallet has this handle"),
+            }
+        }
+        ("GET", ["handle-params", acc]) => {
+            let Ok(a) = from_hex32(acc) else { return Response::error(400, "bad account id") };
+            let n = node.lock().unwrap();
+            let s = &n.chain.state;
+            let candidates: Vec<Value> = if s.handles_enabled() {
+                s.handle_candidates(&a, 8).into_iter().map(|(counter, name)| json!({"counter": counter, "name": name})).collect()
+            } else {
+                vec![]
+            };
+            Response::json(&json!({
+                "enabled": s.handles_enabled(), "chain_id": s.chain_id, "height": s.height,
+                "anchor": s.anchors.back().map(|h| to_hex(h)),
+                "tier": veylon_types::handle::open_tier(s.handles.len() as u64).id,
+                "claimed": s.handles.len(), "pow_bits": s.handle_pow_bits_hint(),
+                "current": s.handle_of(&a), "candidates": candidates,
+            }))
+        }
+        ("GET", ["domain", name]) => {
+            let n = node.lock().unwrap();
+            let path = match normalize_domain_path(name) {
+                Ok(p) => p,
+                Err(e) => return Response::error(400, &e),
+            };
+            match n.chain.state.resolve_domain(&path) {
+                Some(d) => {
+                    let mut v = serde_json::to_value(&d).unwrap();
+                    v["phishing_warning"] = json!(path.split('.').find_map(domain_phishing_warning));
+                    Response::json(&v)
+                }
+                None => Response::error(404, "domain not registered"),
+            }
+        }
+        ("GET", ["domains"]) => Response::json(&node.lock().unwrap().chain.state.domains.values().take(1000).cloned().collect::<Vec<_>>()),
+        ("GET", ["domain-price", name]) => {
+            let label = match normalize_domain(name) {
+                Ok(l) => l,
+                Err(e) => return Response::error(400, &e),
+            };
+            let (chain_id, height, block_ms) = {
+                let n = node.lock().unwrap();
+                (n.chain.state.chain_id.clone(), n.chain.state.height + 1, n.chain.state.params.block_time_ms.max(1))
+            };
+            let flex = domain_flex_active(&chain_id, height);
+            // flex chains: ?days=N or ?forever=1 (terms is an alias of days there)
+            let terms: u32 = if flex && req.q("forever").is_some_and(|v| v == "1" || v == "true") {
+                DOMAIN_FOREVER
+            } else {
+                req.q("days").or_else(|| req.q("terms")).and_then(|x| x.parse().ok()).unwrap_or(1)
+            };
+            if let Err(e) = domain_label_check(&chain_id, height, &label) {
+                return Response::error(400, &e);
+            }
+            match domain_price_at(&chain_id, height, &label, terms) {
+                Some(p) if flex => {
+                    let entry = domain_flex_entry(&label);
+                    let day_blocks = 86_400_000 / block_ms;
+                    let forever = terms == DOMAIN_FOREVER;
+                    let split = domain_split(&chain_id, height, p);
+                    Response::json(&json!({
+                        "name": format!("{label}{DOMAIN_SUFFIX}"), "rules": "flex", "terms": terms,
+                        "days": if forever { Value::Null } else { json!(terms) }, "forever": forever,
+                        "blocks": if forever { Value::Null } else { json!(day_blocks * terms as u64) }, "day_blocks": day_blocks,
+                        "price": p, "entry": entry, "rent": p - entry, "premium": label.len() <= 2,
+                        "burned": split.0, "to_treasury": split.1, "to_reward_reserve": split.2,
+                        "max_days": DOMAIN_FLEX_MAX_DAYS, "phishing_warning": domain_phishing_warning(&label),
+                    }))
+                }
+                Some(p) => {
+                    let (burned, to_treasury, reserve) = domain_split(&chain_id, height, p);
+                    Response::json(&json!({"name": format!("{label}{DOMAIN_SUFFIX}"), "rules": "terms", "terms": terms, "term_blocks": DOMAIN_TERM_BLOCKS, "price": p, "burned": burned, "to_treasury": to_treasury, "to_reward_reserve": reserve, "phishing_warning": domain_phishing_warning(&label)}))
+                }
+                None => Response::error(400, &domain_terms_hint(&chain_id, height)),
+            }
+        }
+        ("GET", ["treasury"]) => Response::json(&crate::treasury_api::info(&node.lock().unwrap().chain.state)),
+        ("GET", ["treasury", "fragment", i]) => {
+            let n = node.lock().unwrap();
+            match i.parse::<usize>().ok().and_then(|i| crate::treasury_api::fragment(&n.chain.state, i)) {
+                Some(v) => Response::json(&v),
+                None => Response::error(404, "no such fragment (there are 6, from 0, once a snapshot exists)"),
+            }
+        }
+        ("GET", ["treasury", "quote"]) => {
+            let cents = req.q("cents").and_then(|x| x.parse().ok()).unwrap_or(0);
+            match crate::treasury_api::quote(&node.lock().unwrap().chain.state, cents) {
+                Ok(v) => Response::json(&v),
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("GET", ["rollups"]) => Response::json(&node.lock().unwrap().chain.state.rollups.values().cloned().collect::<Vec<_>>()),
+        ("POST", ["peers", "add"]) => {
+            if !is_local(req) {
+                return Response::error(403, "adding peers is only allowed from this computer");
+            }
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let addr = match crate::seeds::parse_entry(v["peer"].as_str().unwrap_or("")) {
+                Ok(a) => a,
+                Err(e) => return Response::error(400, &e),
+            };
+            add_entry(net, &addr);
+            let mut n = node.lock().unwrap();
+            if !n.cfg.add_peers.contains(&addr) {
+                n.cfg.add_peers.push(addr.clone());
+                if let Some(p) = n.cfg_path.clone() {
+                    let _ = n.cfg.save(&p);
+                }
+            }
+            Response::json(&json!({"added": addr}))
+        }
+        ("GET", ["trust"]) => {
+            let me = net.my_address();
+            let trust = net.trust.lock().unwrap();
+            Response::json(&json!({"me": me, "seen_by": trust.seen_by, "trust": trust.view(req.q("id"))}))
+        }
+        ("GET", ["entries"]) => Response::json(&entry_registry(net)),
+        ("GET", ["network"]) | ("GET", ["peers"]) => {
+            let (o, i, k) = net.mesh_counts();
+            let mut peers: Vec<_> = net.peers.lock().unwrap().values().filter(|p| p.up || p.outbound || p.inbound).cloned().collect();
+            peers.truncate(200);
+            let waiting = node.lock().unwrap().chain.orphan_stats();
+            Response::json(&json!({"self": net.me(), "node_id": net.node_id, "outbound": o, "inbound": i, "known_addresses": k,
+                "limits": {"outbound": crate::p2p::MAX_OUTBOUND, "inbound": crate::p2p::MAX_INBOUND, "outbound_per_group": crate::p2p::MAX_OUT_PER_GROUP}, "pq_transport": veylon_net::pq::stats(), "peers": peers, "discovery": discovery_status(net), "trust": net.trust.lock().unwrap().view(None), "overload": {"open_connections": veylon_net::limits::stats().0, "refused_connections": veylon_net::limits::stats().1, "rate_limited_requests": veylon_net::limits::stats().2, "waiting_blocks": waiting.0, "waiting_block_bytes": waiting.1}}))
+        }
+        ("GET", ["mining"]) => Response::json(&mining_status(&node.lock().unwrap(), stats)),
+        ("POST", ["mining"]) => {
+            if !is_local(req) {
+                return Response::error(403, "mining control is only allowed from this computer");
+            }
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let mut n = node.lock().unwrap();
+            let was = n.cfg.mining.enabled;
+            if let Some(a) = v["address"].as_str() {
+                if Address::decode(a).is_err() {
+                    return Response::error(400, "bad payout address");
+                }
+                n.cfg.mining.address = a.to_string();
+            }
+            // QIP-0029: which treasury proposals the blocks mined here approve
+            if let Some(list) = v["treasury_yes"].as_array() {
+                let ids: Vec<u32> = list.iter().filter_map(|x| x.as_u64().and_then(|x| u32::try_from(x).ok())).take(4).collect();
+                n.cfg.mining.treasury_yes = ids.clone();
+                n.chain.treasury_yes = ids;
+            }
+            if let Some(t) = v["threads"].as_u64() {
+                n.cfg.mining.threads = (t as usize).clamp(1, 256);
+            }
+            if let Some(p) = v["cpu_percent"].as_u64() {
+                n.cfg.mining.cpu_percent = p.clamp(1, 100);
+            }
+            if let Some(a) = v["algo"].as_str() {
+                if !["cpu", "gpu", "both"].contains(&a) {
+                    return Response::error(400, "algo: cpu|gpu|both");
+                }
+                n.cfg.mining.algo = a.into();
+            }
+            for k in ["only_when_idle", "pause_on_battery"] {
+                if let Some(b) = v[k].as_bool() {
+                    if k == "only_when_idle" {
+                        n.cfg.mining.only_when_idle = b
+                    } else {
+                        n.cfg.mining.pause_on_battery = b
+                    }
+                }
+            }
+            if let Some(e) = v["enabled"].as_bool() {
+                // default payout: the wallet created by `veylon-node init` in this node folder
+                if e && Address::decode(&n.cfg.mining.address).is_err() {
+                    if let Some(dir) = n.cfg_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                        if let Ok(a) = std::fs::read_to_string(dir.join("wallet.addr")) {
+                            if Address::decode(a.trim()).is_ok() {
+                                n.cfg.mining.address = a.trim().to_string();
+                            }
+                        }
+                    }
+                }
+                if e && Address::decode(&n.cfg.mining.address).is_err() {
+                    return Response::error(400, "set a payout address first");
+                }
+                n.cfg.mining.enabled = e;
+            }
+            if let Some(p) = n.cfg_path.clone() {
+                let _ = n.cfg.save(&p);
+            }
+            let now = n.cfg.mining.enabled;
+            let threads_changed = v.get("threads").is_some() || v.get("algo").is_some();
+            drop(n);
+            if now && (!was || threads_changed) {
+                stats.stop_all.store(true, Ordering::SeqCst);
+                let t = Instant::now();
+                while stats.running_threads.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(15) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                for h in &stats.hashes {
+                    h.store(0, Ordering::Relaxed);
+                }
+                start_miners(node.clone(), net.clone(), stats.clone());
+            } else if !now {
+                stats.stop_all.store(true, Ordering::SeqCst);
+            }
+            Response::json(&mining_status(&node.lock().unwrap(), stats))
+        }
+        // external miners (veylon-miner, solo): get a job, submit a solved block
+        ("GET", ["mining", "template"]) => {
+            let Some(a) = req.q("address") else { return Response::error(400, "need ?address=vey1...") };
+            let algo = req.q("algo").and_then(Algo::parse).unwrap_or(Algo::Cpu);
+            let n = node.lock().unwrap();
+            if let Err(e) = n.mining_gate() {
+                return Response::error(503, &e);
+            }
+            let r = Address::decode(a).and_then(|ad| n.chain.template(&[(ad, 1)], algo, &n.mempool, now_ms(), 0));
+            match r {
+                Ok(b) => {
+                    let mut v = json!({"block": b, "pre_hash": to_hex(&b.header.pre_hash()), "difficulty": b.header.difficulty, "height": b.header.height, "pow": n.chain.pp});
+                    // QV-RAM: epoch seed (miner builds its dataset from it) + id of the state view
+                    // (fetch the commitments from /api/mining/state only when the id changes)
+                    if let Ok(Some(j)) = n.chain.ram_job(&b.header.parent, b.header.height) {
+                        v["ram_seed"] = json!(to_hex(&j.seed));
+                        v["state_id"] = json!(to_hex(&state_id(&j.state)));
+                        v["state_len"] = json!(j.state.len());
+                    }
+                    Response::json(&v)
+                }
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("GET", ["mining", "state"]) => {
+            let n = node.lock().unwrap();
+            let tip = n.chain.tip();
+            let h = n.chain.height() + 1;
+            match n.chain.ram_job(&tip, h) {
+                Ok(Some(j)) => Response::json(&json!({"state_id": to_hex(&state_id(&j.state)), "state": j.state.iter().map(|c| to_hex(c)).collect::<Vec<_>>()})),
+                Ok(None) => Response::error(400, "not a QV-RAM chain"),
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("POST", ["mining", "submit"]) => {
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let Ok(b) = serde_json::from_value::<PowBlock>(v["block"].clone()) else { return Response::error(400, "need {\"block\": ...}") };
+            if let Err(e) = node.lock().unwrap().mining_gate() {
+                return Response::error(503, &e);
+            }
+            let r = node.lock().unwrap().add_block(b.clone(), true);
+            match r {
+                Ok(a) => {
+                    if matches!(a, Added::Tip | Added::Reorg { .. }) {
+                        net.mark_seen_pub(b.hash());
+                        net.post_all("/p2p/pow/block", serde_json::to_vec(&json!({"from": net.me(), "block": b})).unwrap(), None);
+                        stats.template_gen.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Response::json(&json!({"result": format!("{a:?}")}))
+                }
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("GET", ["pool"]) => {
+            let n = node.lock().unwrap();
+            let share_chain = n.pool.as_ref().map(|p| {
+                let eps: Vec<String> = p.members().into_iter().map(|m| m.0).filter(|e| e.starts_with("ws") || e.starts_with("http")).collect();
+                json!({"pool_id": p.params.pool_id, "share_height": p.height(), "shares_known": p.len(), "ratio": p.params.ratio, "window": p.params.window, "fee_bps": 0,
+                    "members": p.members(), "miners": p.miners().into_iter().map(|(a, w)| json!({"address": a, "weight": w.to_string()})).collect::<Vec<_>>(), "invite": p.params.invite(&eps)})
+            });
+            let invite = share_chain.as_ref().and_then(|s| s["invite"].as_str().map(|x| x.to_string()));
+            let mut v = match &n.pool_server {
+                Some(ps) => ps.status(&n.chain, invite, now_ms()),
+                None => json!({"enabled": false, "mode": null, "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "invite": invite,
+                    "network_difficulty": n.chain.next_difficulty(&n.chain.tip(), Algo::Cpu), "height": n.chain.height(), "active_workers": 0, "blocks_found": 0, "total_shares": 0, "window_shares": 0, "workers": [],
+                    "note": "Pool server disabled on this node. The operator can enable it with: veylon-node start --pool-enable"}),
+            };
+            v["share_chain"] = share_chain.unwrap_or(Value::Null);
+            Response::json(&v)
+        }
+        ("POST", ["pool"]) => {
+            // {"create": "<name>"} or {"join": "qvpool:<id>@endpoints"} or {"leave": true} — local only; restart required
+            if !is_local(req) {
+                return Response::error(403, "pool control is only allowed from this computer");
+            }
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let mut n = node.lock().unwrap();
+            let mut new_bootnodes = vec![];
+            let id = if let Some(name) = v["create"].as_str() {
+                let clean: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
+                format!("{}-{}", if clean.is_empty() { "pool" } else { &clean }, &to_hex(&veylon_crypto::hash::random32())[..8])
+            } else if let Some(inv) = v["join"].as_str() {
+                match PoolParams::parse_invite(inv) {
+                    Ok((id, eps)) => {
+                        new_bootnodes = eps;
+                        id
+                    }
+                    Err(e) => return Response::error(400, &e),
+                }
+            } else if v["leave"].as_bool() == Some(true) {
+                n.cfg.pool = None;
+                if let Some(p) = n.cfg_path.clone() {
+                    let _ = n.cfg.save(&p);
+                }
+                return Response::json(&json!({"ok": true, "restart_required": true}));
+            } else {
+                return Response::error(400, "need create, join or leave");
+            };
+            n.cfg.pool = Some(PoolConfig { pool_id: id.clone(), ratio: 20, window: 60 });
+            for b in new_bootnodes {
+                if !n.cfg.bootnodes.contains(&b) {
+                    n.cfg.bootnodes.push(b);
+                }
+            }
+            if let Some(p) = n.cfg_path.clone() {
+                let _ = n.cfg.save(&p);
+            }
+            let eps: Vec<String> = n.cfg.p2p_external.clone().into_iter().collect();
+            Response::json(&json!({"ok": true, "pool_id": id, "invite": PoolParams::new(&id).invite(&eps), "restart_required": true}))
+        }
+        _ => Response::error(404, "unknown endpoint"),
+    }
+}
+
+/// JSON-RPC 2.0 facade over the public REST API (for AI agents / scripts). Deliberately limited to
+/// read-only queries plus submission of already-signed transactions: there is no admin, config,
+/// code-upload or remote-execution method, and none can be added at runtime.
+pub const JSONRPC_METHODS: &[&str] = &["veylon_status", "veylon_getGenesis", "veylon_getBlock", "veylon_getLatestBlocks", "veylon_getTx", "veylon_getAccount",
+    "veylon_getTokens", "veylon_getTokenBalances", "veylon_getRollups", "veylon_getSupply", "veylon_getModules", "veylon_getTreasury", "veylon_getPeers", "veylon_getMining", "veylon_resolveDomain", "veylon_getDomainPrice", "veylon_submitTx", "rpc_methods",
+    "eth_chainId", "net_version", "web3_clientVersion", "eth_blockNumber", "eth_getBalance", "eth_getBlockByNumber", "eth_getBlockByHash", "eth_getTransactionByHash", "eth_gasPrice", "eth_syncing"];
+
+fn jsonrpc_one(node: &Arc<Mutex<PowNode>>, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request, v: &serde_json::Value) -> serde_json::Value {
+    let id = v.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let p = v.get("params").cloned().unwrap_or(serde_json::Value::Null);
+    let arg = |i: usize| -> String {
+        match p.get(i).cloned().unwrap_or(serde_json::Value::Null) {
+            serde_json::Value::String(s) => s,
+            serde_json::Value::Null => String::new(),
+            o => o.to_string(),
+        }
+    };
+    let enc = |s: String| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    // a character that is not allowed stays visible as '_' so it can never turn into another name; a name
+    // path is at most 4 labels of 100
+    let enc_dom = |s: String| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).take(512).collect::<String>();
+    let mname = v["method"].as_str().unwrap_or("");
+    if crate::ethrpc::is_eth_method(mname) {
+        // E1: read-only Ethereum-compatible methods (privileged namespaces -> -32601)
+        let n = node.lock().unwrap();
+        return match crate::ethrpc::handle(&n.chain, &n.mempool, mname, &p) {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err((code, msg)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}),
+        };
+    }
+    let mut q = std::collections::HashMap::new();
+    let (method, path, body): (&str, String, Vec<u8>) = match v["method"].as_str().unwrap_or("") {
+        "rpc_methods" => return json!({"jsonrpc": "2.0", "id": id, "result": {"methods": JSONRPC_METHODS, "access": "read-only queries + submission of signed transactions; no admin or remote-execution methods exist"}}),
+        "veylon_status" => ("GET", "/api/status".into(), vec![]),
+        "veylon_getGenesis" => ("GET", "/api/genesis".into(), vec![]),
+        "veylon_getBlock" => ("GET", format!("/api/block/{}", enc(arg(0))), vec![]),
+        "veylon_getLatestBlocks" => {
+            q.insert("limit".to_string(), enc(arg(0)));
+            ("GET", "/api/blocks/latest".into(), vec![])
+        }
+        "veylon_getTx" => ("GET", format!("/api/tx/{}", enc(arg(0))), vec![]),
+        "veylon_getAccount" => ("GET", format!("/api/account/{}", enc(arg(0))), vec![]),
+        "veylon_getTokens" => ("GET", "/api/tokens".into(), vec![]),
+        "veylon_getTokenBalances" => ("GET", format!("/api/tokens/{}", enc(arg(0))), vec![]),
+        "veylon_getRollups" => ("GET", "/api/rollups".into(), vec![]),
+        "veylon_getSupply" => ("GET", "/api/supply".into(), vec![]),
+        "veylon_getModules" => ("GET", "/api/modules".into(), vec![]),
+        "veylon_getTreasury" => ("GET", "/api/treasury".into(), vec![]),
+        "veylon_getPeers" => ("GET", "/api/peers".into(), vec![]),
+        "veylon_getMining" => ("GET", "/api/mining".into(), vec![]),
+        "veylon_resolveDomain" => ("GET", format!("/api/domain/{}", enc_dom(arg(0))), vec![]),
+        "veylon_getDomainPrice" => {
+            q.insert("terms".to_string(), enc(arg(1)));
+            ("GET", format!("/api/domain-price/{}", enc_dom(arg(0))), vec![])
+        }
+        "veylon_submitTx" => ("POST", "/api/submit".into(), serde_json::to_vec(&p.get(0).cloned().unwrap_or(serde_json::Value::Null)).unwrap()),
+        m => return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {m} (see rpc_methods)")}}),
+    };
+    let inner = Request { method: method.into(), path, body, query: q, ..req.clone() };
+    let r = api(node, net, stats, &inner);
+    let val: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or(serde_json::Value::Null);
+    if r.status == 200 {
+        json!({"jsonrpc": "2.0", "id": id, "result": val})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": val.get("error").cloned().unwrap_or(json!(format!("HTTP {}", r.status)))}})
+    }
+}
+
+fn jsonrpc(node: &Arc<Mutex<PowNode>>, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+    let v: serde_json::Value = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(_) => return Response::json(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
+    };
+    match v {
+        serde_json::Value::Array(a) => Response::json(&serde_json::Value::Array(a.iter().take(50).map(|x| jsonrpc_one(node, net, stats, req, x)).collect())),
+        o => Response::json(&jsonrpc_one(node, net, stats, req, &o)),
+    }
+}
+
+fn content_type(p: &Path) -> &'static str {
+    match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css",
+        "js" | "mjs" => "application/javascript",
+        "wasm" => "application/wasm",
+        "json" => "application/json",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "webmanifest" => "application/manifest+json",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The network a chain id stands for. Every network label shown to a user follows it.
+pub fn network_kind(chain_id: &str) -> &'static str {
+    if chain_id.contains("mainnet") {
+        "mainnet"
+    } else if chain_id.contains("testnet") {
+        "testnet"
+    } else {
+        "devnet"
+    }
+}
+
+/// Body of "/" on a node that serves no web files.
+fn root_info(chain_id: &str) -> Value {
+    json!({"service": format!("Veylon {} node API", network_kind(chain_id)), "chain_id": chain_id, "see": "/api/status"})
+}
+
+/// Web pages are written for mainnet. A node on a test chain says so in the pages it serves:
+/// it marks the page (the page script then switches to test mode) and names its coins as test coins.
+fn label_page(html: &str, chain_id: &str) -> String {
+    let net = network_kind(chain_id);
+    if net == "mainnet" {
+        return html.to_string();
+    }
+    html.replacen("<head>", &format!("<head><meta name=\"veylon-network\" content=\"{net}\">"), 1)
+        .replace("<span class=\"coin\">VEY</span>", &format!("<span class=\"coin\">test VEY ({net} coins, no value)</span>"))
+}
+
+fn static_file(root: &Path, path: &str, chain_id: &str) -> Response {
+    let rel = path.trim_start_matches('/');
+    if rel.contains("..") {
+        return Response::error(400, "bad path");
+    }
+    let mut p = root.join(if rel.is_empty() { "app.html" } else { rel });
+    if rel.is_empty() && !p.exists() {
+        p = root.join("index.html");
+    }
+    if p.is_dir() {
+        p = p.join("index.html");
+    }
+    match std::fs::read(&p) {
+        Ok(b) if content_type(&p).starts_with("text/html") && network_kind(chain_id) != "mainnet" => {
+            Response::bytes(200, content_type(&p), label_page(&String::from_utf8_lossy(&b), chain_id).into_bytes())
+        }
+        Ok(b) => Response::bytes(200, content_type(&p), b),
+        Err(_) => Response::error(404, "not found"),
+    }
+}
+
+/// Progress of reading the stored chain at start (minutes on a long chain).
+static LOAD_HEIGHT: AtomicU64 = AtomicU64::new(0);
+static LOAD_PERCENT: AtomicU64 = AtomicU64::new(0);
+
+/// The chain part of `/api/status`.
+fn chain_status(n: &PowNode) -> Value {
+    let mut s = n.status();
+    let c = &n.chain;
+    s["launch_tba"] = json!(c.pp.launch_tba);
+    s["launch_time_ms"] = json!(c.pp.launch_time_ms);
+    s["genesis_time_ms"] = json!(c.genesis.genesis_time_ms);
+    s["shielded_enabled"] = json!(c.pp.shielded_enabled);
+    s["evm_enabled"] = json!(c.pp.evm_enabled);
+    s["bridges_enabled"] = json!(c.pp.bridges_enabled);
+    s["bridge_committees"] = json!(c.pp.bridge_committees.len());
+    s["version"] = json!(env!("CARGO_PKG_VERSION"));
+    s["git_commit"] = json!(env!("VEYLON_GIT_HASH"));
+    s["launch_gate"] = json!(c.pp.launch_gate(now_ms()).err());
+    s["network_kind"] = json!(network_kind(&c.genesis.chain_id));
+    s["total_burned"] = json!(c.state.total_burned);
+    s
+}
+
+/// The last status computed, and when.
+static STATUS_CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+
+fn status_snapshot(node: &Shared) -> Value {
+    read_or_last(node, &STATUS_CACHE, chain_status)
+}
+
+/// Read behind a lock without waiting long for it: while blocks are applied or storage works, the
+/// node lock can be held for seconds, and an updater reads silence as a dead node. A busy node
+/// gives its last answer; after two minutes without a new one the caller waits for the lock.
+fn read_or_last<T>(lock: &Mutex<T>, last: &Mutex<Option<(Instant, Value)>>, read: impl Fn(&T) -> Value) -> Value {
+    let store = |v: Value| {
+        *last.lock().unwrap() = Some((Instant::now(), v.clone()));
+        v
+    };
+    for _ in 0..20 {
+        match lock.try_lock() {
+            Ok(g) => return store(read(&g)),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+            Err(std::sync::TryLockError::Poisoned(_)) => break,
+        }
+    }
+    let kept = last.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(120)).map(|(_, v)| v.clone());
+    match kept {
+        Some(v) => v,
+        None => {
+            let g = lock.lock().unwrap();
+            store(read(&g))
+        }
+    }
+}
+
+/// What the port says while the stored chain loads. This computer learns that the node is alive
+/// (an updater would otherwise put the old version back); everyone else is told to come back later,
+/// so that a node which cannot serve yet never passes for a working door.
+fn loading_answer(req: &Request, chain_id: &str) -> Response {
+    let percent = LOAD_PERCENT.load(Ordering::Relaxed);
+    if req.path == "/api/status" && req.peer.ip().is_loopback() && req.forwarded().is_none() {
+        // no genesis hash on purpose: nothing may mistake this for a node it can read from
+        return Response::json(&json!({"loading": true, "loading_percent": percent, "height": LOAD_HEIGHT.load(Ordering::Relaxed), "chain_id": chain_id, "peers": 0, "halted": false}));
+    }
+    Response::error(503, &format!("the node is loading its stored chain ({percent}%)"))
+}
+
+/// Run a PoW node until the process is killed.
+pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
+    let identity_path = cfg.data_dir.join("node_identity.key");
+    std::fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
+    if !identity_path.exists() {
+        std::fs::write(&identity_path, to_hex(&veylon_crypto::hash::random32())).map_err(|e| e.to_string())?;
+    }
+    let seed = crate::config::read_seed(&identity_path)?;
+    // T4a: the same ML-DSA-65 node identity authenticates the post-quantum encrypted transport (pq://)
+    veylon_net::pq::set_identity_seed(&seed);
+    let mut cfg = cfg;
+    if cfg.pool_server.is_none() && std::env::var("QV_POOL_ENABLE").map(|v| v == "1" || v == "true").unwrap_or(false) {
+        // containers (Render / Railway): enable the built-in pool server from the environment
+        cfg.pool_server = Some(crate::poolsrv::PoolServerConfig { name: std::env::var("QV_POOL_NAME").unwrap_or_else(|_| "veylon-pool".into()), ..Default::default() });
+    }
+    if let Some(p) = cfg.proxy.as_deref().filter(|p| !p.is_empty()) {
+        veylon_net::proxy::set(p)?;
+        log(&cfg.name, &format!("all outgoing connections go through the SOCKS5 proxy {p}; DNS seeds and LAN discovery are off"));
+    }
+    // developer testnet switches (both ignored on mainnet): a single on-demand miner has no peers to
+    // wait for, and wallets should see a payment after one confirmation
+    let chain_id = std::fs::read(&cfg.genesis).ok().and_then(|b| serde_json::from_slice::<veylon_types::Genesis>(&b).ok()).map(|g| g.chain_id).unwrap_or_default();
+    if crate::faucet::on_demand(&chain_id) {
+        cfg.guard.enabled = Some(false);
+        cfg.scan_confirmations = 1;
+    }
+    if crate::faucet::faucet_enabled(&chain_id) || crate::l2seq::enabled(&chain_id) {
+        crate::faucet::set_key_file(cfg.genesis.parent().unwrap_or(std::path::Path::new(".")).join("wallet.key"));
+    }
+    let consent = crate::door::prepare(&mut cfg, cfg_path.as_deref());
+    let door_path = cfg_path.clone();
+    // the port answers from the first second; the full API takes over when the chain is loaded
+    let ready: Arc<OnceLock<veylon_net::Handler>> = Arc::new(OnceLock::new());
+    let front: veylon_net::Handler = {
+        let (ready, chain_id) = (ready.clone(), chain_id.clone());
+        Arc::new(move |req: Request| match ready.get() {
+            Some(full) => full(req),
+            None => loading_answer(&req, &chain_id),
+        })
+    };
+    veylon_net::serve_full(&cfg.rpc_listen, cfg.cors, front).map_err(|e| format!("rpc listen {}: {e}", cfg.rpc_listen))?;
+    let node = PowNode::new(cfg.clone(), cfg_path)?;
+    if let Some(ps) = &node.pool_server {
+        log(&cfg.name, &format!("built-in pool server ON: {} (share diff {}, PPLNS window {}, fee {} bps) at {}/pool/work", ps.pool_id, if ps.cfg.share_diff > 0 { ps.cfg.share_diff.to_string() } else { "vardiff".into() }, ps.cfg.window, ps.cfg.fee_bps, cfg.rpc_listen));
+    }
+    let gh = to_hex(&node.chain.genesis_hash);
+    log(&cfg.name, &format!("permanent node address: {}", crate::seeds::node_link(&crate::seeds::node_address_id(&veylon_crypto::mldsa::SigningKey::from_seed(&seed).public_key()), None)));
+    log(&cfg.name, &format!("Veylon {} (PoW) node | chain {} | genesis {} | rpc {} | p2p {} | mining {}", network_kind(&node.chain.genesis.chain_id), node.chain.genesis.chain_id, &gh[..12], cfg.rpc_listen, cfg.external(), if cfg.mining.enabled { "ON" } else { "off (full node: verifies and relays, earns no rewards)" }));
+    if cfg.update_check && std::env::var("QV_NO_UPDATE_CHECK").is_err() {
+        let name = cfg.name.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(60));
+            let urls: Vec<String> = crate::release::MANIFEST_URLS.iter().map(|s| s.to_string()).collect();
+            match crate::release::update_check(&urls) {
+                Ok(m) => log(&name, &m),
+                Err(e) => log(&name, &format!("{e} (will retry in 24 h)")),
+            }
+            std::thread::sleep(Duration::from_secs(24 * 3600));
+        });
+    }
+    // mainnet before launch: watch for the announced start time; once all sources agree, write the
+    // derived genesis (no blocks exist yet, so nothing is lost) and exit 75 so the service manager
+    // restarts the node on the real genesis. Operators can also pin it: QV_MAINNET_LAUNCH_MS=...
+    if node.chain.pp.launch_tba && node.chain.genesis.chain_id.contains("mainnet") {
+        let (gpath, name) = (cfg.genesis.clone(), cfg.name.clone());
+        std::thread::spawn(move || loop {
+            if let Some(t) = crate::pow_cli::fetch_mainnet_launch() {
+                if let Ok(g) = crate::pow_cli::mainnet_genesis_for(t) {
+                    if std::fs::write(&gpath, serde_json::to_string_pretty(&g).unwrap()).is_ok() {
+                        log(&name, &format!("MAINNET START TIME ANNOUNCED ({t} unix ms): genesis {} written; restarting (exit 75)", to_hex(&g.hash())));
+                        std::process::exit(75);
+                    }
+                }
+            }
+            let poll = std::env::var("QV_LAUNCH_POLL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(600u64);
+            std::thread::sleep(Duration::from_secs(if std::env::var("QV_MAINNET_LAUNCH_MS").is_ok() { 5 } else { poll.max(2) }));
+        });
+    }
+    crate::pow_cli::network_banner(&node.chain.genesis.chain_id, node.chain.pp.launch_gate(now_ms()));
+    let chain_id = node.chain.genesis.chain_id.clone();
+    let shared: Shared = Arc::new(Mutex::new(node));
+    if let Some(hc) = cfg.storage.clone() {
+        log(&cfg.name, &format!("holographic storage: {}-of-{} RS, epoch {} blocks, members {:?}", hc.data_shards, hc.total_shards, hc.epoch_blocks, hc.members));
+        crate::holo::start(shared.clone(), hc, cfg.name.clone(), &cfg.data_dir, chain_id.clone());
+    }
+    let net = Net::new(cfg.external(), cfg.name.clone(), gh, cfg.bootnodes.clone(), seed);
+    net.mesh.store(true, Ordering::SeqCst);
+    let is_main = chain_id.contains("mainnet");
+    net.mainnet.store(is_main, Ordering::SeqCst);
+    *net.trust.lock().unwrap() = crate::trust::Store::open(&cfg.data_dir, &net.genesis_hex, is_main);
+    *net.book_path.lock().unwrap() = Some(cfg.data_dir.join("peers.dat"));
+    let mut boot_cfg = cfg.clone();
+    let mainnet = chain_id.contains("mainnet");
+    if cfg.no_default_bootnodes {
+        boot_cfg.seed_urls.retain(|u| !crate::pow_cli::MAINNET_SEED_URLS.contains(&u.as_str()));
+    }
+    *net.seed_urls.lock().unwrap() = boot_cfg.seed_urls.clone();
+    {
+        use crate::seeds;
+        let gh = net.genesis_hex.clone();
+        let mut d = net.disc.lock().unwrap();
+        d.allow_private = !mainnet;
+        d.dns_port = if mainnet { 9546 } else { 8546 };
+        d.keys = seeds::trusted_keys();
+        if !mainnet {
+            // test networks may name their own seed list key
+            d.keys.extend(std::env::var("VEYLON_SEEDLIST_PK").ok().and_then(|k| hex::decode(k.trim()).ok()));
+        }
+        if !cfg.no_default_bootnodes {
+            d.builtin = seeds::builtin(&gh);
+            if mainnet {
+                d.list_urls = seeds::SEEDLIST_URLS.iter().map(|s| s.to_string()).collect();
+            }
+        }
+        d.list_urls.extend(cfg.seed_list_urls.clone());
+        d.remote_list = cfg.remote_seed_list;
+        d.list_path = Some(cfg.data_dir.join("seedlist.json"));
+        d.dns_seeds = cfg.dns_seeds.clone();
+        // a local DNS question would tell the network provider what the proxy hides
+        if veylon_net::proxy::enabled() {
+            d.dns_seeds.clear();
+        }
+    }
+    *net.alt_addrs.lock().unwrap() = cfg.alt_addresses.iter().filter(|a| crate::seeds::valid_address(a)).cloned().collect();
+    for entry in &cfg.add_peers {
+        add_entry(&net, entry);
+    }
+    crate::punch::init(&net, cfg.public_door);
+    let stats = Arc::new(MinerStats::default());
+    let (n2, net2, st2) = (shared.clone(), net.clone(), stats.clone());
+    let p2p: veylon_net::Handler = Arc::new(move |req: Request| p2p_handler(&n2, &net2, &st2, &req));
+    veylon_net::ws::set_outbound_handler(p2p.clone());
+    {
+        let (n, net) = (shared.clone(), net.clone());
+        std::thread::spawn(move || loop {
+            let h = n.lock().unwrap().chain.height();
+            net.height.store(h, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+    }
+    let peers_only = p2p.clone();
+    let peers: veylon_net::Handler = Arc::new(move |req: Request| if req.path.starts_with("/p2p/") || req.path.starts_with("/g/") { peers_only(req) } else { Response::error(404, "peer protocol only") });
+    if let Some(listen) = cfg.p2p_listen.clone().filter(|x| !x.is_empty()) {
+        crate::door::serve_peers(&listen, peers.clone(), &cfg.name)?;
+        log(&cfg.name, &format!("public peer port {listen} (peer protocol only, advertised as {})", cfg.external()));
+    }
+    start_discovery(net.clone());
+    crate::trust::start(net.clone(), Arc::new(ChainRead(shared.clone())));
+    crate::vey::start(shared.clone(), net.clone(), &cfg.data_dir, chain_id.clone());
+    if let Some(port) = cfg.rpc_listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()) {
+        crate::capsule::start(shared.clone(), &cfg.data_dir, chain_id.clone(), port);
+        crate::l2seq::start(shared.clone(), &cfg.data_dir, &chain_id);
+    crate::veilos_rpc::start(&cfg.data_dir, cfg.reward_address.clone());
+    }
+    if std::env::var("QV_NO_LAN").is_err() && !veylon_net::proxy::enabled() {
+        let lan = cfg.p2p_listen.clone().filter(|x| !x.is_empty()).unwrap_or_else(|| cfg.rpc_listen.clone());
+        crate::p2p::start_lan_discovery(net.clone(), &lan);
+    }
+    crate::dual::start_hints(net.clone());
+    crate::door::start(crate::door::Door { consent, cfg: cfg.clone(), cfg_path: door_path, net: net.clone(), node: shared.clone(), peers });
+    if cfg.storage_mode.as_deref() == Some("light") {
+        light_sync_loop(shared.clone(), net.clone());
+    } else {
+        sync_loop(shared.clone(), net.clone(), stats.clone());
+    }
+    if cfg.mining.enabled {
+        start_miners(shared.clone(), net.clone(), stats.clone());
+    }
+    let (n3, net3, st3) = (shared.clone(), net.clone(), stats.clone());
+    let web = cfg.web_root.clone();
+    let web_chain = chain_id.clone();
+    let handler: veylon_net::Handler = Arc::new(move |req: Request| -> Response {
+        if req.path.starts_with("/p2p/") || req.path.starts_with("/g/") {
+            p2p(req)
+        } else if req.path.starts_with("/c/") {
+            crate::capsule::gateway(&n3, &req)
+        } else if req.path == "/metrics" {
+            let n = n3.lock().unwrap();
+            Response::bytes(200, "text/plain; version=0.0.4", metrics(&n, &st3, net3.peer_addrs().len()).into_bytes())
+        } else if req.path.starts_with("/api/") {
+            api(&n3, &net3, &st3, &req)
+        } else if req.path == "/pool/work" || req.path == "/pool/submit" {
+            pool_api(&n3, &net3, &st3, &req)
+        } else if req.path == "/rpc" && req.method == "POST" {
+            jsonrpc(&n3, &net3, &st3, &req)
+        } else if let Some(root) = &web {
+            static_file(root, &req.path, &web_chain)
+        } else {
+            Response::json(&root_info(&web_chain))
+        }
+    });
+    // the first status is ready before the full API takes over, so none is ever missing
+    status_snapshot(&shared);
+    let _ = ready.set(handler);
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Built-in pool server endpoints (only when the operator enabled it with --pool-enable).
+fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+    if req.body.len() > 4096 {
+        return Response::error(413, "request too large");
+    }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/pool/work") => {
+            let Some(a) = req.q("address") else { return Response::error(400, "need ?address=vey1...&worker=<name>") };
+            let hint = req.q("hashrate").and_then(|h| h.parse::<f64>().ok());
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            if let Err(e) = n.mining_gate() {
+                return Response::error(503, &e);
+            }
+            let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node (operator: veylon-node start --pool-enable)") };
+            match ps.new_job(&n.chain, &n.mempool, a, req.q("worker"), hint, now_ms()) {
+                Ok((_, v)) => Response::json(&v),
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("POST", "/pool/submit") => {
+            let Ok(sub) = serde_json::from_slice::<crate::poolsrv::Submit>(&req.body) else { return Response::error(400, "need {\"job_id\", \"address\", \"worker\", \"nonce\"}") };
+            // 1) cheap checks + light-mode PoW inputs under the lock
+            let (pending, ram) = {
+                let mut g = node.lock().unwrap();
+                let n = &mut *g;
+                let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node") };
+                let p = match ps.prepare(&n.chain, &sub) {
+                    Ok(p) => p,
+                    Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
+                };
+                let ram = match n.chain.ram_job(&p.header.parent, p.header.height) {
+                    Ok(Some(j)) => Some((n.chain.pp.ram.clone().unwrap(), veylon_pow::ram::RamInput { src: Arc::new(veylon_pow::ram::Source::Light(n.chain.light_cache(&j.seed))), state: j.state })),
+                    Ok(None) => None,
+                    Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
+                };
+                (p, ram)
+            };
+            // 2) the expensive hash without holding the node lock
+            let pow = match &ram {
+                Some((rp, inp)) => veylon_pow::ram::hash(rp, inp, &pending.header.pre_hash(), pending.header.nonce),
+                None => match node.lock().unwrap().chain.pow_of(&pending.header) {
+                    Ok(h) => h,
+                    Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
+                },
+            };
+            // 3) record the share; commit the block if it also meets the network difficulty
+            let (address, worker) = (sub.address.clone(), crate::poolsrv::clean_worker(sub.worker.as_deref()).unwrap_or_default());
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node") };
+            let acc = match ps.finish(pending, &pow, now_ms()) {
+                Ok(a) => a,
+                Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
+            };
+            let mut out = json!({"accepted": true, "share_difficulty": acc.share_diff, "network_difficulty": acc.network_diff, "block": false});
+            if let Some(b) = acc.block.filter(|_| n.mining_gate().is_ok()) {
+                let name = n.cfg.name.clone();
+                match n.add_block(b.clone(), true) {
+                    Ok(Added::Tip) | Ok(Added::Reorg { .. }) => {
+                        if let Some(ps) = n.pool_server.as_mut() {
+                            ps.record_block(&b, &address, &worker, acc.payouts.clone(), now_ms());
+                        }
+                        drop(g);
+                        stats.blocks_found.fetch_add(1, Ordering::SeqCst);
+                        stats.template_gen.fetch_add(1, Ordering::SeqCst);
+                        log(&name, &format!("POOL BLOCK height {} found by {}/{}; coinbase split over {} address(es)", b.header.height, &address[..address.len().min(16)], worker, acc.payouts.len()));
+                        net.mark_seen_pub(b.hash());
+                        net.post_all("/p2p/pow/block", serde_json::to_vec(&json!({"from": net.me(), "block": b})).unwrap(), None);
+                        out["block"] = json!(true);
+                        out["height"] = json!(b.header.height);
+                        out["hash"] = json!(to_hex(&b.hash()));
+                        out["payouts"] = json!(acc.payouts.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>());
+                    }
+                    Ok(other) => out["block_result"] = json!(format!("{other:?}")),
+                    Err(e) => out["block_error"] = json!(e),
+                }
+            }
+            Response::json(&out)
+        }
+        _ => Response::error(405, "use GET /pool/work or POST /pool/submit"),
+    }
+}
+
+/// Fetch a URL body (http(s)://...) — used by `init` to download genesis/seed files.
+pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let (host, path) = split_url(url)?;
+    let (st, body) = veylon_net::request(&host, "GET", &path, None, Duration::from_secs(30))?;
+    if st != 200 {
+        return Err(format!("{url}: HTTP {st}"));
+    }
+    Ok(body)
+}
+
+/// T6 endpoints: Merkle/inclusion proofs (full nodes) and light-node verification.
+fn t6_api(node: &Shared, net: &Arc<Net>, req: &Request) -> Option<Response> {
+    if let Some(x) = req.path.strip_prefix("/api/proof/tx/") {
+        let Ok(h) = from_hex32(x) else { return Some(Response::error(400, "bad tx hash")) };
+        let n = node.lock().unwrap();
+        return Some(match n.chain.tx_proof(&h) {
+            Some(p) => Response::json(&p),
+            None => Response::error(404, "tx not found in held block bodies"),
+        });
+    }
+    if let Some(x) = req.path.strip_prefix("/api/proof/account/") {
+        let Ok(h) = from_hex32(x) else { return Some(Response::error(400, "bad account id (hex)")) };
+        let n = node.lock().unwrap();
+        return Some(match n.chain.account_proof(&h) {
+            Some(p) => Response::json(&p),
+            None => Response::error(404, "account not found"),
+        });
+    }
+    if req.path == "/api/storage/mode" {
+        let n = node.lock().unwrap();
+        let mode = n.cfg.storage_mode.clone().unwrap_or_else(|| "archive".into());
+        return Some(Response::json(&json!({"mode": mode, "height": n.chain.height(), "bodies_kept": n.chain.bodies_kept(),
+            "disk_bytes": n.disk.as_ref().map(|d| d.disk_bytes()), "snapshot_height": n.disk.as_ref().map(|d| d.snap_height), "compactions": n.disk.as_ref().map(|d| d.compactions)})));
+    }
+    if let Some(x) = req.path.strip_prefix("/api/light/verify-tx/") {
+        let Ok(h) = from_hex32(x) else { return Some(Response::error(400, "bad tx hash")) };
+        for p in net.peer_addrs() {
+            let Ok(pr) = get_json::<veylon_chain::prune::TxProof>(&p, &format!("/api/proof/tx/{}", to_hex(&h))) else { continue };
+            let n = node.lock().unwrap();
+            return Some(match n.chain.verify_tx_proof(&pr) {
+                Ok(()) => Response::json(&json!({"verified": true, "height": pr.height, "block_hash": pr.block_hash, "from": p})),
+                Err(e) => Response::json(&json!({"verified": false, "error": e, "from": p})),
+            });
+        }
+        return Some(Response::error(404, "no peer served a proof"));
+    }
+    None
+}
+
+/// T6b light node: follow peers' header chains (headers + note commitments only, PoW verified).
+pub fn light_sync_loop(node: Shared, net: Arc<Net>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(2));
+        for p in net.peer_addrs() {
+            loop {
+                let from = node.lock().unwrap().chain.height() + 1;
+                let Ok(hs) = get_json::<Vec<veylon_chain::prune::HeaderRec>>(&p, &format!("/p2p/pow/headers?from={from}&limit=500")) else { break };
+                if hs.is_empty() {
+                    break;
+                }
+                let k = hs.len();
+                let mut n = node.lock().unwrap();
+                let mut ok = true;
+                for r in hs {
+                    let notes: Vec<H256> = r.notes.iter().filter_map(|x| from_hex32(x).ok()).collect();
+                    match n.chain.push_header_only(r.header, None, Some(notes.clone()), now_ms(), true) {
+                        Ok(h) => {
+                            let PowNode { chain, disk, .. } = &mut *n;
+                            if let Some(d) = disk.as_mut() {
+                                let _ = d.append_light(chain, &h, &notes);
+                            }
+                        }
+                        Err(e) => {
+                            log(&n.cfg.name, &format!("light sync from {p}: header rejected: {e}"));
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok || k < 500 {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn a_websocket_peer_is_never_the_owner() {
+        let mut req = Request { method: "POST".into(), path: "/api/mining".into(), query: Default::default(), headers: Default::default(), body: vec![], peer: "127.0.0.1:1".parse().unwrap(), conn_id: None };
+        assert!(is_local(&req), "the owner's own HTTP call");
+        req.conn_id = Some(1);
+        assert!(!is_local(&req), "a frame relayed by a tunnel on this computer");
+    }
+
+    const PAGE: &str = include_str!("../../../website-v2/app.html");
+
+    #[test]
+    fn mainnet_node_never_says_testnet() {
+        let root = root_info("veylon-mainnet").to_string();
+        assert_eq!(network_kind("veylon-mainnet"), "mainnet");
+        assert!(root.contains("Veylon mainnet node API"), "{root}");
+        assert!(!root.to_lowercase().contains("testnet"), "{root}");
+        let page = label_page(PAGE, "veylon-mainnet").to_lowercase();
+        assert!(page.contains("mining earns <span class=\"coin\">vey</span>"), "the dashboard lost its coin marker");
+        for bad in ["testnet", "test vey", "test coin", "public beta"] {
+            assert!(!page.contains(bad), "mainnet dashboard says {bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_chains_say_so() {
+        for (chain, net) in [("veylon-testnet-v2", "testnet"), ("veylon-devnet", "devnet")] {
+            let root = root_info(chain).to_string();
+            assert!(root.contains(&format!("Veylon {net} node API")), "{root}");
+            let page = label_page(PAGE, chain);
+            assert!(page.contains(&format!("<meta name=\"veylon-network\" content=\"{net}\">")));
+            assert!(page.contains(&format!("test VEY ({net} coins, no value)")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod loading_tests {
+    use super::*;
+
+    fn ask(path: &str, peer: &str, proxy: Option<&str>) -> Response {
+        let headers = proxy.map(|p| ("cf-connecting-ip".to_string(), p.to_string())).into_iter().collect();
+        loading_answer(&Request { method: "GET".into(), path: path.into(), query: Default::default(), headers, body: vec![], peer: peer.parse().unwrap(), conn_id: None }, "veylon-mainnet")
+    }
+
+    #[test]
+    fn only_this_computer_hears_that_a_loading_node_is_alive() {
+        let local = ask("/api/status", "127.0.0.1:5000", None);
+        let body: Value = serde_json::from_slice(&local.body).unwrap();
+        assert_eq!((local.status, body["loading"].as_bool()), (200, Some(true)));
+        assert!(body.get("genesis_hash").is_none());
+        // the world, a tunnel that forwards the world, and every other path are told to come back
+        assert_eq!(ask("/api/status", "203.0.113.7:5000", None).status, 503);
+        assert_eq!(ask("/api/status", "127.0.0.1:5000", Some("203.0.113.7")).status, 503);
+        assert_eq!(ask("/p2p/ads", "127.0.0.1:5000", None).status, 503);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_node_lock_does_not_silence_the_status() {
+        let (lock, last) = (Arc::new(Mutex::new(1u64)), Mutex::new(None));
+        let read = |v: &u64| json!({ "height": v });
+        assert_eq!(read_or_last(&lock, &last, read)["height"], 1);
+        let held = lock.clone();
+        let t = std::thread::spawn(move || {
+            let mut g = held.lock().unwrap();
+            *g = 2;
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let asked = Instant::now();
+        assert_eq!(read_or_last(&lock, &last, read)["height"], 1);
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        t.join().unwrap();
+        assert_eq!(read_or_last(&lock, &last, read)["height"], 2);
+    }
+}
+
+/// Serialize JSON and optionally gzip/deflate-compress when the peer advertises `Accept-Encoding`.
+/// Older v2.8.6 peers omit `Accept-Encoding` and automatically receive plain JSON.
+pub fn json_maybe_compressed<T: serde::Serialize>(req: &Request, v: &T) -> Response {
+    let raw = serde_json::to_vec(v).unwrap_or_default();
+    let ae = req
+        .headers
+        .get("accept-encoding")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ae.contains("gzip") {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        if std::io::Write::write_all(&mut enc, &raw).is_ok() {
+            if let Ok(gz) = enc.finish() {
+                return Response::bytes(200, "application/json", gz)
+                    .with_header("Content-Encoding", "gzip")
+                    .with_header("Vary", "Accept-Encoding");
+            }
+        }
+    } else if ae.contains("deflate") {
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        if std::io::Write::write_all(&mut enc, &raw).is_ok() {
+            if let Ok(df) = enc.finish() {
+                return Response::bytes(200, "application/json", df)
+                    .with_header("Content-Encoding", "deflate")
+                    .with_header("Vary", "Accept-Encoding");
+            }
+        }
+    }
+    Response::bytes(200, "application/json", raw)
+}
+
+#[cfg(test)]
+mod cfg_path_tests {
+    use super::PowConfig;
+    /// A node started with a relative `--dir` must keep its folder paths relative to node.toml after every save,
+    /// otherwise the next start looks in `B/B/data` and the node never comes back.
+    #[test]
+    fn save_keeps_paths_relative_to_the_config_folder() {
+        let root = std::env::temp_dir().join(format!("veylon-cfgpath-{}", std::process::id()));
+        let dir = root.join("B");
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = dir.join("node.toml");
+        std::fs::write(&toml, "consensus = \"pow\"\nname = \"x\"\ndata_dir = \"data\"\ngenesis = \"genesis.json\"\n").unwrap();
+        let c1 = PowConfig::load(&toml).unwrap();
+        assert!(c1.data_dir.ends_with("B/data") || c1.data_dir.ends_with("B\\data"));
+        c1.save(&toml).unwrap();
+        let c2 = PowConfig::load(&toml).unwrap();
+        c2.save(&toml).unwrap();
+        let c3 = PowConfig::load(&toml).unwrap();
+        assert_eq!(c1.data_dir, c3.data_dir);
+        assert_eq!(c1.genesis, c3.genesis);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+/// Module DEX v1: the list a wallet or the DEX page shows. Every token on the chain is listed
+/// (automatically, at its creation); `pool` is null until someone opens its pool.
+fn dex_info(s: &veylon_state::State) -> Value {
+    let tid = veylon_types::treasury::treasury_id(&s.chain_id);
+    let rows: Vec<Value> = s
+        .tokens
+        .values()
+        .map(|t| {
+            let id = veylon_crypto::hash::from_hex32(&t.id).unwrap_or([0u8; 32]);
+            let pool = s.dex_pool(&id).map(|p| {
+                let treasury_shares = s.dex_shares_of(&id, &tid);
+                json!({
+                    "reserve_vey": p.reserve_vey, "reserve_tok": p.reserve_tok, "shares": p.shares,
+                    "price_vey_per_token": if p.reserve_tok == 0 { 0.0 } else { (p.reserve_vey as f64 / 1e9) / (p.reserve_tok as f64 / 10f64.powi(t.decimals as i32)) },
+                    "tvl_vey": p.reserve_vey as u128 * 2, "swaps": p.swaps, "volume_vey": p.volume_vey.to_string(),
+                    "created_height": p.created_height, "treasury_shares": treasury_shares, "locked_shares": veylon_types::dex::DEX_MIN_LIQUIDITY,
+                })
+            });
+            json!({ "token": t.id, "symbol": t.symbol, "name": t.name, "decimals": t.decimals, "supply": t.supply, "creator": t.creator, "pool": pool })
+        })
+        .collect();
+    json!({
+        "chain_id": s.chain_id, "height": s.height, "enabled": s.dex_enabled(),
+        "active_from": veylon_types::dex::dex_from(&s.chain_id).filter(|h| *h != u64::MAX),
+        "fee_bps": veylon_types::dex::DEX_FEE_BPS as u64, "min_pool_vey": veylon_types::dex::DEX_MIN_POOL_VEY,
+        "max_trade_percent": veylon_types::dex::DEX_MAX_TRADE_PERCENT as u64, "min_liquidity": veylon_types::dex::DEX_MIN_LIQUIDITY,
+        "launch_enabled": veylon_types::dex::dex_launch_active(&s.chain_id, s.height + 1),
+        "launch_from": veylon_types::dex::DEX_LAUNCH_CHAINS.iter().find(|(c, _)| *c == s.chain_id).map(|(_, h)| *h).filter(|h| *h != u64::MAX),
+        "launch_fee": veylon_types::fee_schedule(&s.chain_id).token_launch_fee, "lock_max_ahead": veylon_types::dex::DEX_LOCK_MAX_AHEAD, "block_time_ms": s.params.block_time_ms,
+        "vey_in_pools": s.dex_locked, "listed_tokens": rows.len(), "pools": rows.iter().filter(|r| !r["pool"].is_null()).count(),
+        "tokens": rows,
+    })
+}

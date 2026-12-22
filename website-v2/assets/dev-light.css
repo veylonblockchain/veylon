@@ -1,0 +1,29 @@
+/* v3.0.9 - Developer Mode (Testnet) theme for VeilOS + SuperApp: the site's eye-friendly warm amber-gold + emerald on dark obsidian.
+   Applies only when html[data-dev="on"]; Dev Mode OFF keeps the original Mainnet styling untouched. */
+html[data-dev="on"].veilos-root{
+  --bg:#08100d;--bg-2:#0e1d18;--glass:rgba(12,24,20,.86);--glass-hi:rgba(16,32,26,.95);
+  --line:rgba(245,158,11,.22);--line-hi:rgba(16,185,129,.45);--text:#f6fefb;--muted:#9bb8ae;
+  --violet:#d97706;--violet-hi:#f59e0b;--cyan:#10b981;--ok:#34d399;--warn:#fbbf24;
+}
+html[data-dev="on"].superapp-root{
+  --bg:#08100d;--surface:#0e1d18;--surface-2:#132821;--line:rgba(245,158,11,.24);
+  --text:#f6fefb;--mut:#9bb8ae;--violet:#d97706;--cyan:#10b981;--ok:#34d399;--warn:#fbbf24;
+}
+html[data-dev="on"]:is(.veilos-root,.superapp-root), html[data-dev="on"]:is(.veilos-root,.superapp-root) body{
+  background:radial-gradient(1100px 560px at 80% -10%,rgba(245,158,11,.15),transparent 60%),radial-gradient(900px 500px at -10% 30%,rgba(16,185,129,.12),transparent 60%),#08100d !important;color:#f6fefb !important;
+}
+html.veilos-root body, html.superapp-root body{transition:background-color .35s ease,color .35s ease}
+/* Bars and cards: deep emerald glass with amber hairlines */
+html[data-dev="on"]:is(.veilos-root,.superapp-root) :is(.topbar,header.top,.statusbar,.sa-exit-bar,.hologate-bar,.dock,.mobile-bar){background:rgba(8,16,13,.88) !important;border-color:rgba(245,158,11,.26) !important}
+html[data-dev="on"]:is(.veilos-root,.superapp-root) :is(.vd-hero,.vd-icon,.vd-recent,.win,.card,.mp-list,.veyfs-banner,.doc-viewer,.site-tech-grid,.result-box,.toast,.book-col,.t-tile,.order-form,.hero){background:rgba(14,29,24,.86) !important;border-color:rgba(16,185,129,.28) !important}
+html[data-dev="on"]:is(.veilos-root,.superapp-root) :is(input,textarea,select){background:#0b1813 !important;color:#f6fefb !important;border-color:rgba(16,185,129,.34) !important}
+html[data-dev="on"]:is(.veilos-root,.superapp-root) :is(.muted,.mut,small,.fs-meta){color:#9bb8ae !important}
+html[data-dev="on"]:is(.veilos-root,.superapp-root) :is(.dock-btn.on,.net-btn.on,.nav-btn.on,.nav-btn.active,.mobile-bar .active,.mobile-bar .on){background:linear-gradient(135deg,#f59e0b,#10b981) !important;color:#08100d !important;border-color:transparent !important}
+html[data-dev="on"]:is(.veilos-root,.superapp-root) :is(.pill,.vd-ico-badge){background:rgba(245,158,11,.14) !important;color:#fde68a !important;border-color:rgba(245,158,11,.35) !important}
+html[data-dev="on"]:is(.veilos-root,.superapp-root) a:not(.btn):not(.dock-btn){color:#6ee7b7}
+html[data-dev="on"] .veilos-exit-btn, html[data-dev="on"] .sa-back-btn{color:#fde68a !important;background:rgba(245,158,11,.14) !important;border-color:rgba(245,158,11,.45) !important}
+.vey-dev-badge{display:none}
+html[data-dev="on"] .vey-dev-badge{display:inline-flex;align-items:center;gap:6px;position:fixed;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 118px);z-index:9998;padding:4px 10px;border-radius:999px;font:600 11px/1.2 Inter,system-ui,sans-serif;background:rgba(8,16,13,.9);color:#fde68a;border:1px solid rgba(245,158,11,.45);pointer-events:none}
+html[data-dev="on"] .vey-dev-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:#f59e0b;box-shadow:0 0 8px #f59e0b}
+/* Strict isolation: no Mainnet controls in Dev Mode */
+html[data-dev="on"] :is(button,a,label,option)[data-net="mainnet"], html[data-dev="on"] [data-vt-net="mainnet"], html[data-dev="on"] .vt-seg, html[data-dev="on"] #vey-ribbon-to-mainnet{display:none !important}

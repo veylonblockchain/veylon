@@ -1,0 +1,13 @@
+[package]
+name = "veylon-l2rollup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Veylon L2 rollup prototype (testnet only): local L2 ledger, signed batches, data blob encode, replay from L1 anchors and account proofs"
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true

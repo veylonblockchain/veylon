@@ -1,0 +1,15 @@
+[package]
+name = "veylon-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Holographic N-of-K erasure-coded archive storage for Veylon (Reed-Solomon over GF(2^8) + BLAKE3 Merkle shard commitments)"
+
+[dependencies]
+blake3.workspace = true
+hex.workspace = true
+serde.workspace = true
+reed-solomon-erasure = { version = "6", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+serde_json.workspace = true

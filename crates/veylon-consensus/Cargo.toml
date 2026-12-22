@@ -1,0 +1,9 @@
+[package]
+name = "veylon-consensus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true

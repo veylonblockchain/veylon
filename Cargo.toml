@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["apps"]
+
+[workspace.package]
+version = "3.0.14"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+fips204 = "0.5"
+fips203 = "0.5"
+fips205 = "0.5"
+blake3 = "1"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+winterfell = "0.13"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+aes-gcm = "0.10"
+zeroize = "1"
+rpassword = "7"
+veylon-crypto = { path = "crates/veylon-crypto" }
+veylon-types = { path = "crates/veylon-types" }
+veylon-proof = { path = "crates/veylon-proof", default-features = false }
+veylon-state = { path = "crates/veylon-state" }
+veylon-consensus = { path = "crates/veylon-consensus" }
+veylon-net = { path = "crates/veylon-net" }
+veylon-wallet-core = { path = "crates/veylon-wallet-core" }
+veylon-pow = { path = "crates/veylon-pow" }
+veylon-storage = { path = "crates/veylon-storage" }
+veylon-vey = { path = "crates/veylon-vey" }
+veylon-capsule = { path = "crates/veylon-capsule" }
+veylon-capsules = { path = "crates/veylon-capsules" }
+veylon-state-trie = { path = "crates/veylon-state-trie" }
+veylon-l2rollup = { path = "crates/veylon-l2rollup" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

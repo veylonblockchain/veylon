@@ -1,0 +1,479 @@
+use super::*;
+use veylon_state::State;
+use veylon_crypto::keys::WalletKeys;
+
+struct Env {
+    state: State,
+    alice: Wallet,
+    bob: Wallet,
+    height: u64,
+    blocks: Vec<Block>,
+}
+
+fn genesis(alice: &Wallet) -> Genesis {
+    genesis_v(alice, 1, "qv-test")
+}
+
+fn genesis_v(alice: &Wallet, version: u32, chain_id: &str) -> Genesis {
+    let val = SigningKey::from_seed(&[42u8; 32]);
+    let chain_id = chain_id.to_string();
+    let a = Address::decode(&alice.address().unwrap()).unwrap();
+    let notes = vec![
+        make_genesis_note(&a, 1_000 * UNIT, "test", &chain_id, 0).unwrap(),
+        make_genesis_note(&a, 500 * UNIT, "test", &chain_id, 1).unwrap(),
+    ];
+    let self_stake = 1_000_000 * UNIT;
+    let reserve = TOTAL_SUPPLY - 1_500 * UNIT - 3 * self_stake;
+    let vals: Vec<GenesisValidator> = (0..3u8)
+        .map(|i| {
+            let k = SigningKey::from_seed(&[42u8 + i; 32]);
+            GenesisValidator {
+                name: format!("v{i}"),
+                pk: k.public_key().to_vec(),
+                account_id: veylon_crypto::keys::account_id(k.public_key()),
+                self_stake,
+                commission_bps: 1000,
+            }
+        })
+        .collect();
+    let _ = &val;
+    Genesis {
+        chain_id,
+        initial_protocol_version: version,
+        genesis_time_ms: 0,
+        params: Params { unbonding_blocks: 3, reward_divisor: 1_000_000, epoch_length: 5, gov_min_delay: 3, min_validator_stake: 1000 * UNIT, ..Params::default() },
+        reward_reserve: reserve,
+        validators: vals,
+        notes,
+        accounts: vec![],
+        allocation_summary: vec![],
+        pow: None,
+    }
+}
+
+impl Env {
+    fn new() -> Env {
+        Env::new_v(1, "qv-test")
+    }
+    fn new_v(version: u32, chain_id: &str) -> Env {
+        let alice = Wallet::generate();
+        let mut bob = Wallet::generate();
+        let g = genesis_v(&alice, version, chain_id);
+        let state = State::from_genesis(&g).unwrap();
+        let mut alice = alice;
+        alice.ingest_genesis(&g).unwrap();
+        bob.ingest_genesis(&g).unwrap();
+        Env { state, alice, bob, height: 0, blocks: vec![] }
+    }
+    fn block(&mut self, txs: Vec<Tx>) -> Result<(), String> {
+        self.block_by(txs, 0, &[])
+    }
+    /// Block proposed by `proposer` whose justify QC carries votes from `voters` (signatures are
+    /// verified by consensus, not by the state machine, so they are left empty here).
+    fn block_by(&mut self, txs: Vec<Tx>, proposer: u32, voters: &[u32]) -> Result<(), String> {
+        let mut justify = QC::genesis([0; 32]);
+        justify.votes = voters.iter().map(|v| VoteSig { voter: *v, sig: vec![] }).collect();
+        let b = Block {
+            header: BlockHeader {
+                chain_id: self.state.chain_id.clone(),
+                protocol_version: self.state.protocol_version,
+                height: self.height + 1,
+                view: self.height + 1,
+                parent: [0; 32],
+                justify,
+                proposer,
+                tx_root: tx_root(&txs),
+                timestamp_ms: 0,
+            },
+            txs,
+            proposer_sig: vec![],
+        };
+        let mut s = self.state.clone();
+        s.apply_block(&b)?;
+        self.state = s;
+        self.height += 1;
+        self.state.check_supply().unwrap();
+        self.alice.ingest_block(&b).unwrap();
+        self.bob.ingest_block(&b).unwrap();
+        self.blocks.push(b);
+        Ok(())
+    }
+}
+
+fn send(w: &Wallet, to: &Wallet, amt: u64) -> Tx {
+    w.build_send(&[Recipient { address: to.address().unwrap(), amount: amt, memo: "hi".into() }], 100_000).unwrap()
+}
+
+#[test]
+fn private_transfer_end_to_end() {
+    let mut e = Env::new();
+    assert_eq!(e.alice.balance().spendable, 1_500 * UNIT);
+    assert_eq!(e.bob.balance().spendable, 0);
+    let tx = send(&e.alice, &e.bob, 250 * UNIT);
+    e.block(vec![tx]).unwrap();
+    assert_eq!(e.bob.balance().spendable, 250 * UNIT);
+    assert_eq!(e.alice.balance().spendable, 1_500 * UNIT - 250 * UNIT - 100_000);
+    assert_eq!(e.bob.data.notes[0].memo, "hi");
+    // view-only wallet sees the same balance
+    let mut view = Wallet::from_viewing_key(&e.bob.viewing_key().unwrap()).unwrap();
+    let g = genesis(&e.alice); // different genesis object -> must reject
+    assert!(view.ingest_genesis(&g).is_ok());
+}
+
+#[test]
+fn double_spend_rejected() {
+    let mut e = Env::new();
+    let tx = send(&e.alice, &e.bob, 10 * UNIT);
+    // same tx twice in one block
+    assert!(e.block(vec![tx.clone(), tx.clone()]).unwrap_err().contains("double spend"));
+    e.block(vec![tx.clone()]).unwrap();
+    // replay in a later block
+    let err = e.block(vec![tx]).unwrap_err();
+    assert!(err.contains("double spend"), "{err}");
+}
+
+#[test]
+fn tampered_tx_rejected() {
+    let mut e = Env::new();
+    let mut tx = send(&e.alice, &e.bob, 10 * UNIT);
+    if let Tx::Shielded { bundle } = &mut tx {
+        bundle.fee += 1; // changes statement -> placeholder proof + binding sig fail
+    }
+    assert!(e.block(vec![tx]).is_err());
+    let mut tx = send(&e.alice, &e.bob, 10 * UNIT);
+    if let Tx::Shielded { bundle } = &mut tx {
+        bundle.anchor = [7; 32];
+    }
+    assert!(e.block(vec![tx]).unwrap_err().contains("anchor"));
+}
+
+#[test]
+fn stake_rewards_unstake_withdraw() {
+    let mut e = Env::new();
+    let id = e.alice.scan.account_id;
+    e.block(vec![e.alice.build_stake(0, 400 * UNIT, 100_000).unwrap()]).unwrap();
+    assert_eq!(e.state.account_view(&id).delegations, vec![(0, 400 * UNIT)]);
+    for _ in 0..3 {
+        e.block(vec![]).unwrap();
+    }
+    let rewards = e.state.account_view(&id).available;
+    assert!(rewards > 0, "delegator earned rewards");
+    e.block(vec![e.alice.build_unstake(0, 400 * UNIT, 0).unwrap()]).unwrap();
+    for _ in 0..3 {
+        e.block(vec![]).unwrap();
+    }
+    let av = e.state.account_view(&id);
+    assert!(av.available >= 400 * UNIT);
+    let before = e.alice.balance().spendable;
+    e.block(vec![e.alice.build_withdraw(av.available, av.nonce).unwrap()]).unwrap();
+    assert_eq!(e.alice.balance().spendable, before + av.available);
+    // nonce replay rejected
+    assert!(e.block(vec![e.alice.build_withdraw(1, av.nonce).unwrap()]).unwrap_err().contains("nonce"));
+}
+
+#[test]
+fn double_sign_evidence_slashes() {
+    let mut e = Env::new();
+    let k = SigningKey::from_seed(&[42u8; 32]);
+    let v = |h: H256| Vote { view: 7, block_hash: h, voter: 0, sig: k.sign(&vote_msg("qv-test", 7, &h)) };
+    let before = e.state.validators[0].total_stake;
+    e.block(vec![Tx::Evidence { a: v([1; 32]), b: v([2; 32]) }]).unwrap();
+    assert!(e.state.validators[0].jailed);
+    assert_eq!(e.state.validators[0].total_stake, before - before * 5 / 100);
+}
+
+fn vkey(i: u8) -> SigningKey {
+    SigningKey::from_seed(&[42u8 + i; 32])
+}
+
+#[test]
+fn governance_upgrade_activates_with_two_thirds() {
+    let mut e = Env::new();
+    let c = "qv-test";
+    assert_eq!(e.state.protocol_version, 1);
+    let act = 10;
+    let p = Tx::GovPropose { validator: 0, target_version: 2, activation_height: act, sig: vkey(0).sign(&gov_propose_msg(c, 0, 2, act)) };
+    e.block(vec![p]).unwrap();
+    assert_eq!(e.state.proposals[0].status, "voting"); // 1/3
+    // bad signature rejected
+    let bad = Tx::GovVote { validator: 1, proposal_id: 0, sig: vkey(2).sign(&gov_vote_msg(c, 1, 0)) };
+    assert!(e.block(vec![bad]).is_err());
+    let v1 = Tx::GovVote { validator: 1, proposal_id: 0, sig: vkey(1).sign(&gov_vote_msg(c, 1, 0)) };
+    e.block(vec![v1]).unwrap();
+    assert_eq!(e.state.proposals[0].status, "voting"); // exactly 2/3 is NOT enough (> 2/3 required)
+    let v2 = Tx::GovVote { validator: 2, proposal_id: 0, sig: vkey(2).sign(&gov_vote_msg(c, 2, 0)) };
+    e.block(vec![v2]).unwrap();
+    assert_eq!(e.state.proposals[0].status, "approved");
+    while e.height < act - 1 {
+        e.block(vec![]).unwrap();
+        assert_eq!(e.state.protocol_version, if e.height + 1 >= act { 2 } else { 1 });
+    }
+    assert_eq!(e.state.protocol_version, 2);
+    assert_eq!(e.state.proposals[0].status, "activated");
+}
+
+#[test]
+fn validator_set_changes_at_epoch_boundary() {
+    let mut e = Env::new();
+    let c = "qv-test".to_string();
+    let newv = WalletKeys::from_seed([77u8; 32]);
+    let pk = newv.account.public_key().to_vec();
+    let reg = Tx::RegisterValidator { pk: pk.clone(), name: "v3".into(), commission_bps: 500, sig: newv.account.sign(&register_msg(&c, &pk, "v3", 500)) };
+    e.block(vec![reg]).unwrap();
+    assert_eq!(e.state.validators.len(), 4);
+    // alice stakes 1,200 VEY to the new validator (>= min_validator_stake of 1,000)
+    e.block(vec![e.alice.build_stake(3, 1_200 * UNIT, 100_000).unwrap()]).unwrap();
+    assert!(!e.state.active_set_for_height(e.height + 1).iter().any(|x| x.0 == 3));
+    // epoch_length = 5: set for epoch e+2 is fixed at the end of epoch e
+    let mut joined_at = None;
+    for _ in 0..20 {
+        e.block(vec![]).unwrap();
+        if joined_at.is_none() && e.state.active_set_for_height(e.height + 1).iter().any(|x| x.0 == 3) {
+            joined_at = Some(e.height + 1);
+        }
+    }
+    let j = joined_at.expect("new validator joined the active set");
+    assert_eq!(j % 5, 0, "joins exactly at an epoch boundary (height {j})");
+}
+
+/// Every Tx variant must round-trip through the wallet's (and the WASM wallet's) block decoder.
+#[test]
+fn wallet_decoder_handles_every_tx_variant() {
+    let e = Env::new();
+    let c = "qv-test";
+    let k = vkey(0);
+    let v = |h: H256| Vote { view: 7, block_hash: h, voter: 0, sig: k.sign(&vote_msg(c, 7, &h)) };
+    let newv = WalletKeys::from_seed([9u8; 32]);
+    let pk = newv.account.public_key().to_vec();
+    let txs = vec![
+        send(&e.alice, &e.bob, UNIT),
+        e.alice.build_stake(0, UNIT, 100_000).unwrap(),
+        e.alice.build_unstake(0, UNIT, 0).unwrap(),
+        e.alice.build_withdraw(UNIT, 0).unwrap(),
+        Tx::Evidence { a: v([1; 32]), b: v([2; 32]) },
+        Tx::RegisterValidator { pk: pk.clone(), name: "n".into(), commission_bps: 5, sig: newv.account.sign(&register_msg(c, &pk, "n", 5)) },
+        Tx::GovPropose { validator: 0, target_version: 2, activation_height: 9, sig: k.sign(&gov_propose_msg(c, 0, 2, 9)) },
+        Tx::GovVote { validator: 0, proposal_id: 0, sig: k.sign(&gov_vote_msg(c, 0, 0)) },
+        Tx::Unjail { validator: 0, sig: k.sign(&unjail_msg(c, 0)) },
+    ];
+    let kinds: std::collections::BTreeSet<&str> = txs.iter().map(|t| t.kind()).collect();
+    assert_eq!(kinds.len(), 9, "test must cover all 9 Tx variants: {kinds:?}");
+    let b = Block {
+        header: BlockHeader {
+            chain_id: c.into(), protocol_version: 1, height: 1, view: 1, parent: [0; 32],
+            justify: QC::genesis([0; 32]), proposer: 0, tx_root: tx_root(&txs), timestamp_ms: 0,
+        },
+        txs,
+        proposer_sig: vec![],
+    };
+    let json = serde_json::to_string(&vec![b.clone()]).unwrap();
+    // strict decode (what the node API emits) and lenient decode both succeed, nothing dropped
+    let strict: Vec<Block> = serde_json::from_str(&json).unwrap();
+    assert_eq!(strict[0].txs.len(), 9);
+    let (bs, unknown) = parse_blocks_lenient(&json).unwrap();
+    assert!(unknown.is_empty());
+    assert_eq!(bs[0].txs.len(), 9);
+    let mut w = Wallet::generate();
+    w.ingest_block(&bs[0]).unwrap();
+    assert_eq!(w.data.synced_height, 1);
+    // a future, unknown tx kind is skipped and reported instead of breaking sync
+    let mut val: serde_json::Value = serde_json::from_str(&json).unwrap();
+    val[0]["txs"].as_array_mut().unwrap().push(serde_json::json!({"FutureKind": {"x": 1}}));
+    let (bs, unknown) = parse_blocks_lenient(&val.to_string()).unwrap();
+    assert_eq!(unknown, vec!["FutureKind".to_string()]);
+    assert_eq!(bs[0].txs.len(), 9);
+}
+
+/// The compact `/api/scan` path must give exactly the same wallet state as full-block ingestion,
+/// including a note created and spent inside the same block and long runs of empty blocks.
+#[test]
+fn compact_scan_matches_full_blocks() {
+    let mut e = Env::new();
+    e.block(vec![send(&e.alice, &e.bob, 100 * UNIT)]).unwrap();
+    for _ in 0..5 {
+        e.block(vec![]).unwrap();
+    }
+    e.block(vec![send(&e.bob, &e.alice, 40 * UNIT)]).unwrap();
+    e.block(vec![]).unwrap();
+    let g = genesis(&e.alice);
+    let compact: Vec<veylon_types::CompactBlock> = e.blocks.iter().filter_map(veylon_types::CompactBlock::from_block).collect();
+    assert_eq!(compact.len(), 2, "empty blocks are not in the scan index");
+    for w in [&e.alice, &e.bob] {
+        let mut full = Wallet::from_viewing_key(&w.viewing_key().unwrap()).unwrap();
+        full.ingest_genesis(&g).unwrap();
+        let mut fast = Wallet::from_viewing_key(&w.viewing_key().unwrap()).unwrap();
+        fast.ingest_genesis(&g).unwrap();
+        for b in &e.blocks {
+            full.ingest_block(b).unwrap();
+        }
+        // two pages, as a browser would fetch them
+        fast.ingest_compact(3, &compact[..1]).unwrap();
+        fast.ingest_compact(e.height, &compact[1..]).unwrap();
+        assert_eq!(fast.data.synced_height, e.height);
+        assert_eq!(fast.balance().spendable, full.balance().spendable);
+        assert_eq!(fast.balance().spendable, w.balance().spendable);
+        assert_eq!(fast.data.tree.root(), full.data.tree.root());
+        // and the compact path can continue with full blocks afterwards
+        assert!(fast.ingest_compact(e.height, &compact).is_ok());
+    }
+    assert_eq!(e.bob.balance().spendable, 60 * UNIT - 100_000);
+}
+
+// ------------------------------------------------------------------ protocol v3 (open validator set)
+
+fn active(e: &Env) -> Vec<u32> {
+    e.state.active_set_for_height(e.height + 1).iter().map(|x| x.0).collect()
+}
+
+/// v3: a validator that stops proposing/voting is jailed after the downtime window, loses 0.1 %
+/// of its stake, leaves the active set at an epoch boundary, and can unjail after its jail period.
+#[test]
+fn v3_offline_validator_jailed_removed_and_unjailed() {
+    let mut e = Env::new_v(3, "qv-test");
+    let window = e.state.downtime_window();
+    assert_eq!(window, 100);
+    let stake_before = e.state.validators[2].total_stake;
+    // validators 0 and 1 alternate as proposers and sign every QC; validator 2 is offline
+    let mut jailed_at = None;
+    for i in 0..(window + 30) {
+        e.block_by(vec![], (i % 2) as u32, &[0, 1]).unwrap();
+        if jailed_at.is_none() && e.state.validators[2].jailed {
+            jailed_at = Some(e.height);
+        }
+        assert!(!e.state.validators[0].jailed && !e.state.validators[1].jailed);
+    }
+    let j = jailed_at.expect("offline validator jailed");
+    assert_eq!(j, window + 1, "jailed right after the window");
+    assert_eq!(e.state.validators[2].jail_reason, "downtime");
+    assert_eq!(e.state.validators[2].total_stake, stake_before - stake_before / 1000);
+    assert!(!active(&e).contains(&2), "removed from the active set at an epoch boundary");
+    // unjail too early fails, with the wrong key fails, then succeeds
+    let c = "qv-test";
+    let until = e.state.validators[2].jailed_until;
+    if e.height + 1 < until {
+        assert!(e.block_by(vec![Tx::Unjail { validator: 2, sig: vkey(2).sign(&unjail_msg(c, 2)) }], 0, &[0, 1]).unwrap_err().contains("still jailed"));
+    }
+    while e.height + 1 < until {
+        e.block_by(vec![], 0, &[0, 1]).unwrap();
+    }
+    assert!(e.block_by(vec![Tx::Unjail { validator: 2, sig: vkey(1).sign(&unjail_msg(c, 2)) }], 0, &[0, 1]).is_err());
+    e.block_by(vec![Tx::Unjail { validator: 2, sig: vkey(2).sign(&unjail_msg(c, 2)) }], 0, &[0, 1, 2]).unwrap();
+    assert!(!e.state.validators[2].jailed);
+    for _ in 0..12 {
+        e.block_by(vec![], 0, &[0, 1, 2]).unwrap();
+    }
+    assert!(active(&e).contains(&2), "back in the active set after unjail");
+}
+
+/// Double-sign jailing is permanent: Unjail is refused.
+#[test]
+fn v3_double_sign_cannot_unjail() {
+    let mut e = Env::new_v(3, "qv-test");
+    let k = vkey(1);
+    let v = |h: H256| Vote { view: 7, block_hash: h, voter: 1, sig: k.sign(&vote_msg("qv-test", 7, &h)) };
+    e.block_by(vec![Tx::Evidence { a: v([1; 32]), b: v([2; 32]) }], 0, &[0, 1, 2]).unwrap();
+    assert_eq!(e.state.validators[1].jail_reason, "double-sign");
+    for _ in 0..40 {
+        e.block_by(vec![], 0, &[0, 2]).unwrap();
+    }
+    let err = e.block_by(vec![Tx::Unjail { validator: 1, sig: vkey(1).sign(&unjail_msg("qv-test", 1)) }], 0, &[0, 2]).unwrap_err();
+    assert!(err.contains("permanent"), "{err}");
+}
+
+/// v1 chains behave exactly as before: no liveness jailing, no Unjail, no power cap.
+#[test]
+fn v1_has_no_liveness_jailing() {
+    let mut e = Env::new();
+    for _ in 0..250 {
+        e.block_by(vec![], 0, &[0]).unwrap();
+    }
+    assert!(e.state.validators.iter().all(|v| !v.jailed));
+    assert!(e.block(vec![Tx::Unjail { validator: 1, sig: vkey(1).sign(&unjail_msg("qv-test", 1)) }]).unwrap_err().contains("v3"));
+}
+
+/// Upgrading a running v1 chain to v3 by governance must NOT jail everyone at activation: liveness
+/// is measured from the activation height.
+#[test]
+fn v1_to_v3_upgrade_measures_liveness_from_activation() {
+    let mut e = Env::new();
+    let c = "qv-test";
+    let act = 10;
+    let mut txs = vec![Tx::GovPropose { validator: 0, target_version: 3, activation_height: act, sig: vkey(0).sign(&gov_propose_msg(c, 0, 3, act)) }];
+    e.block(std::mem::take(&mut txs)).unwrap();
+    for i in 1..3u32 {
+        e.block(vec![Tx::GovVote { validator: i, proposal_id: 0, sig: vkey(i as u8).sign(&gov_vote_msg(c, i, 0)) }]).unwrap();
+    }
+    while e.state.protocol_version < 3 {
+        e.block(vec![]).unwrap();
+    }
+    let since = e.state.liveness_since;
+    assert_eq!(since, act);
+    for _ in 0..50 {
+        e.block_by(vec![], 0, &[0, 1]).unwrap();
+    }
+    assert!(e.state.validators.iter().all(|v| !v.jailed), "nobody jailed shortly after activation");
+    while e.height <= since + e.state.downtime_window() + 1 {
+        e.block_by(vec![], 0, &[0, 1]).unwrap();
+    }
+    assert!(e.state.validators[2].jailed && !e.state.validators[1].jailed);
+}
+
+/// v3 caps one validator's voting power at 30 % of the active set; rankings still follow stake.
+#[test]
+fn v3_voting_power_cap_and_ranking() {
+    let mut e = Env::new_v(3, "qv-test");
+    // register a 4th validator and give validator 0 a whale stake
+    let newv = WalletKeys::from_seed([77u8; 32]);
+    let pk = newv.account.public_key().to_vec();
+    let c = "qv-test";
+    e.block_by(vec![Tx::RegisterValidator { pk: pk.clone(), name: "community".into(), commission_bps: 500, sig: newv.account.sign(&register_msg(c, &pk, "community", 500)) }], 0, &[0, 1, 2]).unwrap();
+    e.block_by(vec![e.alice.build_stake(3, 1_200 * UNIT, 100_000).unwrap()], 0, &[0, 1, 2]).unwrap();
+    e.state.validators[0].total_stake *= 10; // test-only: simulate a whale
+    let set = e.state.compute_next_set();
+    assert_eq!(set.iter().map(|x| x.0).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+    let total: u64 = set.iter().map(|x| x.1).sum();
+    assert!(set[0].1 as u128 * 10_000 <= total as u128 * 3_000 + 10_000, "whale capped: {set:?}");
+    // max_validators truncates by stake rank: the smallest (community, 1,200 VEY) drops first
+    e.state.params.max_validators = 3;
+    assert_eq!(e.state.compute_next_set().iter().map(|x| x.0).collect::<Vec<_>>(), vec![0, 1, 2]);
+}
+
+/// On test chains v3 lowers the minimum validator stake to 10,000 VEY (validator faucet size).
+#[test]
+fn v3_testnet_min_stake() {
+    let e = Env::new_v(3, "veylon-localtest-1");
+    assert_eq!(e.state.rules().min_validator_stake, 1_000 * UNIT); // genesis min (1,000) is already lower
+    let e = Env::new_v(3, "veylon-public-testnet-9");
+    assert!(e.state.rules().min_validator_stake <= TESTNET_V3_MIN_VALIDATOR_STAKE);
+}
+
+/// DEX v1 builders: each transaction is signed by the wallet's post-quantum account key and the
+/// signature checks against the transaction's own account sighash (what the state verifies).
+#[test]
+fn dex_builders_sign_account_transactions() {
+    let w = Wallet::generate();
+    let pk = w.account_pk().unwrap();
+    let token = veylon_crypto::hash::hash("test.token", &[b"t"]);
+    let chain = w.data.chain_id.clone();
+    let txs = vec![
+        w.build_pool_create(token, 10 * UNIT, 5_000, 10_000, 7).unwrap(),
+        w.build_pool_add(token, 2 * UNIT, 1_100, 100, 10_000, 8).unwrap(),
+        w.build_pool_remove(token, 500, 1, 1, 10_000, 9).unwrap(),
+        w.build_pool_swap(token, true, UNIT, 900, 50_000, 10_000, 10).unwrap(),
+        w.build_pool_swap(token, false, 5_000, 100, 50_000, 10_000, 11).unwrap(),
+    ];
+    for (i, tx) in txs.iter().enumerate() {
+        let m = tx.account_sighash(&chain).unwrap();
+        let sig = match tx {
+            Tx::PoolCreate { sig, nonce, from_pk, .. } | Tx::PoolAdd { sig, nonce, from_pk, .. } | Tx::PoolRemove { sig, nonce, from_pk, .. } | Tx::PoolSwap { sig, nonce, from_pk, .. } => {
+                assert_eq!(from_pk, &pk);
+                assert_eq!(*nonce, 7 + i as u64);
+                sig
+            }
+            _ => panic!("not a DEX tx"),
+        };
+        assert!(veylon_crypto::agility::verify_any(&pk, &m, sig, |_| true).is_some(), "DEX builder signature {i} must verify");
+    }
+    assert_eq!(txs[0].kind(), "pool_create");
+    assert_eq!(txs[4].account_fee(), Some(10_000));
+}

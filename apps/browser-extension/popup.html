@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-network="mainnet">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Veylon Status &amp; HoloGate</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div id="ext-testnet-pill" class="testnet-pill" role="status">
+    <span class="pill-dot"></span>
+    <span>TESTNET MODE · Test tVEY · No Real Value</span>
+    <button type="button" id="btn-exit-dev" class="exit-dev">Exit Developer Mode</button>
+  </div>
+
+  <header class="hdr">
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="Veylon" width="26" height="26">
+      <div>
+        <div class="brand-name">Veylon</div>
+        <div class="brand-sub">v3.0.9 · Post-Quantum L1</div>
+      </div>
+    </div>
+    <div class="net-seg" role="group" aria-label="Network">
+      <button type="button" id="btn-net-mainnet" class="active">Mainnet</button>
+      <button type="button" id="btn-net-testnet" title="Developer Mode switches to Testnet (tVEY) only">Developer Mode</button>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="card">
+      <div class="card-head">
+        <span class="label">Wallet</span>
+        <span class="badge">Keys stay in the wallet</span>
+      </div>
+      <div class="sub-line">This extension never creates or holds keys. Your keys live in the Veylon wallet (post-quantum ML-DSA-65) on your device.</div>
+      <div class="row actions">
+        <button type="button" id="btn-open-wallet" class="btn">Open wallet</button>
+      </div>
+      <div id="wallet-msg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="label">Live Protocol Transparency</span>
+        <button type="button" id="btn-refresh-net" class="link-btn">Refresh</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="k">Block</div><div id="st-height" class="v">--</div></div>
+        <div class="stat"><div class="k">Peers</div><div id="st-peers" class="v">--</div></div>
+        <div class="stat"><div class="k">Treasury</div><div id="st-treasury" class="v">--</div></div>
+        <div class="stat"><div class="k">Price</div><div id="st-oracle" class="v">--</div></div>
+      </div>
+      <div id="st-meta" class="sub-line">Connecting via VeylonMesh...</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><span class="label">.vey HoloGate &amp; address check</span></div>
+      <div class="row">
+        <input type="text" id="hologate-input" placeholder="Enter domain (e.g. brand.vey)" autocomplete="off" spellcheck="false">
+        <button type="button" id="btn-hologate-go" class="btn sec">Open</button>
+      </div>
+      <div class="row mt">
+        <input type="text" id="omnilens-input" placeholder="Paste an address to see which key type it uses" autocomplete="off" spellcheck="false">
+        <button type="button" id="btn-omnilens-scan" class="btn sec">Scan</button>
+      </div>
+      <div id="tool-msg" class="msg"></div>
+    </section>
+
+    <section class="launch-grid">
+      <button type="button" id="btn-open-launchpad" class="launch-btn accent">Launchpad (test)</button>
+      <button type="button" id="btn-open-superapp" class="launch-btn">SuperApp</button>
+      <button type="button" id="btn-open-veilos" class="launch-btn">VeilOS</button>
+      <button type="button" id="btn-open-market" class="launch-btn">Market (test)</button>
+      <button type="button" id="btn-open-tools" class="launch-btn">Tools</button>
+      <button type="button" id="btn-open-explorer" class="launch-btn">Explorer</button>
+    </section>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

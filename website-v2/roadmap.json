@@ -1,0 +1,20 @@
+{
+  "updated": "2026-12-14",
+  "milestones": [
+    {"id": "mainnet", "icon": "chain", "title": "Mainnet", "done": true, "link": "explorer.html",
+     "note": "Live since 12 December 2026. Anyone can mine. No premine, no token sale."},
+    {"id": "names", "icon": "name", "title": "Names", "done": false, "live": "handles", "link": "wallet/#domains",
+     "note": ".vey domains are live. Short names like vey1@name are live since block 10,080.",
+     "doneNote": ".vey domains and short names like vey1@name are live."},
+    {"id": "vey-sites", "icon": "globe", "title": ".vey websites", "done": false, "build": true, "link": "roadmap.html",
+     "note": "In development: technology to open websites by their .vey name, with the network itself serving them. Testnet first; not available yet."},
+    {"id": "community", "icon": "nodes", "title": "Community nodes", "done": false, "link": "operators.html",
+     "note": "A second public seed and nodes run by the community."},
+    {"id": "l2", "icon": "layers", "title": "L2 testnet", "done": false, "link": "technology.html",
+     "note": "A second layer for more, cheaper transactions. Testnet first."},
+    {"id": "audit", "icon": "shield", "title": "External audit", "done": false, "link": "review.html",
+     "note": "A review by an independent security firm."},
+    {"id": "dex", "icon": "swap", "title": "DEX", "done": false, "link": "dex.html",
+     "note": "Swaps and pools. Testnet code only; not on mainnet."}
+  ]
+}

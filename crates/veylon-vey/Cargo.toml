@@ -1,0 +1,22 @@
+[package]
+name = "veylon-vey"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Websites on .vey names: signed site records, holographic fragments and resolver answers, verified by the reader"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+# the fragment coder reads a clock through `instant`; in the browser it needs this feature
+instant = { version = "0.1", features = ["wasm-bindgen"] }

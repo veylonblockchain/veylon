@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Veylon Blockchain: post-quantum Layer 1 with holographic storage</title><meta name="description" content="A post-quantum Layer 1 blockchain with holographic storage that anyone can mine, with no premine. Mainnet live since 12 December 2026. No premine, no token sale."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Veylon Blockchain: post-quantum Layer 1"><meta property="og:description" content="Post-quantum signatures from the first block, holographic storage, mined by anyone, no premine."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.14"><link rel="stylesheet" href="./assets/home.css"><noscript><style>.orbbox{background:url(assets/veylon-orb-art.webp) center/contain no-repeat}.olink{display:none}</style></noscript><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body class="has-bigsearch">
+<main class="wrap">
+<div id="vey-transparency-mount"></div>
+<div class="intro">
+ <h1>A <span class="grad">post-quantum</span> blockchain anyone can mine.</h1>
+ <p class="lead">Mainnet is live. No premine, no token sale.</p>
+ <div class="row simple-only"><a class="btn big" id="cta-dl" href="download.html">Download Veylon</a><a class="btn sec big" href="wallet/">Open web wallet</a></div>
+ <p class="small mut simple-only" id="cta-note"></p>
+ <p class="badge-row"><a class="aibadge" href="review.html"><i>&#10003;</i>AI-audited weekly</a></p>
+ <div class="adv"><pre>curl -s http://127.0.0.1:9545/api/status            # REST (your own mainnet node)
+curl -s -X POST http://127.0.0.1:9545/rpc -d '{"jsonrpc":"2.0","id":1,"method":"veylon_status"}'   # JSON-RPC 2.0
+curl -s https://&lt;this-site&gt;/agent.json              # AI-agent discovery (read-only + signed-tx submit)</pre>
+ <div class="row"><a class="btn" href="download.html">Binaries &amp; checksums</a><a class="btn sec" href="docs.html#api">API reference</a><a class="btn sec" href="agent.json">agent.json</a></div></div>
+</div>
+
+<section class="orbsec" aria-label="What you can do with Veylon">
+ <div class="orbbox" id="orbbox">
+  <canvas id="orb" role="img" aria-label="Veylon orb: a glass sphere with a turning four-dimensional cube and the veiled V inside"></canvas>
+  <a class="olink" data-lon="0" data-lat="42" href="wallet/">Wallet</a>
+  <a class="olink" data-lon="60" data-lat="-40" href="pool.html" id="o-mine">Mine</a>
+  <a class="olink" data-lon="120" data-lat="30" href="operators.html">Node</a>
+  <a class="olink" data-lon="180" data-lat="-34" href="explorer.html">Explorer</a>
+  <a class="olink" data-lon="240" data-lat="40" href="wallet/#domains">Names</a>
+  <a class="olink" data-lon="300" data-lat="-30" href="storage.html">Upload <small>soon</small></a>
+ </div>
+ <p class="legend">Swipe or drag to turn it &middot; tap a name to open it<br><span>bright points: connected nodes</span> <span>ring: a new block</span></p>
+</section>
+
+<section id="join" aria-label="Join in"><div class="sec-h"><h2>Join in</h2></div><div class="join">
+ <a class="card" href="operators.html"><span class="ji" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg></span><b>Run a node</b><span>Help make Veylon more decentralised. Your computer keeps and checks the chain.</span><em>Start &rarr;</em></a>
+ <a class="card" href="wallet/#domains"><span class="ji" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5.5a2.5 2.5 0 005 0V12a9 9 0 10-3.5 7.1"/></svg></span><b>Claim your name</b><span><code>vey1@yourname</code>, a short address people can type. <i class="st" id="name-state">Live since block 10,080.</i></span><em>Get a name &rarr;</em></a>
+ <a class="card" href="wallet/mine.html"><span class="ji" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M13 7l-3 5h4l-3 5"/></svg></span><b>Mine from your phone</b><span>Light mining right in the wallet, while the screen stays on.</span><em>Try it &rarr;</em></a>
+ <div class="card"><span class="ji" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 4L3 11l5 2 2 6 3-4 5 4 3-15zM8 13l9-6-7 8"/></svg></span><b>Community <span class="pill">soon</span></b><span>A Telegram group for miners, node runners and curious people is planned.</span></div>
+</div></section>
+
+<section id="roadmap"><div class="sec-h"><h2>Where we are</h2><a class="small" href="roadmap.html">Roadmap</a></div><div id="road"></div></section>
+
+<section id="live-doors" aria-label="Nodes now">
+ <div class="sec-h"><h2>Nodes now</h2><span class="pill">live</span></div>
+ <div id="vey-live-doors"></div>
+</section>
+
+<section class="live" id="live">
+ <div class="sec-h"><h2>Live from the chain</h2><span class="pill" id="net-pill">checking</span></div>
+ <form class="bigsearch" action="explorer.html" role="search"><input name="q" type="search" placeholder="Search the chain" aria-label="Search the chain" autocomplete="off" spellcheck="false"><button class="btn">Search</button></form>
+ <div class="kpi">
+  <div><b id="k-h">&ndash;</b><span>Block height</span></div><div><b id="k-age">&ndash;</b><span>Since the last block</span></div><div><b id="k-avg">&ndash;</b><span>Average block time (last 30)</span></div><div><b id="k-mined">&ndash;</b><span>Mined so far</span></div>
+ </div>
+ <p class="notice small" id="net-idle" style="margin:10px 0 0" hidden></p>
+ <div class="tbl" style="margin-top:10px"><table id="blk"><thead><tr><th>Block</th><th>Age</th><th>Txs</th><th class="c-h">Hash</th></tr></thead><tbody><tr><td colspan="4" class="mut">Loading the latest blocks&hellip;</td></tr></tbody></table></div>
+ <p class="small mut" id="net-msg"></p>
+</section>
+
+<section><h2>Why it is different</h2><div class="grid">
+ <div class="card"><h3>Post-quantum from block one</h3><p class="mut">Signatures and encryption chosen to resist future quantum computers (ML-DSA-65, ML-KEM-768).</p><a href="technology.html">Technology</a></div>
+ <div class="card"><h3>Mined by anyone</h3><p class="mut">1 billion VEY at most, all of it mined. Ordinary computers can take part. No dev fee, no admin keys.</p><a href="pool.html">Start mining</a></div>
+ <div class="card"><h3>80-byte holographic storage</h3><p class="mut">4-of-6 Reed-Solomon chain history plus VeilOS encrypted files (1 GB+ anchored in strictly 80 bytes on L1).</p><a href="holographic.html">How it works</a></div>
+ <div class="card"><h3>VeilOS &amp; 12-chain tools <span class="pill warn">demo / library</span></h3><p class="mut">Address scanner and notarization tools work in the browser. Cross-chain swaps are a design: no relayer or bridge is running yet.</p><a href="compare.html">Compare chains</a> &middot; <a href="veilos/">Open VeilOS</a> &middot; <a href="launchpad.html">Veylon Launchpad</a></div>
+</div></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script src="./assets/orb3d.js"></script>
+<script src="./assets/roadmap.js"></script>
+<script>veyHeader('home.html'); veyFooter(); veyRoadmap(document.getElementById('road'), {compact: true}); veyRenderLiveDoors(document.getElementById('vey-live-doors'));</script>
+<script src="./assets/home.js"></script>
+<script src="./assets/veylon-mesh.js" defer></script>
+<script src="./assets/transparency.js?v=3.0.14" defer></script>
+</body></html>

@@ -1,0 +1,6 @@
+# Signed release files must stay byte-exact (a CRLF conversion breaks the ML-DSA-65 signature)
+website-v2/downloads/* -text
+*.mldsa65.sig -text
+SHA256SUMS*.txt -text
+release-manifest.json -text
+*.sh text eol=lf

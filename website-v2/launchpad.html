@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://veylon-gcp.fthelper.app https://veylon-gcp.fthelper.app/testnet; connect-src 'self' https://veylon-gcp.fthelper.app https://veylon-gcp.fthelper.app/testnet http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'">
+  <title>Veylon Launchpad — Post-Quantum L2 Token Arena &amp; Custom Token Studio</title>
+  <meta name="description" content="Launch Fair-Launch Bonding Curve tokens or Custom Utility tokens on Veylon L2 with 80-byte L1 birth anchors, 60s anti-sniper protection, 0% rug-code, and 60/40 node &amp; treasury economics.">
+  <meta name="theme-color" content="#0a0714">
+  <link rel="icon" type="image/png" href="./assets/logo-192.png">
+  <link rel="apple-touch-icon" href="./assets/logo-512.png">
+  <link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.14">
+  <link rel="stylesheet" href="./assets/launchpad.css">
+</head>
+<body class="lp-body">
+  <header id="vey-header"></header>
+
+  <main class="lp-wrap">
+    <div id="vey-transparency-mount"></div>
+
+    <!-- HERO ARENA -->
+    <section class="lp-hero" aria-label="Veylon Launchpad Hero">
+      <div class="lp-hero-brand">
+        <img src="./assets/logo-512.png" alt="Veylon Official Logo" class="lp-hero-logo" width="68" height="68">
+        <div>
+          <div class="lp-hero-kicker">
+            <span class="lp-live-dot"></span>
+            <span>VEYLON L2 TOKEN ARENA &middot; 80-BYTE L1 ANCHOR</span>
+          </div>
+          <h1>Veylon Launchpad</h1>
+          <p>Test arena for token launches: bonding curves, anti-sniper cap and fee-split design. Runs on the test network with test coins that have no value. On the main network this page is a read-only preview.</p>
+          <p><b>Real launch on the test network (wallet, 3.0.13):</b> open the wallet with a test node, tab <b>Launch</b>. Step 1 choose L1 (L2 tokens are design only, not built). Step 2 create the token (0.1 VEY: 0.05 to the Genesis Treasury, 0.05 to the miner, nothing burned). Step 3 list it on the DEX pool. Tab <b>Offline</b> lets you collect VEY with cheques without a network. Two separate transactions, not atomic; liquidity lock and token purses are not built yet. Nothing here runs on mainnet.</p>
+        </div>
+      </div>
+      <div class="lp-hero-actions">
+        <button type="button" class="lp-btn lp-btn-primary lp-btn-lg" id="lp-open-create">+ Launch Token (30s)</button>
+        <div class="lp-wallet-pill">
+          <label for="lp-wallet-input">Active Wallet</label>
+          <input type="text" id="lp-wallet-input" placeholder="vey1youraddress..." autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+    </section>
+
+    <!-- LIVE PULSE TICKER -->
+    <section class="lp-pulse" aria-label="Live Launchpad Activity">
+      <span class="lp-pulse-label">LIVE PULSE</span>
+      <div class="lp-pulse-track" id="lp-pulse-track">
+        <span class="lp-pulse-empty">Listening to live L2 Launchpad events on active node...</span>
+      </div>
+    </section>
+
+    <!-- STATS + KING OF THE VEIL -->
+    <section class="lp-top-grid">
+      <article class="lp-king-card" id="lp-king-card">
+        <div class="lp-king-head">
+          <span class="lp-king-badge">&#x1F451; KING OF THE VEIL</span>
+          <span class="lp-king-sub">Highest active bonding curve progress</span>
+        </div>
+        <div id="lp-king-body" class="lp-king-body">
+          <div class="lp-king-empty">
+            <strong>Crown is Open!</strong>
+            <p>Launch a Fair Launch token and make the first trade to claim the King of the Veil spotlight.</p>
+          </div>
+        </div>
+      </article>
+
+      <aside class="lp-stats-grid" aria-label="Launchpad Metrics">
+        <div class="lp-stat-tile">
+          <span>Launched Tokens</span>
+          <strong id="lp-stat-tokens">0</strong>
+        </div>
+        <div class="lp-stat-tile">
+          <span>Graduated &amp; LP Locked</span>
+          <strong id="lp-stat-grad">0</strong>
+        </div>
+        <div class="lp-stat-tile">
+          <span>Total Volume</span>
+          <strong id="lp-stat-vol">0.00 VEY</strong>
+        </div>
+        <div class="lp-stat-tile">
+          <span>60% Nodes / 40% Treasury (proposal, not decided)</span>
+          <strong id="lp-stat-fees">0.00 / 0.00 VEY</strong>
+        </div>
+      </aside>
+    </section>
+
+    <!-- FILTER & DISCOVERY TOOLBAR -->
+    <section class="lp-toolbar" aria-label="Browse and Filter Tokens">
+      <div class="lp-search-wrap">
+        <input type="search" id="lp-search" placeholder="Search by name, ticker, or .vey domain..." autocomplete="off">
+      </div>
+      <div class="lp-pills" id="lp-cat-pills" role="group" aria-label="Category Filter">
+        <button type="button" class="lp-pill active" data-cat="all">All</button>
+        <button type="button" class="lp-pill" data-cat="Meme">Meme</button>
+        <button type="button" class="lp-pill" data-cat="Community">Community</button>
+        <button type="button" class="lp-pill" data-cat="Utility">Utility</button>
+        <button type="button" class="lp-pill" data-cat="Game">Game</button>
+        <button type="button" class="lp-pill" data-cat="AI Agent">AI Agent</button>
+      </div>
+      <div class="lp-toolbar-right">
+        <select id="lp-mode-filter" aria-label="Filter by launch mode">
+          <option value="all">All Modes</option>
+          <option value="bonding_curve">Fair Launch / Curve</option>
+          <option value="direct">Direct Utility</option>
+        </select>
+        <div class="lp-sort-tabs" id="lp-sort-tabs" role="tablist" aria-label="Sort tokens">
+          <button type="button" class="lp-sort active" data-sort="trending">Trending</button>
+          <button type="button" class="lp-sort" data-sort="newest">Newest</button>
+          <button type="button" class="lp-sort" data-sort="near_graduation">Near Graduation</button>
+          <button type="button" class="lp-sort" data-sort="graduated">Graduated</button>
+        </div>
+        <button type="button" class="lp-btn lp-btn-ghost" id="lp-refresh-btn">Refresh</button>
+      </div>
+    </section>
+
+    <!-- TOKEN ARENA GRID -->
+    <section id="lp-grid" class="lp-grid" aria-live="polite"></section>
+  </main>
+
+  <!-- 1-CLICK TOKEN CREATION MODAL (FAIR LAUNCH + CUSTOM STUDIO) -->
+  <div class="lp-modal-backdrop" id="lp-create-modal" hidden role="dialog" aria-modal="true" aria-labelledby="lp-create-title">
+    <div class="lp-modal lp-modal-create">
+      <div class="lp-modal-head">
+        <div class="lp-modal-title-row">
+          <img src="./assets/logo-192.png" alt="Veylon" width="28" height="28">
+          <h2 id="lp-create-title">Launch a VeyToken on L2</h2>
+        </div>
+        <button type="button" class="lp-icon-btn" id="lp-create-close" aria-label="Close modal">&times;</button>
+      </div>
+
+      <!-- TWO LAUNCH MODES -->
+      <div class="lp-mode-switch" role="tablist" aria-label="Token Launch Template">
+        <button type="button" class="lp-mode-tab active" data-template="fair" id="lp-tpl-fair">
+          <strong>&#x26A1; Fair Launch (Pump Mode)</strong>
+          <span>Bonding curve &middot; Fixed supply &middot; 60s Anti-Sniper</span>
+        </button>
+        <button type="button" class="lp-mode-tab" data-template="custom" id="lp-tpl-custom">
+          <strong>&#x1F6E0;&#xFE0F; Custom Token Studio (Pro)</strong>
+          <span>Custom supply &middot; Decimals &middot; Mintable / Burnable / Direct</span>
+        </button>
+      </div>
+
+      <form id="lp-create-form" class="lp-form">
+        <div class="lp-form-row-2">
+          <label class="lp-field">
+            <span>Token Name *</span>
+            <input type="text" id="lp-in-name" required minlength="2" maxlength="48" placeholder="e.g. Quantum Cat">
+          </label>
+          <label class="lp-field">
+            <span>Ticker * (2-12 chars)</span>
+            <input type="text" id="lp-in-ticker" required minlength="2" maxlength="12" placeholder="e.g. QCAT">
+          </label>
+        </div>
+
+        <div class="lp-form-row-2">
+          <label class="lp-field">
+            <span>Category</span>
+            <select id="lp-in-category">
+              <option value="Meme">Meme</option>
+              <option value="Community">Community</option>
+              <option value="Utility">Utility</option>
+              <option value="Game">Game</option>
+              <option value="AI Agent">AI Agent</option>
+            </select>
+          </label>
+          <label class="lp-field">
+            <span>Icon / Emoji</span>
+            <div class="lp-emoji-row">
+              <input type="text" id="lp-in-emoji" maxlength="4" value="&#x1F680;" aria-label="Token emoji">
+              <div class="lp-emoji-picks" id="lp-emoji-picks">
+                <button type="button" data-em="&#x1F680;">&#x1F680;</button>
+                <button type="button" data-em="&#x1F431;">&#x1F431;</button>
+                <button type="button" data-em="&#x1F916;">&#x1F916;</button>
+                <button type="button" data-em="&#x1F3AE;">&#x1F3AE;</button>
+                <button type="button" data-em="&#x1FA99;">&#x1FA99;</button>
+                <button type="button" data-em="&#x26A1;">&#x26A1;</button>
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <label class="lp-field">
+          <span>Description</span>
+          <textarea id="lp-in-desc" rows="2" maxlength="400" placeholder="What makes this token fun, useful, or unstoppable?"></textarea>
+        </label>
+
+        <!-- FAIR LAUNCH SUPPLY ROW -->
+        <div class="lp-form-row-2" id="lp-fair-fields">
+          <label class="lp-field">
+            <span>Fixed Total Supply</span>
+            <input type="number" id="lp-in-fair-supply" value="1000000000" min="1" max="1000000000000000" step="any">
+          </label>
+          <label class="lp-field">
+            <span>Optional Initial Buy (VEY)</span>
+            <input type="number" id="lp-in-init-buy" value="0" min="0" max="10" step="0.1">
+          </label>
+        </div>
+        <label class="lp-toggle-card" id="lp-fair-burn-wrap">
+          <span class="lp-toggle-copy">
+            <strong class="lp-toggle-title">&#x1F525; Burnable</strong>
+            <small class="lp-toggle-sub">Allow holders to burn their own tokens</small>
+          </span>
+          <input type="checkbox" class="lp-switch" id="lp-in-fair-burnable" checked>
+        </label>
+
+        <!-- CUSTOM TOKEN STUDIO PRO FIELDS -->
+        <div id="lp-custom-fields" hidden>
+          <div class="lp-form-row-2">
+            <label class="lp-field">
+              <span>Custom Total Supply (1 to 1e15) *</span>
+              <input type="number" id="lp-in-custom-supply" value="21000000" min="1" max="1000000000000000" step="any">
+            </label>
+            <label class="lp-field">
+              <span>Decimals</span>
+              <select id="lp-in-decimals">
+                <option value="0">0 (Whole units)</option>
+                <option value="2">2 (Cents / Credits)</option>
+                <option value="6" selected>6 (Standard)</option>
+                <option value="8">8 (Bitcoin-style)</option>
+                <option value="9">9 (High precision)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="lp-form-row-2">
+            <label class="lp-field">
+              <span>Launch Mode</span>
+              <select id="lp-in-launch-mode">
+                <option value="bonding_curve">Bonding Curve (80% curve / 20% LP)</option>
+                <option value="direct">Direct Utility Issuance (100% to Creator)</option>
+              </select>
+            </label>
+            <label class="lp-field" id="lp-max-supply-wrap" hidden>
+              <span>Max Supply Cap (Optional)</span>
+              <input type="number" id="lp-in-max-supply" min="1" max="1000000000000000" step="any" placeholder="Leave blank for uncapped">
+            </label>
+          </div>
+
+          <div class="lp-checks-row">
+            <label class="lp-toggle-card">
+              <span class="lp-toggle-copy">
+                <strong class="lp-toggle-title">&#x26A1; Mintable</strong>
+                <small class="lp-toggle-sub">Creator can mint more (badge shown transparently)</small>
+              </span>
+              <input type="checkbox" class="lp-switch" id="lp-in-mintable">
+            </label>
+            <label class="lp-toggle-card">
+              <span class="lp-toggle-copy">
+                <strong class="lp-toggle-title">&#x1F525; Burnable</strong>
+                <small class="lp-toggle-sub">Allow holders to burn their own tokens</small>
+              </span>
+              <input type="checkbox" class="lp-switch" id="lp-in-custom-burnable" checked>
+            </label>
+          </div>
+        </div>
+
+        <!-- LIVE PREVIEW & GUARANTEE BOX -->
+        <div class="lp-preview-box">
+          <div class="lp-preview-row">
+            <span>Auto-Reserved HoloGate Domain:</span>
+            <strong id="lp-preview-domain">qcat.vey</strong>
+          </div>
+          <div class="lp-preview-badges" id="lp-preview-badges">
+            <span class="lp-badge lp-b-safe">&#x1F6E1;&#xFE0F; Fixed &middot; 0% Rug-Code</span>
+            <span class="lp-badge lp-b-burn">&#x1F525; Burnable</span>
+            <span class="lp-badge lp-b-info">60s Anti-Sniper (2% Cap)</span>
+            <span class="lp-badge lp-b-info">80B L1 Birth Anchor</span>
+          </div>
+        </div>
+
+        <div class="lp-form-msg" id="lp-create-msg" role="status"></div>
+
+        <div class="lp-modal-foot">
+          <button type="button" class="lp-btn lp-btn-ghost" id="lp-create-cancel">Cancel</button>
+          <button type="submit" class="lp-btn lp-btn-primary" id="lp-create-submit">Launch Token Now</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- TOKEN DETAIL & TRADE MODAL -->
+  <div class="lp-modal-backdrop" id="lp-detail-modal" hidden role="dialog" aria-modal="true" aria-labelledby="lp-det-name">
+    <div class="lp-modal lp-modal-detail">
+      <div class="lp-modal-head">
+        <div class="lp-det-title-wrap">
+          <span class="lp-det-emoji" id="lp-det-emoji">&#x1F680;</span>
+          <div>
+            <div class="lp-det-name-line">
+              <h2 id="lp-det-name">Token Name</h2>
+              <span class="lp-det-ticker" id="lp-det-ticker">$TKR</span>
+              <span class="lp-badge lp-b-cat" id="lp-det-cat">Meme</span>
+            </div>
+            <div class="lp-det-badges" id="lp-det-badges"></div>
+          </div>
+        </div>
+        <button type="button" class="lp-icon-btn" id="lp-det-close" aria-label="Close detail modal">&times;</button>
+      </div>
+
+      <div class="lp-det-layout">
+        <!-- LEFT COLUMN: CHART + PROGRESS + COMMUNITY -->
+        <div class="lp-det-main">
+          <p class="lp-det-desc" id="lp-det-desc"></p>
+
+          <!-- BONDING CURVE PROGRESS & LIVE SVG CHART -->
+          <div class="lp-det-curve-box" id="lp-det-curve-box">
+            <div class="lp-curve-meta">
+              <div>
+                <span class="lp-muted">Live Price</span>
+                <strong id="lp-det-price">0.00000050 VEY</strong>
+              </div>
+              <div>
+                <span class="lp-muted">Market Cap</span>
+                <strong id="lp-det-mcap">500.00 VEY</strong>
+              </div>
+              <div>
+                <span class="lp-muted">Curve Reserve</span>
+                <strong id="lp-det-reserve">0.00 / 1,000 VEY</strong>
+              </div>
+              <div>
+                <span class="lp-muted">Stage</span>
+                <strong id="lp-det-milestone">New</strong>
+              </div>
+            </div>
+
+            <div class="lp-progress-wrap">
+              <div class="lp-progress-bar">
+                <div class="lp-progress-fill" id="lp-det-progress-fill"></div>
+              </div>
+              <div class="lp-progress-labels">
+                <span id="lp-det-progress-pct">0.0% to Graduation</span>
+                <span>1,000 VEY = Locked LP + 2% Creator Bonus</span>
+              </div>
+            </div>
+
+            <div class="lp-chart-wrap" id="lp-det-chart" aria-label="Live Bonding Curve Price Chart"></div>
+          </div>
+
+          <!-- QUICK LINKS -->
+          <div class="lp-det-links">
+            <a class="lp-btn lp-btn-ghost lp-btn-sm" id="lp-det-domain-link" href="./tools.html" target="_blank" rel="noopener">Open .vey HoloGate</a>
+            <button type="button" class="lp-btn lp-btn-ghost lp-btn-sm" id="lp-det-share-btn">Copy Share Link</button>
+          </div>
+
+          <!-- COMMUNITY TABS: COMMENTS / TRADES / HOLDERS -->
+          <div class="lp-subtabs" id="lp-det-subtabs">
+            <button type="button" class="lp-subtab active" data-sub="comments">Community (<span id="lp-cnt-cmt">0</span>)</button>
+            <button type="button" class="lp-subtab" data-sub="trades">Activity (<span id="lp-cnt-trd">0</span>)</button>
+            <button type="button" class="lp-subtab" data-sub="holders">Holders (<span id="lp-cnt-hld">0</span>)</button>
+          </div>
+
+          <div class="lp-subpanel" id="lp-sub-comments">
+            <form id="lp-cmt-form" class="lp-cmt-form">
+              <input type="text" id="lp-cmt-input" maxlength="280" placeholder="Say something to the community..." required>
+              <button type="submit" class="lp-btn lp-btn-primary lp-btn-sm">Post</button>
+            </form>
+            <div class="lp-list" id="lp-cmt-list"></div>
+          </div>
+
+          <div class="lp-subpanel" id="lp-sub-trades" hidden>
+            <div class="lp-list" id="lp-trd-list"></div>
+          </div>
+
+          <div class="lp-subpanel" id="lp-sub-holders" hidden>
+            <div class="lp-list" id="lp-hld-list"></div>
+          </div>
+
+          <!-- TECHNICAL DETAILS (COLLAPSED BY DEFAULT) -->
+          <details class="lp-tech-details">
+            <summary>Technical Details (80-Byte L1 Anchor &amp; Curve Reserves)</summary>
+            <div class="lp-tech-grid" id="lp-det-tech"></div>
+          </details>
+        </div>
+
+        <!-- RIGHT COLUMN: 1-CLICK TRADE / MINT / BURN PANEL -->
+        <aside class="lp-det-side">
+          <div class="lp-trade-card" id="lp-trade-card">
+            <div class="lp-sniper-banner" id="lp-det-sniper" hidden></div>
+
+            <div class="lp-side-toggle" id="lp-side-toggle">
+              <button type="button" class="lp-side-btn buy active" data-side="buy">Buy</button>
+              <button type="button" class="lp-side-btn sell" data-side="sell">Sell</button>
+            </div>
+
+            <div class="lp-bal-row">
+              <span>Your Token Balance:</span>
+              <strong id="lp-det-my-bal">0</strong>
+            </div>
+
+            <label class="lp-field">
+              <span id="lp-trade-amt-label">Amount (VEY)</span>
+              <input type="number" id="lp-trade-amt" min="0.0001" step="any" value="5">
+            </label>
+
+            <div class="lp-presets" id="lp-buy-presets">
+              <button type="button" data-val="1">1 VEY</button>
+              <button type="button" data-val="5">5 VEY</button>
+              <button type="button" data-val="10">10 VEY</button>
+              <button type="button" data-val="50">50 VEY</button>
+            </div>
+            <div class="lp-presets" id="lp-sell-presets" hidden>
+              <button type="button" data-pct="25">25%</button>
+              <button type="button" data-pct="50">50%</button>
+              <button type="button" data-pct="100">100%</button>
+            </div>
+
+            <div class="lp-quote-box">
+              <div class="lp-quote-row">
+                <span>Estimated Output</span>
+                <strong id="lp-trade-est">0</strong>
+              </div>
+              <div class="lp-quote-row">
+                <span>Protocol Fee (1%)</span>
+                <span>60% Nodes / 40% Treasury (proposal, not decided)</span>
+              </div>
+            </div>
+
+            <button type="button" class="lp-btn lp-btn-buy lp-btn-full" id="lp-trade-submit">Buy Token</button>
+            <div class="lp-form-msg" id="lp-trade-msg" role="status"></div>
+
+          </div>
+
+          <!-- DIRECT UTILITY NOTICE -->
+          <div class="lp-trade-card" id="lp-direct-card" hidden>
+            <h3>Direct Utility Token</h3>
+            <p class="lp-muted">This token was issued directly to the creator&rsquo;s wallet with 80-byte L1 anchor verification. Use Mint &amp; Burn controls below to manage supply transparently.</p>
+            <div class="lp-bal-row">
+              <span>Your Balance:</span>
+              <strong id="lp-det-my-bal-direct">0</strong>
+            </div>
+          </div>
+
+          <!-- CREATOR MINT PANEL (ONLY WHEN MINTABLE) -->
+          <div class="lp-utility-card" id="lp-mint-card" hidden>
+            <h4>&#x26A1; Creator Mint Supply</h4>
+            <label class="lp-field">
+              <span>Recipient Address</span>
+              <input type="text" id="lp-mint-to" placeholder="vey1recipient...">
+            </label>
+            <label class="lp-field">
+              <span>Amount to Mint</span>
+              <input type="number" id="lp-mint-amt" min="1" step="any" placeholder="10000">
+            </label>
+            <button type="button" class="lp-btn lp-btn-primary lp-btn-full lp-btn-sm" id="lp-mint-submit">Mint Tokens (Creator Only)</button>
+            <div class="lp-form-msg" id="lp-mint-msg" role="status"></div>
+          </div>
+
+          <!-- HOLDER BURN PANEL (ONLY WHEN BURNABLE) -->
+          <div class="lp-utility-card" id="lp-burn-card" hidden>
+            <h4>&#x1F525; Burn Your Tokens</h4>
+            <label class="lp-field">
+              <span>Amount to Permanently Burn</span>
+              <input type="number" id="lp-burn-amt" min="1" step="any" placeholder="1000">
+            </label>
+            <button type="button" class="lp-btn lp-btn-sell lp-btn-full lp-btn-sm" id="lp-burn-submit">Burn Permanently</button>
+            <div class="lp-form-msg" id="lp-burn-msg" role="status"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <footer id="vey-footer"></footer>
+
+  <script src="./assets/site.js?v=3.0.14"></script>
+  <script src="./assets/transparency.js?v=3.0.14"></script>
+  <script src="./assets/launchpad.js?v=3.0.14"></script>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Veylon Blockchain Node dashboard</title><meta name="description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Veylon Blockchain Node dashboard"><meta property="og:description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+
+<div class="hero" style="padding:36px 0 10px"><div class="row"><img src="assets/logo-192.png" width="56" height="56" alt="" style="border-radius:14px"><div><h1 style="font-size:2rem;margin:0">Veylon Blockchain Node</h1><p class="mut" style="margin:0" id="sub">Connecting to the node&hellip;</p></div></div></div>
+<p class="notice err" id="off" style="display:none"></p>
+<section style="padding-top:12px"><div class="kpi"><div><b id="a-h">&ndash;</b><span>Block height</span></div><div><b id="a-p">&ndash;</b><span>Peers</span></div><div><b id="a-m">&ndash;</b><span>Mempool</span></div><div><b id="a-hr">&ndash;</b><span>Your hashrate</span></div><div><b id="a-bf">&ndash;</b><span>Blocks you found</span></div><div><b id="a-nh">&ndash;</b><span>Network hashrate</span></div></div></section>
+<section><div class="grid two">
+ <div class="card" id="mcard"><h3>Mining <span class="pill" id="m-st">&ndash;</span></h3>
+  <p class="mut small">Mining earns <span class="coin">VEY</span> to the wallet in your node folder. It uses about 2.3 GB of memory. You can stop any time.</p>
+  <label>CPU threads: <b id="th-v">2</b></label><input type="range" id="th" min="1" max="16" value="2">
+  <label>CPU usage per thread: <b id="cp-v">100</b>%</label><input type="range" id="cp" min="10" max="100" step="10" value="100">
+  <div class="row" style="margin-top:14px"><button class="btn" id="m-on">Start mining</button><button class="btn sec" id="m-off">Stop mining</button></div>
+  <p class="small mut" id="m-msg"></p></div>
+ <div class="card"><h3>Apps</h3><div class="grid" style="grid-template-columns:1fr">
+  <a class="btn block" href="wallet/">Open Wallet</a><a class="btn sec block" href="explorer.html">Open Explorer</a><a class="btn sec block" href="forge.html">Open Forge</a></div>
+  <p class="small mut" id="about" style="margin-top:12px">This dashboard is served by your own node at <span id="here"></span>. It only talks to this computer.</p>
+  <div class="adv"><pre id="raw" style="max-height:200px"></pre></div></div>
+</div></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./"></script>
+<script>veyHeader(''); veyFooter();</script>
+<script>
+const $ = id => document.getElementById(id);
+$('here').textContent = location.origin;
+let busy = false;
+async function tick() {
+  try {
+    const [s, m] = await Promise.all([veyApi('/api/status'), veyApi('/api/mining')]);
+    $('off').style.display = 'none';
+    $('sub').innerHTML = `<span class="dot ok"></span>Running &middot; ${veyEsc(s.chain_id)} &middot; ${s.peers ? 'connected to ' + s.peers + ' peer(s)' : 'no peers yet (solo)'}`;
+    $('a-h').textContent = s.height.toLocaleString('en-US'); $('a-p').textContent = s.peers; $('a-m').textContent = s.mempool;
+    $('a-hr').textContent = Math.round(m.hashrate.total) + ' H/s'; $('a-bf').textContent = m.blocks_found; $('a-nh').textContent = Math.round(m.network_hashrate) + ' H/s';
+    const on = m.enabled && !m.paused;
+    if ($('m-st')) {  // the mining controls exist only on your own node's dashboard
+      $('m-st').className = 'pill ' + (on ? 'live' : m.enabled ? 'warn' : ''); $('m-st').textContent = on ? 'mining' : m.enabled ? 'paused: ' + m.paused : 'off';
+      $('mcard').classList.toggle('mining-on', on);
+      if (!busy) { $('th').value = m.threads; $('th-v').textContent = m.threads; $('cp').value = m.cpu_percent; $('cp-v').textContent = m.cpu_percent; }
+    }
+    const mm = Object.assign({}, m); delete mm.found; mm.address = String(mm.address).slice(0, 24) + '...'; $('raw').textContent = JSON.stringify(mm, null, 1);
+  } catch (e) { $('off').style.display = ''; $('off').textContent = 'The node is not answering (' + e.message + '). Start it with "Veylon Node" and this page reconnects automatically.'; $('sub').textContent = 'Not connected'; }
+}
+async function setMining(body) {
+  busy = true; $('m-msg').textContent = 'Applying...';
+  try { await veyPost('/api/mining', body); $('m-msg').textContent = body.enabled === false ? 'Mining stopped.' : 'Mining settings applied. The first start prepares a 2 GB dataset (about 1 minute).'; }
+  catch (e) { $('m-msg').textContent = 'Could not change mining: ' + e.message; }
+  busy = false; tick();
+}
+$('th').oninput = () => $('th-v').textContent = $('th').value; $('cp').oninput = () => $('cp-v').textContent = $('cp').value;
+$('th').max = Math.max(2, navigator.hardwareConcurrency || 4);
+// A website cannot start a program on your computer: mining controls only work on the dashboard served by your own node.
+if (!/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) {
+  $('mcard').innerHTML = '<h3>Mining <span class="pill warn">desktop app</span></h3><p class="mut">Mining runs on your own computer, not in this website (a browser cannot start a program on your PC). Install the free <b>Veylon Miner</b> desktop app with the 1-click installer, open it, click <b>Use Local Node Wallet Address</b> and then <b>Start Mining</b>.</p><div class="row" style="margin-top:12px"><a class="btn" href="download.html">Get the Veylon Miner app</a></div>';
+  // on an Android phone the thing to get is the Android app, straight from this site
+  if (veyOS() === 'android') veyPackage('android').then(p => {
+    $('mcard').innerHTML = '<h3>Mining</h3><p class="mut">On this phone, mining happens in the Veylon Android app, while it is open.</p><div class="row" style="margin-top:12px"><a class="btn" download>Download the Android app</a></div>';
+    $('mcard').querySelector('a').href = p.url; $('mcard').append(veySafety(p));
+  }).catch(() => {});
+  $('about').textContent = 'This is a public page: it only reads chain data. To mine, run Veylon on your own computer.';
+  ['a-hr', 'a-bf'].forEach(i => { $(i).parentElement.style.display = 'none'; });  // those are this computer's figures
+}
+if ($('m-on')) $('m-on').onclick = () => setMining({enabled: true, threads: +$('th').value, cpu_percent: +$('cp').value});
+if ($('m-off')) $('m-off').onclick = () => setMining({enabled: false});
+tick(); setInterval(tick, 5000);
+// opened by the "Veylon Miner" launcher: start mining once (local node only)
+if (new URLSearchParams(location.search).get('mine') === '1') veyApi('/api/mining').then(m => { if (!m.enabled) setMining({enabled: true, threads: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)), cpu_percent: 100}); history.replaceState(null, '', 'app.html'); }).catch(() => {});
+</script>
+</body></html>

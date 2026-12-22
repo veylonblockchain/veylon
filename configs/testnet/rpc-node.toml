@@ -1,0 +1,14 @@
+# Public RPC / full node serving the website, explorer API and faucet. Put behind a TLS reverse proxy.
+name = "rpc-1"
+data_dir = "data"
+genesis = "genesis.json"
+p2p_listen = "0.0.0.0:26600"
+p2p_external = "<public-ip>:26600"
+rpc_listen = "127.0.0.1:8545"         # reverse proxy (TLS) forwards here
+bootnodes = ["<bootnode-1>:26600", "<bootnode-2>:26600"]
+web_root = "website"
+faucet_key = "faucet.key"             # testnet only
+faucet_amount_qvl = 100
+faucet_cooldown_secs = 600
+submit_rate_per_min = 30
+cors = true

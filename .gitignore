@@ -1,0 +1,26 @@
+target/
+run/
+*.zip
+website-dist/
+run-public/
+run-ws/
+run-devnet-v2/
+release-out/
+/.patches/
+/target-rehearsal/
+website-v2/downloads/*.tar.gz
+website-v2/downloads/*.zip
+__pycache__/
+run-pq-2node/
+run-t6-chaos/
+run-t10-stress/
+run-t12/
+run-t6-e2e/
+run-rc3/
+
+# release signing material and build output: never commit
+android/release.keystore
+android/release.keystore.pass
+android/out/
+dist/
+release-out/

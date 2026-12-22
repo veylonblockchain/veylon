@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Store a file, informed choice: Veylon Blockchain</title><meta name="description" content="What paid storage on Veylon Blockchain would cost, where the money would go and what is not promised. Design only, not available yet."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Store a file, informed choice: Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum proof-of-work Layer 1 blockchain. Mainnet v2.0.0 (genesis 2026-12-12 10:12 UTC)."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"><style>.ask{display:flex;flex-wrap:wrap;gap:10px}.ask>div{flex:1 1 160px}.facts{margin:0;padding:0;list-style:none}.facts li{display:grid;grid-template-columns:170px 1fr;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.split{display:flex;height:14px;border-radius:7px;overflow:hidden;margin:6px 0}.split i{display:block}@media(max-width:640px){.facts li{grid-template-columns:1fr;gap:2px}}</style></head><body>
+<main class="wrap">
+
+<div class="hero"><h1>Store a file: <span class="grad">know before you pay</span></h1>
+<p class="lead">This is how the payment screen is meant to work. <b>You cannot buy storage yet</b> and nothing here charges you.</p>
+<p><span class="pill">DESIGN: not built</span> <span class="pill warn">Prices are proposals</span></p></div>
+
+<section><h2>Try the screen</h2><div class="card">
+<div class="ask">
+ <div><label for="s-size">File size</label><input id="s-size" inputmode="decimal" value="100"></div>
+ <div><label for="s-unit">Unit</label><select id="s-unit"><option value="1048576">MB</option><option value="1073741824">GB</option></select></div>
+ <div><label for="s-time">How long</label><select id="s-time"><option value="1">1 month</option><option value="6">6 months</option><option value="12" selected>1 year</option><option value="60">5 years</option><option value="0">Permanent</option></select></div>
+ <div><label for="s-vis">Who can read it</label><select id="s-vis"><option value="private" selected>Private (only you)</option><option value="public">Public (anyone)</option></select></div>
+</div></div>
+
+<div class="card" style="margin-top:12px" id="s-before"><h3>Before you pay</h3>
+<p style="font-size:1.6rem;font-weight:750;margin:4px 0" id="s-price"></p>
+<ul class="facts">
+ <li><b>Paid for</b><span id="s-period"></span></li>
+ <li><b>When it ends</b><span id="s-after"></span></li>
+ <li><b>Where it is kept</b><span>6 pieces on 6 different nodes. Any 4 rebuild the file, so 2 can disappear. A piece whose node is gone for 7 days moves to another node. If 3 or more are lost before that, the file can be <b>lost</b>.</span></li>
+ <li><b>Who can read it</b><span id="s-priv"></span></li>
+ <li><b>Where the money goes</b><span><span class="split"><i style="width:90%;background:var(--c)"></i><i style="width:10%;background:#a78bfa"></i></span><span id="s-money"></span></span></li>
+ <li><b>What is not promised</b><span>No proof that the 6 nodes belong to 6 different people. No refunds. It switches on once enough independent nodes have joined.</span></li>
+</ul>
+<button class="btn block" disabled style="margin-top:12px">Pay: not available yet</button></div></section>
+
+<section><h2>How your money would move</h2>
+<div class="flow">
+ <div class="step"><b>1. You pay</b><br><span class="mut">10 % goes to the miner of that block, 90 % into a protocol vault. No person holds the vault.</span></div><span class="arr">&rarr;</span>
+ <div class="step"><b>2. Nodes prove</b><br><span class="mut">About once a day each node shows it still has its pieces.</span></div><span class="arr">&rarr;</span>
+ <div class="step"><b>3. Vault releases</b><br><span class="mut">A small daily share is added to what the node has earned, visible at once.</span></div><span class="arr">&rarr;</span>
+ <div class="step"><b>4. Payout</b><br><span class="mut">Every 7 days, from 0.1 VEY, to the address the operator chose. After 90 days any amount is paid.</span></div>
+</div>
+<div class="card tscroll" style="margin-top:12px"><table>
+<tr><th>If a storage node stops</th><th>What happens</th></tr>
+<tr><td>1 to 6 days</td><td>No pay for those days. It keeps its pieces.</td></tr>
+<tr><td>7 days or more</td><td>Its pieces are rebuilt on other nodes. Money already earned is still paid.</td></tr>
+<tr><td>It comes back</td><td>Still assigned: it carries on. Moved: it deletes the old copy and can take new work.</td></tr>
+</table></div></section>
+
+<section><h2>Names and tokens (these you can buy today)</h2><div class="card">
+<p>A <b>.vey name</b> (from mainnet block 29,500) can be 1 to 100 characters, kept from <b>1 day to forever</b>, with a 30-day grace period after it ends. Short names cost more: 5 characters or longer is about 1.02 VEY for a day, 7.08 VEY for a year and 122.67 VEY forever. No period costs more than forever. The owner can open names under it for the network fee only. A <b>token</b> costs 0.1 VEY once and never expires. Both are public forever. The wallet shows the exact facts before you pay.</p>
+<div class="row"><a class="btn" href="wallet/#domains">Open the wallet</a><a class="btn sec" href="operators.html">For node operators</a></div></div>
+<p class="small mut">Full rules: <a href="https://github.com/aegisai-sol/veylon-site/blob/main/docs/QIP-0022-STORAGE-VAULT.md">storage vault proposal (QIP-0022)</a> and <a href="https://github.com/aegisai-sol/veylon-site/blob/main/docs/ECONOMICS.md">economics with a long horizon</a>.</p></section>
+
+</main>
+<script src="./assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('holographic.html'); veyFooter();
+const $ = id => document.getElementById(id), GIB = 2 ** 30;
+const vey = v => (v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toPrecision(2)) + ' VEY';
+const day = d => new Date(Date.now() + d * 864e5).toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'});
+function quote() {
+  const n = parseFloat($('s-size').value.replace(',', '.')), bytes = n * Number($('s-unit').value), months = Number($('s-time').value);
+  if (!(bytes > 0)) { $('s-price').textContent = 'Enter a file size'; return; }
+  const days = Math.floor(months * 365 / 12);
+  // same rule as tools/econ/storage_vault_model.py: 10 VEY per GB per year, permanent = 10 years, grace included
+  const price = months ? 10 * bytes / GIB * (days + 14) / 365 : 100 * bytes / GIB;
+  $('s-price').textContent = vey(price) + ' once';
+  $('s-period').textContent = months ? $('s-time').selectedOptions[0].text + ', until about ' + day(days) : 'Permanent: storage is prepaid and nodes are paid from that money while the Veylon network exists. This is not a guarantee that the file exists forever.';
+  $('s-after').textContent = months ? '14 days of grace (until about ' + day(days + 14) + ') in which you can renew. After that the nodes delete it.' : 'No end date. The yearly payment to nodes shrinks by 10 %, which relies on disks getting cheaper.';
+  $('s-priv').textContent = $('s-vis').value === 'private' ? 'Only you. It is encrypted on your device before upload. If you lose your recovery phrase, nobody can ever open it, including us.' : 'Anyone, and anyone can copy it. Deleting a public file cannot be guaranteed.';
+  $('s-money').textContent = vey(price * 0.9) + ' into the vault for storage nodes, ' + vey(price * 0.1) + ' to the miner, nothing destroyed.';
+}
+['s-size', 's-unit', 's-time', 's-vis'].forEach(i => $(i).addEventListener('input', quote)); quote();
+</script>
+</body></html>

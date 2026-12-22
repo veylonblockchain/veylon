@@ -1,0 +1,11 @@
+# Public-testnet validator. Replace <...>.
+name = "<your-validator-name>"
+data_dir = "data"
+genesis = "genesis.json"              # the published testnet genesis (verify its hash)
+p2p_listen = "0.0.0.0:26600"
+p2p_external = "<public-ip>:26600"
+rpc_listen = "127.0.0.1:8545"         # keep private on validators
+bootnodes = ["<bootnode-1>:26600", "<bootnode-2>:26600"]
+validator_key = "validator.key"       # chmod 600, back up offline, NEVER run on two machines
+cors = false
+view_timeout_ms = 5000

@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Security: Veylon Blockchain</title><meta name="description" content="How Veylon Blockchain is checked: the weekly AI-assisted review, its findings and their status, and what is still ahead."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<meta property="og:title" content="Security: Veylon Blockchain"><meta property="og:description" content="How Veylon Blockchain is checked: the weekly AI-assisted review, its findings and their status, and what is still ahead."><meta property="og:image" content="./assets/logo-512.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.14">
+<link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+<div class="hero sec-hero"><h1>Security</h1><p class="lead">Checked every week, findings published, and an external audit ahead on the roadmap.</p>
+<p><a class="aibadge" href="#review"><i>&#10003;</i>AI-audited weekly</a></p></div>
+
+<section><div class="grid how">
+ <div class="card"><div class="ico" aria-hidden="true">1</div><h3>Read and test</h3><p class="mut">Once a week the project's own AI agents go through the website, the wallet and the code.</p></div>
+ <div class="card"><div class="ico" aria-hidden="true">2</div><h3>Verify</h3><p class="mut">Each finding is checked again before it is listed, with its severity.</p></div>
+ <div class="card"><div class="ico" aria-hidden="true">3</div><h3>Fix and publish</h3><p class="mut">Fixes go out, and what is still open stays listed here.</p></div>
+</div>
+<p class="mut small">This is an internal, AI-assisted check. It is not an audit by an outside firm. That is a separate <a href="roadmap.html">roadmap milestone</a>, still ahead.</p></section>
+
+<section id="review"><div class="sec-h"><h2>Latest review</h2><span class="mut small" id="when"></span></div>
+<div class="card tscroll" id="rev">Loading&hellip;</div></section>
+
+<section id="know"><h2>Good to know</h2><div class="card"><ul class="know">
+ <li><b>Young network</b><span>Mainnet started on 12 December 2026. Start with small amounts and keep your recovery phrase safe.</span></li>
+ <li><b>External audit</b><span>Not done yet.</span></li>
+ <li><b>Shielded payments</b><span>Experimental. The proof system is not zero-knowledge yet, so do not rely on it for secrecy.</span></li>
+ <li><b>Contracts, tokens, swaps</b><span>Switched on, and new: treat them as high risk. Bridges are not operating.</span></li>
+ <li><b>Downloads</b><span>Programs are not signed with a Windows or Apple certificate, so check the SHA-256 shown on the download page. App updates are verified with a post-quantum signature.</span></li>
+ <li><b>Connections</b><span>Signatures and keys are post-quantum. The web connection itself is standard TLS today.</span></li>
+ <li><b>Money</b><span>No premine, no token sale, no admin keys. No price or return is promised.</span></li>
+</ul></div></section>
+</main>
+<script src="assets/site.js?v=3.0.14" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('review.html'); veyFooter();</script>
+<script>
+fetch('ai-review.json', {cache: 'no-store'}).then(r => r.json()).then(d => {
+  const e = veyEsc, day = s => new Date(s + 'T12:00:00Z').toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'});
+  const open = d.findings.filter(f => !f.status.startsWith('fixed')).length;
+  document.getElementById('when').textContent = day(d.last_review) + ' \u00b7 repeats ' + d.cadence;
+  document.getElementById('rev').innerHTML = `<p><b>${d.findings.length - open}</b> findings fixed, <b>${open}</b> open &middot; ${e(String(d.reviewers))} AI agents</p>
+  <table class="finds"><tr><th>Severity</th><th>Finding</th><th>Status</th></tr>${d.findings.map(f => `<tr><td><span class="pill ${f.severity === 'low' ? '' : 'warn'}">${e(f.severity)}</span></td><td>${e(f.title)}</td><td><span class="pill ${f.status.startsWith('fixed') ? 'live' : 'warn'}">${e(f.status)}</span></td></tr>`).join('')}</table>
+  <p class="mut small"><b>Checked:</b> ${e(d.scope)}<br><b>Not checked yet:</b> ${e(d.not_checked.join(', '))}.${d.history ? '<br><b>Reviews so far:</b> ' + d.history.map(day).map(e).join(', ') + '.' : ''}</p>`;
+}).catch(() => { document.getElementById('rev').textContent = 'The review file could not be loaded.'; });
+</script></body></html>

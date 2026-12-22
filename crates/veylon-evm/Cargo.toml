@@ -1,0 +1,10 @@
+[package]
+name = "veylon-evm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sandboxed, deterministic, gas-metered EVM execution for Veylon (isolated add-on; not part of L1 consensus)"
+
+[dependencies]
+# revm: the widely used Rust EVM (Reth, Foundry). C crypto backends disabled; pure-Rust precompiles.
+revm = { version = "43", default-features = false, features = ["std", "memory_limit"] }

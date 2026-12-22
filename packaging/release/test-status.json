@@ -1,0 +1,26 @@
+{
+ "linux-x86_64": {
+  "status": "tested",
+  "status_label": "Tested",
+  "test_status": "Static (musl) build of v2.0.0 (mainnet genesis 2026-12-12T10:12:00Z, hash 0bdad840...4cc0). On 2026-12-12 (Linux x86_64, Debian 13): node/wallet/miner --version = 2.0.0, mainnet-genesis = 0bdad840...4cc0; a 2-node mainnet pre-start check served /api/status, peered over pq:// and kept mining paused by the launch gate at height 0; the same code passed cargo test (166 passed, 0 failed, 1 ignored), clippy -D warnings (0), the 4-node mainnet dry-run, P1b unshield e2e and T6 node e2e (see docs/MAINNET-V2-LAUNCH-REPORT.md). Shielded, EVM and bridges are NOT externally audited."
+ },
+ "windows-x86_64": {
+  "status": "cross-compiled",
+  "status_label": "Beta: Wine-tested",
+  "test_status": "Cross-compiled on Linux (x86_64-pc-windows-gnu) and run under Wine on 2026-12-12: node/wallet/miner --version = 2.0.0, mainnet-genesis = 0bdad840...4cc0 (identical to Linux); not yet run on a native Windows PC."
+ },
+ "pending": [
+  {
+   "platform": "macos",
+   "reason": "No macOS build runner yet; we do not publish untested binaries. Use the web wallet or build from source."
+  },
+  {
+   "platform": "android-native",
+   "reason": "Native Android node app planned; Android uses the installable web wallet (PWA) today."
+  },
+  {
+   "platform": "ios-native",
+   "reason": "iOS uses the installable web wallet (PWA); iOS does not allow background mining."
+  }
+ ]
+}

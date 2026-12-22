@@ -1,0 +1,10 @@
+[package]
+name = "veylon-sentinel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Autonomous deterministic anti-AI protocol immune engine for Veylon L1"
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true

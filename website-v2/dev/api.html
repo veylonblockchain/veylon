@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>API and docs (TESTNET) | Veylon Blockchain</title>
+<meta name="theme-color" content="#f59e0b">
+<link rel="icon" type="image/svg+xml" href="test-icon.svg">
+<link rel="stylesheet" href="../assets/site.css"><link rel="stylesheet" href="dev.css">
+</head>
+<body class="dev" data-dev="1">
+<main class="wrap">
+ <h1>API and docs</h1>
+ <p>The testnet node answers plain HTTPS with JSON. No key is needed. Base address:</p>
+ <pre id="base">checking&hellip;</pre>
+ <div class="tscroll"><table>
+  <tr><th>Request</th><th>Returns</th></tr>
+  <tr><td><code>GET /api/status</code></td><td>chain id, height, peers, difficulty, faucet on or off</td></tr>
+  <tr><td><code>GET /api/genesis</code></td><td>genesis file of this chain</td></tr>
+  <tr><td><code>GET /api/blocks/latest?limit=20</code></td><td>newest blocks</td></tr>
+  <tr><td><code>GET /api/block/{height|hash}</code></td><td>one block with its transactions</td></tr>
+  <tr><td><code>GET /api/tx/{hash}</code></td><td>pending or committed transaction</td></tr>
+  <tr><td><code>GET /api/account/{id}</code></td><td>transparent balance, nonce, tokens, short name</td></tr>
+  <tr><td><code>GET /api/scan?from=1&amp;limit=1000</code></td><td>blocks a wallet scans for its own coins</td></tr>
+  <tr><td><code>POST /api/submit</code></td><td>send a signed transaction (JSON)</td></tr>
+  <tr><td><code>GET /api/faucet</code></td><td>faucet state (testnet only)</td></tr>
+  <tr><td><code>POST /api/faucet</code> <code>{"address":"veyt1..."}</code></td><td>test coins (testnet only)</td></tr>
+  <tr><td><code>GET /api/modules</code></td><td>which optional modules are active</td></tr>
+  <tr><td><code>GET /api/tokens</code></td><td>tokens created on this chain</td></tr>
+  <tr><td><code>GET /api/domains</code>, <code>GET /api/domain-price/{name}</code></td><td>.vey domains and prices</td></tr>
+  <tr><td><code>GET /api/handle/{name}</code></td><td>short name record (vey1@name)</td></tr>
+  <tr><td><code>GET /api/rollups</code></td><td>L2 rollups recorded on L1</td></tr>
+  <tr><td><code>POST /rpc</code></td><td>JSON-RPC 2.0</td></tr>
+ </table></div>
+
+ <section>
+  <h2>QIP drafts</h2>
+  <p class="small mut">QIP = a written proposal to change the rules. Mainnet changes need a QIP, the miners' signal and the owner's written decision.</p>
+  <div class="tscroll"><table>
+   <tr><th>QIP</th><th>Subject</th><th>Status</th></tr>
+   <tr><td>001</td><td>EVM sandbox into consensus</td><td><span class="pill">draft, not active</span></td></tr>
+   <tr><td>0021</td><td>Short names <code>vey1@name</code></td><td><span class="pill live">released, waits for activation</span></td></tr>
+   <tr><td>0022</td><td>Paid storage through a protocol vault</td><td><span class="pill warn">design</span></td></tr>
+   <tr><td>0023</td><td><code>.vey</code> domains for any period or permanent</td><td><span class="pill warn">design</span></td></tr>
+   <tr><td>0024</td><td>Genesis mark</td><td><span class="pill warn">design</span></td></tr>
+   <tr><td>0025</td><td>Private mode</td><td><span class="pill warn">design</span></td></tr>
+   <tr><td>0026</td><td>Offline payment purses</td><td><span class="pill warn">local test chains only</span></td></tr>
+  </table></div>
+ </section>
+
+ <section>
+  <h2>Mechanism prototypes</h2>
+  <div class="card">
+   <h3>Offline payment purses <span class="pill warn">measured on a local test chain, 14 Dec 2026</span></h3>
+   <p class="small">22 of 22 checks passed. Signing 1.9 ms, offline check 3.5 ms, one payment is 3,384 bytes (4 QR codes). One computer played all the roles: a run on three real phones is still to be done. Offline double spending cannot be prevented, only made a losing move for the payer. Not on this testnet, not on mainnet.</p>
+  </div>
+ </section>
+
+ <section>
+  <h2>Guides</h2>
+  <p class="small mut">These open the public site and leave Developer Mode.</p>
+  <div class="row"><button type="button" class="btn sec" data-exit="operators.html">Run a node</button><button type="button" class="btn sec" data-exit="docs.html">Docs</button><button type="button" class="btn sec" data-exit="technology.html">Technology</button></div>
+ </section>
+</main>
+<script src="../assets/site.js" data-root="../" data-net="testnet"></script>
+<script src="dev.js"></script><script src="api.js"></script>
+</body>
+</html>

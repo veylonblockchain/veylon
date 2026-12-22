@@ -1,0 +1,36 @@
+[package]
+name = "veylon-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-proof = { workspace = true, features = ["stark-demo"] }
+veylon-state.workspace = true
+veylon-consensus.workspace = true
+veylon-net.workspace = true
+veylon-wallet-core.workspace = true
+veylon-chain = { path = "../veylon-chain" }
+veylon-pow.workspace = true
+veylon-storage.workspace = true
+veylon-vey.workspace = true
+veylon-capsule.workspace = true
+veylon-capsules.workspace = true
+veylon-l2rollup.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+sha2 = "0.10"
+clap.workspace = true
+toml.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+igd-next = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
+[features]
+rehearsal-qip = ["veylon-state/rehearsal-qip"]

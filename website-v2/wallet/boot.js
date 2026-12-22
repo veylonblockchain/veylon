@@ -1,0 +1,1 @@
+veyHeader('wallet/'); veyFooter();

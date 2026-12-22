@@ -1,0 +1,37 @@
+/* Home page: one sentence, the core orb with its nodes, then live proof. */
+.intro{text-align:center;padding:24px 0 0}
+.intro h1{max-width:800px;margin:0 auto .45em;font-size:clamp(1.55rem,3.3vw,2.3rem)}
+.intro .lead{color:var(--t2);max-width:620px;margin:0 auto .9em;font-size:.98rem}
+.intro .row{justify-content:center}
+.intro .adv{text-align:left;max-width:760px;margin:12px auto 0}
+.badge-row{margin:12px 0 0}
+.orbsec{padding:4px 0 0}
+/* the orb: a canvas with real links floating around it */
+.orbbox{position:relative;width:min(100%,600px);aspect-ratio:1;margin:0 auto;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+.orbbox.turning{cursor:grabbing}.orbbox.turning .olink{pointer-events:none}
+.orbbox canvas,.orbbox>img{position:absolute;inset:0;width:100%;height:100%;display:block}
+.olink{position:absolute;left:0;top:0;display:flex;align-items:center;gap:6px;min-height:36px;padding:6px 13px;border-radius:999px;background:rgba(16,10,38,.86);border:1px solid var(--line2);color:var(--t);font-size:.85rem;font-weight:650;white-space:nowrap;-webkit-user-drag:none;will-change:transform,opacity;opacity:0}
+.orbbox.ready .olink{opacity:1}
+.olink::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c)}
+.olink small{font-size:.6rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
+.olink:hover,.olink:focus-visible{color:#fff;border-color:var(--c);box-shadow:0 0 18px rgba(34,211,238,.45);outline:none}
+.orbbox.flat{aspect-ratio:auto}.orbbox.flat>img{position:static;height:auto}.orbbox.flat canvas{display:none}
+.orbbox.flat .olink{position:static;display:inline-flex;opacity:1;margin:3px}
+.legend{text-align:center;font-size:.76rem;color:var(--mut);margin:2px 0 0}
+.legend span{white-space:nowrap;margin:0 6px}
+/* join in */
+.join{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.join .card{display:flex;flex-direction:column;gap:6px;color:var(--t)}
+.join a.card:hover,.join a.card:focus-visible{border-color:var(--c);color:var(--t);outline:none}
+.join b{font-size:1rem}.join span{font-size:.86rem;color:var(--mut)}.join .pill{font-size:.6rem}
+.join em{font-style:normal;font-size:.85rem;color:var(--c);margin-top:auto}
+.join .st{font-style:normal;color:var(--t2);display:block}.join .st.on{color:var(--ok)}
+.ji{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:rgba(124,58,237,.18)}
+.ji svg{width:22px;height:22px;fill:none;stroke:var(--c);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:900px){.join{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.bigsearch{display:flex;gap:8px;margin:0 0 10px}
+.bigsearch input{flex:1;min-width:0;font-size:1rem;padding:11px 14px;border-radius:11px}
+.bigsearch .btn{flex:none;padding:0 18px}
+section.live{padding-top:14px}.live .kpi{grid-template-columns:repeat(4,minmax(0,1fr))}@media(max-width:640px){.live .kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#blk td,#blk th{white-space:nowrap}#blk td.h{font-family:var(--mono);color:var(--mut);overflow:hidden;text-overflow:ellipsis;max-width:220px}
+@media(max-width:520px){.intro{padding-top:14px}.orbbox{width:calc(100% + 24px);margin:0 -12px}.olink{font-size:.78rem;padding:5px 10px;min-height:34px}.join{gap:8px}.join .card{padding:12px}#blk .c-h{display:none}}

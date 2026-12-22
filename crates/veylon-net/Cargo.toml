@@ -1,0 +1,19 @@
+[package]
+name = "veylon-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+webpki-roots = "1"
+socket2 = { version = "0.6", features = ["all"] }
+
+veylon-crypto.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+hex.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

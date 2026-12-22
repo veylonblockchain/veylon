@@ -1,0 +1,52 @@
+/* Developer Mode (testnet): a terminal look with an amber accent, so it is never mistaken for mainnet. */
+body.dev{--bg:#06080a;--bg2:#0c1013;--card:rgba(245,158,11,.035);--line:rgba(245,158,11,.18);--line2:rgba(245,158,11,.38);
+--v:#d97706;--v2:#f59e0b;--c:#fbbf24;--c2:#f59e0b;--t:#f4efe2;--t2:#d9cba6;--t3:#e7d9ae;--mut:#9d9378;--g:linear-gradient(#f59e0b,#f59e0b);
+background:linear-gradient(rgba(245,158,11,.055) 1px,transparent 1px) 0 0/28px 28px,linear-gradient(90deg,rgba(245,158,11,.055) 1px,transparent 1px) 0 0/28px 28px,var(--bg);
+font-family:var(--mono);font-size:14px}
+body.dev .btn{color:#1a1200;font-family:var(--mono);border-radius:6px}
+body.dev .btn:hover{color:#1a1200;box-shadow:0 6px 20px rgba(245,158,11,.3)}
+body.dev .btn.sec{color:var(--t);border-color:var(--line2)}body.dev .btn.sec:hover{color:var(--t);border-color:var(--c)}
+body.dev a:hover{color:#fde68a}
+body.dev h1::before{content:'> ';color:var(--v2)}
+body.dev .card{border-radius:6px;background:rgba(10,13,15,.92)}
+body.dev code{background:rgba(245,158,11,.12);color:#fde68a}
+body.dev pre{background:#030405;color:#e9deba}
+body.dev input,body.dev select,body.dev textarea{background:#030405;border-radius:6px}
+body.dev input:focus,body.dev select:focus,body.dev textarea:focus{box-shadow:0 0 0 3px rgba(245,158,11,.2)}
+body.dev .kpi div{border-radius:6px}
+
+/* the banner is on every developer screen and stays while scrolling */
+.tn-banner{position:sticky;top:0;z-index:80;display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;justify-content:center;
+padding:calc(6px + env(safe-area-inset-top)) 12px 6px;background:repeating-linear-gradient(-45deg,#f59e0b 0 14px,#e08e05 14px 28px);color:#1a1200;font-size:.8rem}
+.tn-banner b{font-size:.95rem;letter-spacing:.14em;background:#1a1200;color:#fbbf24;padding:1px 8px;border-radius:4px}
+.tn-banner>span{font-weight:700}
+.tn-banner .st-live{color:#1a1200;font-weight:600}.tn-banner .st-live a{color:#1a1200;text-decoration:underline}
+.tn-exit{margin-left:auto;cursor:pointer;background:#1a1200;color:#fde68a;border:0;border-radius:6px;padding:6px 14px;min-height:36px;font:700 .82rem var(--mono)}
+.tn-exit:hover{background:#000;color:#fff}
+
+.dev-top{border-bottom:1px solid var(--line);background:#07090b}
+.dev-top .wrap{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
+.dev-brand{display:flex;align-items:center;gap:8px;color:var(--t);font-weight:700}
+.dev-nav{display:flex;gap:2px;overflow-x:auto;max-width:100%;scrollbar-width:none}.dev-nav::-webkit-scrollbar{display:none}
+.dev-nav a{white-space:nowrap;padding:9px 10px;border-radius:6px;color:var(--t2);font-size:.86rem}
+.dev-nav a.on{color:#1a1200;background:#f59e0b;font-weight:700}
+.dev main.wrap{padding-top:18px;min-height:55vh}
+.dev footer .row{gap:12px}
+.dev .testbadge{display:inline-flex;align-items:center;gap:6px;vertical-align:middle}
+.dev .testbadge img{width:28px;height:28px}
+.dev .testbadge b{font-size:.68rem;letter-spacing:.1em;border:1px solid #f59e0b;color:#fbbf24;border-radius:4px;padding:1px 6px}
+.dev .hash{word-break:break-all;font-size:.8rem}
+.dev table td{overflow-wrap:anywhere}
+
+/* the test wallet */
+body.dev .wl .tabs button.on{border-color:#f59e0b}
+body.dev .seedbox,body.dev .words{background:#030405}
+body.dev .inapp,body.dev .inapp iframe{background:var(--bg)}
+body.dev .inapp-bar{background:#0c1013}
+html.in-wallet .dev-top{display:none}
+@media(max-width:640px){body.dev{font-size:13.5px}.tn-banner{justify-content:flex-start}.tn-banner .st-live{order:3;width:100%}}
+
+/* long hashes must never widen a phone screen */
+body.dev p, body.dev li, body.dev td { overflow-wrap: anywhere; }
+
+body.dev .hidden { display: none !important; }

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Veylon</title>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8B5CF6"/><stop offset="1" stop-color="#22D3EE"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="#0B0618"/>
+  <path d="M256 40 444 148v216L256 472 68 364V148Z" fill="none" stroke="url(#g)" stroke-width="30" stroke-linejoin="round"/>
+  <path d="M128 148h72l56 160 56-160h72L288 382h-64Z" fill="url(#g)"/>
+</svg>

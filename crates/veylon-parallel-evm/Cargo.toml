@@ -1,0 +1,10 @@
+[package]
+name = "veylon-parallel-evm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Optimistic Block-STM parallel execution engine and trustless light-client bridge verifier for Veylon L1"
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true

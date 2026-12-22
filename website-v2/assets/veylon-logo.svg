@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t">
+  <title id="t">Veylon</title>
+  <defs>
+    <linearGradient id="vg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="veil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#C4B5FD" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity=".15"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0B0618"/>
+  <path d="M256 52 432 154v204L256 460 80 358V154Z" fill="none" stroke="url(#vg)" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M146 166h58l52 150 52-150h58L284 372h-56Z" fill="url(#vg)"/>
+  <path d="M120 150c46 26 90 38 136 38s90-12 136-38" fill="none" stroke="url(#veil)" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="256" cy="414" r="10" fill="#22D3EE"/>
+</svg>

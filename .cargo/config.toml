@@ -1,0 +1,8 @@
+# Windows MSVC defaults to a 1 MB stack reserve, which overflows (0xc00000fd)
+# during ML-DSA-65 / STARK / stored-chain replay. Reserve 16 MB on Windows
+# (matching all v2.2.0-v2.8.6 releases; virtual memory committed on demand).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--stack,16777216"]

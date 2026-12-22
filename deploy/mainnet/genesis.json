@@ -1,0 +1,69 @@
+{
+  "chain_id": "veylon-mainnet",
+  "initial_protocol_version": 1,
+  "genesis_time_ms": 1797070320000,
+  "params": {
+    "block_time_ms": 10000,
+    "unbonding_blocks": 302400,
+    "reward_divisor": 157680000,
+    "min_fee": 10000,
+    "slash_bps": 500,
+    "blocks_per_year": 15768000,
+    "max_inputs": 4,
+    "max_outputs": 4,
+    "max_block_txs": 500,
+    "epoch_length": 1000000000,
+    "max_validators": 0,
+    "min_validator_stake": 100000000000000,
+    "gov_min_delay": 302400
+  },
+  "reward_reserve": 1000000000000000000,
+  "validators": [],
+  "notes": [],
+  "accounts": [],
+  "allocation_summary": [
+    [
+      "Unmined reserve (released only by PoW mining; no premine)",
+      1000000000000000000
+    ]
+  ],
+  "pow": {
+    "target_block_ms": 10000,
+    "lwma_window": 45,
+    "initial_difficulty": [
+      10000,
+      1
+    ],
+    "cpu_mem_kib": 16384,
+    "cpu_passes": 1,
+    "gpu_mem_kib": 256,
+    "gpu_passes": 2,
+    "emission_divisor": 18211197,
+    "slow_start_blocks": 1577880,
+    "emergency_factor": 5,
+    "max_down_pct": 10,
+    "max_future_ms": 120000,
+    "signal_window": 2016,
+    "signal_threshold_pct": 90,
+    "signal_timeout_windows": 26,
+    "sunset_migration_blocks": 9467280,
+    "checkpoint_pk_hex": "",
+    "checkpoint_sunset_height": 3155760,
+    "max_reorg_depth": 100,
+    "dev_fee_bps": 0,
+    "ram": {
+      "cache_mib": 256,
+      "dataset_mib": 2048,
+      "item_rounds": 8,
+      "accesses": 2048,
+      "state_every": 16,
+      "epoch_blocks": 2048,
+      "epoch_lag": 64,
+      "state_epoch": 64,
+      "state_lag": 64
+    },
+    "launch_time_ms": 1797070320000,
+    "evm_enabled": true,
+    "bridges_enabled": true
+  }
+}

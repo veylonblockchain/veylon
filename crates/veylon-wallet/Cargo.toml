@@ -1,0 +1,26 @@
+[package]
+name = "veylon-wallet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-types.workspace = true
+veylon-proof.workspace = true
+veylon-wallet-core.workspace = true
+veylon-net.workspace = true
+veylon-evm = { path = "../veylon-evm" }
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+clap.workspace = true
+blake3.workspace = true
+getrandom.workspace = true
+argon2.workspace = true
+aes-gcm.workspace = true
+zeroize.workspace = true
+rpassword.workspace = true
+
+[dev-dependencies]
+veylon-wasm = { path = "../veylon-wasm" }

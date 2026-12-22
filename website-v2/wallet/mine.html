@@ -1,0 +1,69 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Veylon Blockchain Light Miner (phone and browser)</title><meta name="description" content="Mine Veylon Blockchain in the browser while the page is open and the screen is on.">
+<meta name="theme-color" content="#120A2E"><link rel="manifest" href="../manifest.webmanifest">
+<link rel="icon" type="image/png" href="../assets/favicon.png"><link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.wl{max-width:560px;margin:0 auto;padding:22px 0}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:14px 0}
+.stats div{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.stats b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums}
+.stats span{color:var(--t2);font-size:.8rem}
+.to{font-family:var(--mono);word-break:break-all;font-size:.9rem}
+input[type=range]{width:100%}
+.hidden{display:none!important}
+ul.lim{padding-left:18px;margin:8px 0}
+#night-screen{position:fixed;inset:0;z-index:9999;background:#000;display:flex;align-items:center;justify-content:center;text-align:center;color:#4b4668;font-size:.85rem;padding:24px;cursor:pointer;touch-action:none}
+</style></head><body>
+<main class="wrap"><div class="wl">
+ <h1 style="font-size:1.7rem">Light miner</h1>
+ <p class="mut">Mines Veylon on this device <b>only while this page is open and the screen is on</b>.</p>
+
+ <div class="card">
+  <p style="margin:0 0 6px"><b>Rewards go to</b></p>
+  <p class="to" id="to" style="margin:0 0 8px"></p>
+  <button class="btn sec" id="to-change" type="button">Use another address</button>
+  <div id="to-box" class="hidden">
+   <label for="to-in">Veylon address (vey1&hellip;) or short name (vey1@&hellip;)</label><textarea id="to-in" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
+   <p class="small mut">Both work. A short name is checked on the chain and shows its safety code before mining starts.</p>
+  </div>
+  <p class="small mut" id="to-none">No wallet on this device yet. <a href="./">Create one</a> (a new, empty wallet is fine) or paste an address.</p>
+ </div>
+
+ <div class="card" style="margin-top:12px">
+  <label for="effort">Effort: <b id="effort-v">50%</b></label>
+  <input type="range" id="effort" min="20" max="100" step="10" value="50">
+  <p class="small mut" style="margin:4px 0 10px">Lower effort means less heat and battery use.</p>
+  <button class="btn block big" id="go" type="button" disabled>Start mining</button>
+  <button class="btn sec block hidden" id="night" type="button" style="margin-top:8px">Black screen (keeps mining)</button>
+  <p class="small" id="msg" role="status" style="margin:10px 0 0">Loading&hellip;</p>
+  <div class="stats">
+   <div><b id="st-rate">&mdash;</b><span>hashes per second</span></div>
+   <div><b id="st-acc">0</b><span>blocks accepted</span></div>
+   <div><b id="st-time">0:00</b><span>time mining</span></div>
+   <div><b id="st-eta">&mdash;</b><span>average wait for a block</span></div>
+  </div>
+  <p class="small mut" id="st-more" style="margin:0"></p>
+  <p class="small mut" id="st-batt" style="margin:6px 0 0"></p>
+  <button class="btn sec" id="report" type="button" style="margin-top:10px">Copy test report</button>
+  <pre id="report-out" class="hidden" style="margin-top:10px;white-space:pre-wrap"></pre>
+ </div>
+
+ <div class="card" style="margin-top:12px">
+  <p style="margin:0"><b>What to expect</b></p>
+  <ul class="small mut lim">
+   <li>No background mining. Lock the phone or switch apps and it stops; come back and press Resume. To leave the phone on the table, use <b>Black screen</b>: it keeps mining, and on an OLED screen black uses much less battery.</li>
+   <li>A phone is slow next to a computer. This is taking part in the network, not an income. A block may take a long time or never come.</li>
+   <li>The phone gets warm and the battery drains. Plug in the charger, and stop if it feels hot. iPhone does not tell websites its temperature or battery level.</li>
+   <li>Needs about 300 MB of free memory. If the page reloads by itself, close other apps.</li>
+   <li>No password, key or recovery phrase is used here. Only your public address is sent.</li>
+   <li>Mainnet is live: start with small amounts.</li>
+  </ul>
+ </div>
+ <p class="small mut" style="text-align:center;margin-top:14px"><a href="./">Back to the wallet</a></p>
+</div></main>
+<div id="night-screen" class="hidden" role="button" tabindex="0" aria-label="Show the miner again"><div><p id="night-text" style="margin:0">Mining</p><p style="margin:8px 0 0">Tap to show the screen</p></div></div>
+<script src="../assets/site.js" data-root="../" data-net="mainnet"></script>
+<script type="module" src="mine.js"></script>
+</body></html>
