@@ -464,7 +464,9 @@ mod tests {
     }
 
     fn setup() -> (PowChain, PoolServer, Vec<String>) {
-        let g = pow_genesis("veylon-devnet-poolsrv", 1_000_000, pp());
+        // genesis 10 s before the tests' clock (2_000_000): a longer gap would trigger the QIP-0038 stall decay,
+        // the job difficulty would fall to 1 and `solve(.., below = difficulty)` could never find a nonce
+        let g = pow_genesis("veylon-devnet-poolsrv", 1_990_000, pp());
         let chain = PowChain::new(g).unwrap();
         let srv = PoolServer::new(PoolServerConfig { share_diff: 4, window: 50, ..Default::default() }, &chain.genesis.chain_id, "test");
         let addrs = (0..3).map(|_| Wallet::generate().address().unwrap()).collect();

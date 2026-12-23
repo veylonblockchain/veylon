@@ -8,7 +8,7 @@ use veylon_crypto::mldsa::SigningKey;
 use veylon_crypto::note::{commitment_from_inner, derive_rho, encrypt_note, try_decrypt_note, Note};
 use veylon_crypto::serde_hex::h256;
 use veylon_crypto::tree::CommitmentTree;
-use veylon_proof::{InputWitness, ShieldedProofSystem, StarkProofSystem, Statement, Witness, MAX_INPUTS};
+use veylon_proof::{InputWitness, ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, Statement, Witness, MAX_INPUTS};
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
 
@@ -193,11 +193,21 @@ impl Wallet {
         b
     }
 
-    /// What one transaction can pay right now: the sum of the largest notes it may spend (MAX_INPUTS), pending ones excluded.
+    /// How many notes one transaction may spend on this network now: 16 once the wide scheme (QIP-0039)
+    /// is active at the height this wallet has synced to, else 4. The wallet height is never ahead of the node's.
+    pub fn input_cap(&self) -> usize {
+        if veylon_types::wide::wide_active(&self.data.chain_id, self.data.synced_height) {
+            veylon_types::wide::WIDE_MAX_INPUTS
+        } else {
+            MAX_INPUTS
+        }
+    }
+
+    /// What one transaction can pay right now: the sum of the largest notes it may spend (input_cap), pending ones excluded.
     pub fn payable(&self) -> u64 {
         let mut v: Vec<u64> = self.data.notes.iter().filter(|n| !n.spent && !n.pending && n.note.value > 0).map(|n| n.note.value).collect();
         v.sort_unstable_by(|a, b| b.cmp(a));
-        v.into_iter().take(MAX_INPUTS).fold(0u64, |s, x| s.saturating_add(x))
+        v.into_iter().take(self.input_cap()).fold(0u64, |s, x| s.saturating_add(x))
     }
 
     pub fn clear_pending(&mut self) {
@@ -237,7 +247,8 @@ impl Wallet {
         avail.sort_by_key(|n| std::cmp::Reverse(n.note.value));
         let mut out = vec![];
         let mut sum = 0u128;
-        for n in avail.into_iter().take(MAX_INPUTS) {
+        let cap = self.input_cap();
+        for n in avail.into_iter().take(cap) {
             out.push(n.clone());
             sum += n.note.value as u128;
             if sum >= needed as u128 {
@@ -248,7 +259,7 @@ impl Wallet {
             "insufficient spendable funds: need {}, have {} in the {} largest notes (pending notes are excluded until confirmed)",
             fmt_qvl(needed),
             fmt_qvl(sum as u64),
-            MAX_INPUTS
+            cap
         ))
     }
 
@@ -267,8 +278,9 @@ impl Wallet {
     /// Like `build_bundle`, but spends exactly the given notes (at most MAX_INPUTS).
     fn build_bundle_from(&self, inputs: Vec<OwnedNote>, recipients: &[Recipient], fee: u64, public_out: u64, kind: &str, extra: &[u8]) -> Result<ShieldedBundle, String> {
         let keys = self.spend.as_ref().ok_or("view-only wallet cannot spend")?;
-        if inputs.is_empty() || inputs.len() > MAX_INPUTS {
-            return Err(format!("a transaction spends 1 to {MAX_INPUTS} notes"));
+        let cap = self.input_cap();
+        if inputs.is_empty() || inputs.len() > cap {
+            return Err(format!("a transaction spends 1 to {cap} notes"));
         }
         let mut parsed = vec![];
         let mut needed: u128 = fee as u128 + public_out as u128;
@@ -313,14 +325,17 @@ impl Wallet {
             public_out,
             binding_pk_hash: binding_pk_hash(binding.public_key()),
         };
-        let proof = StarkProofSystem.prove(&st, &Witness { inputs: witnesses, outputs: out_notes })?;
+        // up to 4 inputs: the original (cheaper) scheme; 5..=16: the wide scheme (QIP-0039)
+        let wide = nfs.len() > MAX_INPUTS;
+        let w = Witness { inputs: witnesses, outputs: out_notes };
+        let (system, proof) = if wide { (Stark16ProofSystem.id(), Stark16ProofSystem.prove(&st, &w)?) } else { (StarkProofSystem.id(), StarkProofSystem.prove(&st, &w)?) };
         let mut bundle = ShieldedBundle {
             anchor,
             nullifiers: nfs,
             outputs,
             fee,
             public_out,
-            proof: ProofBlob { system: StarkProofSystem.id().to_string(), bytes: proof },
+            proof: ProofBlob { system: system.to_string(), bytes: proof },
             binding_pk: binding.public_key().to_vec(),
             binding_sig: vec![],
         };
@@ -340,7 +355,7 @@ impl Wallet {
         // Choose the groups first (cheap), then prove them side by side: every group spends its own
         // notes, so the proofs do not depend on each other. The order of the result stays the same.
         let mut jobs: Vec<(Vec<OwnedNote>, Recipient)> = vec![];
-        for group in avail.chunks(MAX_INPUTS) {
+        for group in avail.chunks(self.input_cap()) {
             if jobs.len() >= max_txs || group.len() < 2 {
                 break;
             }

@@ -1381,3 +1381,64 @@ fn stall_decay_mainnet_height_is_the_approved_one() {
     // owner card 2026-12-22: QIP-0038 activates on mainnet at height 62,000, nothing earlier
     assert_eq!(STALL_DECAY_MAINNET_HEIGHT, 62_000);
 }
+
+#[test]
+fn reorg_guard_mainnet_height_is_the_ordered_one() {
+    // owner's order 2026-12-23: QIP-0036 activates on mainnet at height 65,000 (release 3.0.19)
+    assert_eq!(GUARD_MAINNET_HEIGHT, 65_000);
+}
+
+/// QIP-0036 sweep: hidden branches of depth 5, 20 and 50 that are one block heavier than the honest one
+/// are held; the same attackers with clearly more work win (no permanent split); a node that joins late and
+/// receives the honest chain in order follows it with nothing held.
+#[test]
+fn reorg_guard_depth_sweep_and_late_joiner() {
+    fn forked(common: usize, honest: usize, attacker: usize) -> (T, T) {
+        let alice = Wallet::generate();
+        let bob = Wallet::generate();
+        let mut a = T::new(PowParams { max_reorg_depth: 100, ..pp() });
+        let mut b = T::new(PowParams { max_reorg_depth: 100, ..pp() });
+        a.c.guard_override = Some(0);
+        b.c.guard_override = Some(0);
+        for _ in 0..common {
+            let blk = a.mine(&alice, &[]);
+            b.c.add_block(blk, a.now, true).unwrap();
+        }
+        b.now = a.now;
+        for _ in 0..honest {
+            a.mine(&alice, &[]);
+        }
+        for _ in 0..attacker {
+            b.mine(&bob, &[]);
+        }
+        (a, b)
+    }
+    fn feed(a: &mut T, b: &T) {
+        let blocks: Vec<PowBlock> = (1..=b.c.height()).filter_map(|h| b.c.block_at(h).cloned()).collect();
+        for blk in blocks {
+            if let Err(e) = a.c.add_block(blk, b.now, true) {
+                if !e.contains("already") && !e.contains("known") { eprintln!("feed err: {e}"); }
+            }
+        }
+    }
+    for depth in [5usize, 20, 50] {
+        // one block heavier than the honest branch: held
+        let (mut a, b) = forked(3, depth, depth + 1);
+        let tip = a.c.tip();
+        feed(&mut a, &b);
+        assert_eq!(a.c.tip(), tip, "depth {depth}: one block more work must not take over");
+        assert!(a.c.guard_held > 0, "depth {depth}: the guard must have held");
+        // more work than the guard asks for (100 % + 10 % x (depth - 2)): wins
+        let (mut a2, b2) = forked(3, depth, depth * (10 + depth - 2) / 10 + 8);
+        feed(&mut a2, &b2);
+        assert_eq!(a2.c.tip(), b2.c.tip(), "depth {depth}: an overwhelming branch must still win");
+    }
+    // late joiner: honest chain in order, nothing held, same tip
+    let (a, _b) = forked(3, 60, 0);
+    let mut late = T::new(PowParams { max_reorg_depth: 100, ..pp() });
+    late.c.guard_override = Some(0);
+    late.now = a.now;
+    feed(&mut late, &a);
+    assert_eq!(late.c.tip(), a.c.tip());
+    assert_eq!(late.c.guard_held, 0);
+}

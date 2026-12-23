@@ -559,9 +559,9 @@ fn merge_rounds_make_many_small_notes_payable_at_once() {
 #[test]
 #[ignore]
 fn merge_speed_old_vs_new() {
-    fn run(per_round: usize, threads: &str) -> (usize, f64, f64) {
+    fn run(per_round: usize, threads: &str, chain: &str) -> (usize, f64, f64) {
         std::env::set_var("VEYLON_PROVE_THREADS", threads);
-        let mut e = Env::new();
+        let mut e = Env::new_v(1, chain);
         let bob_addr = e.bob.address().unwrap();
         // 1 000 notes of 0.5 VEY from alice's 1 000 + 500 VEY: 3 notes per transaction
         let n: usize = std::env::var("MERGE_NOTES").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
@@ -595,9 +595,93 @@ fn merge_speed_old_vs_new() {
         (rounds, prove, t0.elapsed().as_secs_f64())
     }
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let old = run(20, "1");
+    let old = run(20, "1", "qv-test");
     println!("OLD (20 per round, 1 proof at a time): {} rounds, proving {:.1} s, total {:.1} s", old.0, old.1, old.2);
-    let new = run(100, &cores.to_string());
+    let new = run(100, &cores.to_string(), "qv-test");
     println!("NEW (100 per round, {cores} cores): {} rounds, proving {:.1} s, total {:.1} s", new.0, new.1, new.2);
     println!("proving speed-up x{:.1}; rounds to wait for the network: {} -> {}", old.1 / new.1.max(0.001), old.0, new.0);
+    // QIP-0039: the same wallet on a chain where 16 inputs per transaction are valid
+    let wide = run(100, &cores.to_string(), "veylon-devnet-sm");
+    println!("WIDE 16-input (100 per round, {cores} cores): {} rounds, proving {:.1} s, total {:.1} s", wide.0, wide.1, wide.2);
+    println!("4-input all cores {:.1} s / {} rounds  ->  16-input {:.1} s / {} rounds", new.1, new.0, wide.1, wide.0);
+}
+
+// ---------------------------------------------------------------- QIP-0039: 16 inputs per transaction
+
+/// Bob gets `n` notes of `UNIT` (3 per transaction) on the given chain.
+fn fill_bob(e: &mut Env, n: usize) {
+    let bob_addr = e.bob.address().unwrap();
+    let mut made = 0;
+    while made < n {
+        let k = (n - made).min(3);
+        let rs: Vec<Recipient> = (0..k).map(|_| Recipient { address: bob_addr.clone(), amount: UNIT, memo: "dust".into() }).collect();
+        let tx = e.alice.build_send(&rs, 100_000).unwrap();
+        e.alice.mark_pending(&tx);
+        e.block(vec![tx]).unwrap();
+        e.alice.clear_pending();
+        made += k;
+    }
+}
+
+#[test]
+fn wide_scheme_lets_one_transaction_spend_16_notes_where_it_is_active() {
+    let mut e = Env::new_v(1, "veylon-devnet-sm");
+    fill_bob(&mut e, 21);
+    assert_eq!(e.bob.free_notes(), 21);
+    assert_eq!(e.bob.input_cap(), 16);
+    assert_eq!(e.bob.payable(), 16 * UNIT);
+    // 16 notes pay in ONE transaction (the old scheme: 4)
+    let fee = 100_000;
+    let big = e.bob.build_send(&[Recipient { address: e.alice.address().unwrap(), amount: 16 * UNIT - fee, memo: "wide".into() }], fee).unwrap();
+    let b = big.bundle().unwrap();
+    assert_eq!(b.nullifiers.len(), 16);
+    assert_eq!(b.proof.system, veylon_proof::STARK16_ID);
+    assert!(b.proof.bytes.len() < 128 * 1024, "{} bytes", b.proof.bytes.len());
+    // 21 notes: one merge round = a 16-input and a 5-input transaction; the old scheme needs 6 transactions
+    let txs = e.bob.build_merge_round(fee, 50).unwrap();
+    assert_eq!(txs.iter().map(|t| t.bundle().unwrap().nullifiers.len()).collect::<Vec<_>>(), vec![16, 5]);
+    assert!(txs.iter().all(|t| t.bundle().unwrap().proof.system == veylon_proof::STARK16_ID));
+    for t in &txs {
+        e.bob.mark_pending(t);
+    }
+    e.block(txs).unwrap(); // consensus verifies both wide proofs
+    e.bob.clear_pending();
+    assert_eq!(e.bob.free_notes(), 2);
+    assert_eq!(e.bob.balance().spendable, 21 * UNIT - 2 * fee);
+    // and a small payment still uses the cheaper 4-input scheme
+    let small = e.bob.build_send(&[Recipient { address: e.alice.address().unwrap(), amount: UNIT / 2, memo: String::new() }], fee).unwrap();
+    assert_eq!(small.bundle().unwrap().proof.system, veylon_proof::STARK_ID);
+    e.block(vec![small]).unwrap();
+}
+
+#[test]
+fn wide_bundles_are_refused_where_the_rule_is_off_or_the_label_lies() {
+    // chain without the rule: the wallet itself stays at 4 inputs
+    let mut off = Env::new();
+    fill_bob(&mut off, 6);
+    assert_eq!(off.bob.input_cap(), 4);
+    assert_eq!(off.bob.payable(), 4 * UNIT);
+    // a wallet that wrongly believes the rule is on builds a wide bundle: consensus refuses it
+    off.bob.data.chain_id = "veylon-devnet-sm".into();
+    assert_eq!(off.bob.input_cap(), 16);
+    let wide = off.bob.build_send(&[Recipient { address: off.alice.address().unwrap(), amount: 5 * UNIT, memo: String::new() }], 100_000).unwrap();
+    assert_eq!(wide.bundle().unwrap().nullifiers.len(), 6);
+    let err = off.block(vec![wide]).unwrap_err();
+    assert!(err.contains("not active"), "{err}");
+    // on a chain with the rule: a wide bundle relabelled as the old scheme is refused (cap 4)
+    let mut on = Env::new_v(1, "veylon-devnet-sm");
+    fill_bob(&mut on, 6);
+    let tx = on.bob.build_send(&[Recipient { address: on.alice.address().unwrap(), amount: 5 * UNIT, memo: String::new() }], 100_000).unwrap();
+    let Tx::Shielded { mut bundle } = tx.clone() else { panic!() };
+    bundle.proof.system = veylon_proof::STARK_ID.to_string();
+    let err = on.block(vec![Tx::Shielded { bundle: bundle.clone() }]).unwrap_err();
+    assert!(err.contains("bad number of inputs"), "{err}");
+    // a 17th nullifier is refused even with the wide label
+    let Tx::Shielded { bundle: mut b16 } = on.bob.build_send(&[Recipient { address: on.alice.address().unwrap(), amount: UNIT, memo: String::new() }], 100_000).unwrap() else { panic!() };
+    b16.proof.system = veylon_proof::STARK16_ID.to_string();
+    b16.nullifiers = (0..17u8).map(|i| [i + 1; 32]).collect();
+    let err = on.block(vec![Tx::Shielded { bundle: b16 }]).unwrap_err();
+    assert!(err.contains("bad number of inputs"), "{err}");
+    // the honest wide transaction goes through
+    on.block(vec![tx]).unwrap();
 }
