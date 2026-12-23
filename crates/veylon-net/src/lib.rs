@@ -430,7 +430,8 @@ pub fn get_json<T: serde::de::DeserializeOwned>(host: &str, path: &str) -> Resul
 
 pub fn post_json<T: serde::de::DeserializeOwned>(host: &str, path: &str, body: &impl serde::Serialize) -> Result<T, String> {
     let b = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-    let (st, rb) = request(host, "POST", path, Some(&b), Duration::from_secs(10))?;
+    // a node that checks a payment proof while it also mines can take longer than 10 s to answer
+    let (st, rb) = request(host, "POST", path, Some(&b), Duration::from_secs(30))?;
     if st != 200 {
         let msg = serde_json::from_slice::<serde_json::Value>(&rb)
             .ok()

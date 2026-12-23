@@ -7,7 +7,7 @@ use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontId, Rect, RichTe
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
-use veylon_desktop::{split_vey, wallet, wallet_address, Funds};
+use veylon_desktop::{split_vey, wallet, wallet_address, wallet_quiet, Funds};
 
 const EVERY: Duration = Duration::from_secs(60);
 /// A new block asks sooner.
@@ -36,7 +36,19 @@ pub struct Balance {
     /// The most this session has owned (spendable and waiting), so change coming back from a
     /// payment is not shown as money received.
     peak: u64,
+    /// Quiet merging of small coins that runs now: the answer is the output of `balance` afterwards.
+    merging: Option<Receiver<Option<String>>>,
+    merge_tried: Option<Instant>,
+    /// Keeps going until the coins are few, so that it does not start and stop around the limit.
+    merge_going: bool,
 }
+
+/// Start merging in the background when the wallet holds this many separate coins.
+const MERGE_FROM: u64 = 40;
+/// ... and stop when this few are left.
+const MERGE_TO: usize = 4;
+/// Pause between two background rounds.
+const MERGE_EVERY: Duration = Duration::from_secs(45);
 
 impl Balance {
     pub fn unlock(&mut self, file: String, password: String) {
@@ -81,6 +93,15 @@ impl Balance {
         }
         let ease = 1.0 - (1.0 - t as f64).powi(3);
         (self.from as f64 + (to as f64 - self.from as f64) * ease) as u64
+    }
+
+    /// Number of separate coins at the last reading (0 = not known).
+    pub fn notes(&self) -> u64 {
+        self.funds.map(|f| f.notes).unwrap_or(0)
+    }
+
+    pub fn merging_now(&self) -> bool {
+        self.merging.is_some()
     }
 
     fn counting(&self) -> bool {
@@ -137,6 +158,50 @@ impl App {
         self.wallet.bal.running = Some(rx);
         self.wallet.bal.tried = Some(Instant::now());
         self.wallet.bal.height = height;
+    }
+
+    /// Called every frame, on every page: while nobody is paying, merge the small coins of a
+    /// password wallet in the background, one round at a time with one thread, so that a later
+    /// "send everything" is instant. Fee: about 0.0001 VEY per merge (4 coins into 1).
+    pub fn background_merge(&mut self) {
+        if let Some(rx) = &self.wallet.bal.merging {
+            match rx.try_recv() {
+                Ok(out) => {
+                    self.wallet.bal.merging = None;
+                    if let Some(o) = out {
+                        self.wallet.bal.show(&o);
+                    } else {
+                        self.wallet.bal.merge_going = false;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => {
+                    self.wallet.bal.merging = None;
+                    self.wallet.bal.merge_going = false;
+                }
+            }
+        }
+        let bal = &self.wallet.bal;
+        let Some(f) = bal.funds else { return };
+        let quiet_time = bal.merge_tried.is_none_or(|t| t.elapsed() >= MERGE_EVERY);
+        let wanted = f.notes >= MERGE_FROM || (bal.merge_going && f.notes as usize > MERGE_TO + 4);
+        if !self.s.auto_merge || !needs_password(&self.wallet.file) || self.wallet.busy.is_some() || !self.wallet_opened() || bal.running.is_some() || f.pending > 0 || !wanted || !quiet_time {
+            if !wanted {
+                self.wallet.bal.merge_going = false;
+            }
+            return;
+        }
+        let (env, file, pass) = (self.env.clone(), PathBuf::from(self.wallet.file.trim()), self.wallet.password.clone());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let keep = MERGE_TO.to_string();
+            let done = wallet_quiet(&env, &file, &pass, &["consolidate", "--per-round", "10", "--keep", &keep, "--rounds", "1"]);
+            let out = if done.is_ok() { wallet(&env, &file, &pass, &["balance"]).ok() } else { None };
+            let _ = tx.send(out);
+        });
+        self.wallet.bal.merging = Some(rx);
+        self.wallet.bal.merge_tried = Some(Instant::now());
+        self.wallet.bal.merge_going = true;
     }
 
     fn open_wallet_now(&mut self) {
@@ -263,6 +328,9 @@ impl App {
             if funds.pending > 0 {
                 ui.label(RichText::new(format!("·  {} {}", self.t("Waiting to confirm", "Чакат потвърждение"), n(funds.pending))).size(13.0).color(warn()));
             }
+            if self.wallet.bal.merging_now() {
+                ui.label(RichText::new(format!("·  {} ({} {})", self.t("Tidying small coins in the background", "Събирам дребните монети на заден план"), funds.notes, self.t("coins", "монети"))).size(13.0).color(muted()));
+            }
             if let Some((v, at)) = self.wallet.bal.gain {
                 let left = GAIN_SHOWN.saturating_sub(at.elapsed()).as_secs_f32();
                 if left > 0.0 && !hidden {
@@ -350,6 +418,16 @@ fn backdrop(r: Rect, time: f64) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_small_coins_start_a_merge_and_few_do_not() {
+        let mut b = Balance::default();
+        b.show("shielded spendable : 5 VEY\nshielded pending   : 0 VEY\nunspent notes      : 1000\ntransparent balance: 0 VEY\n");
+        assert_eq!(b.notes(), 1000);
+        assert!(b.notes() >= MERGE_FROM);
+        b.show("shielded spendable : 5 VEY\nshielded pending   : 0 VEY\nunspent notes      : 3\ntransparent balance: 0 VEY\n");
+        assert!(b.notes() < MERGE_FROM);
+    }
 
     fn out(spendable: &str, public: &str) -> String {
         format!("shielded spendable : {spendable} VEY\nshielded pending   : 0 VEY\ntransparent balance: {public} VEY (x)\n")

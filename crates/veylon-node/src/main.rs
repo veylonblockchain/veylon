@@ -188,6 +188,9 @@ enum Cmd {
         /// do not vote for the modules this release supports (vey1@ names on mainnet)
         #[arg(long)]
         no_signal: bool,
+        /// fast payments: take the reward as one public balance (sendable in one transaction); works only where the chain rule is active
+        #[arg(long)]
+        public_payout: bool,
         /// approve a treasury proposal (id, repeatable) in the blocks this miner finds; nothing is approved by default
         #[arg(long = "treasury-yes")]
         treasury_yes: Vec<u32>,
@@ -841,7 +844,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         },
-        Cmd::Mine { dir, address, threads, algo, cpu_percent, pool, signal, no_signal, treasury_yes, pool_server, net } => {
+        Cmd::Mine { dir, address, threads, algo, cpu_percent, pool, signal, no_signal, public_payout, treasury_yes, pool_server, net } => {
             let (mut cfg, path) = pow_cli::load(dir)?;
             pool_server.apply(&mut cfg)?;
             net.apply(&mut cfg)?;
@@ -860,6 +863,9 @@ fn run(cli: Cli) -> Result<(), String> {
             cfg.mining.cpu_percent = cpu_percent.clamp(1, 100);
             cfg.mining.signal_bits = signal.iter().filter(|b| **b < 29).fold(0u32, |a, b| a | (1 << b));
             cfg.mining.no_auto_signal = no_signal;
+            if public_payout {
+                cfg.mining.public_payout = true;
+            }
             cfg.mining.treasury_yes = treasury_yes;
             if let Some(inv) = pool {
                 let (id, eps) = veylon_chain::pool::PoolParams::parse_invite(&inv)?;

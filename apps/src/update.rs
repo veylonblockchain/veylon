@@ -56,6 +56,9 @@ fn platform() -> &'static str {
     // "linux-aarch64" they simply find no update.
     if cfg!(windows) {
         "windows-x86_64"
+    } else if cfg!(target_os = "macos") {
+        // no macOS package is published: a Mac must never install a Linux program
+        "macos-unlisted"
     } else if cfg!(target_arch = "aarch64") {
         "linux-aarch64"
     } else {
@@ -127,11 +130,17 @@ fn failed_before(dir: &Path, version: &str) -> bool {
 
 /// Editions whose window program lies in this folder.
 fn editions(dir: &Path) -> Vec<&'static str> {
-    [(Edition::Suite, "node-miner"), (Edition::Node, "node"), (Edition::Miner, "miner"), (Edition::Wallet, "wallet")]
+    let found: Vec<&'static str> = [(Edition::Suite, "node-miner"), (Edition::Node, "node"), (Edition::Miner, "miner"), (Edition::Wallet, "wallet")]
         .into_iter()
         .filter(|(e, _)| dir.join(exe_name(&e.app_file())).is_file())
         .map(|(_, n)| n)
-        .collect()
+        .collect();
+    // A Linux server has no window program, only the console programs (node, miner, wallet, console):
+    // it takes the "node-miner" package, which holds exactly those.
+    if found.is_empty() && cfg!(all(unix, not(target_os = "macos"))) && dir.join("veylon-console").is_file() && dir.join("veylon-node").is_file() {
+        return vec!["node-miner"];
+    }
+    found
 }
 
 struct Lock(PathBuf);
@@ -535,5 +544,27 @@ mod tests {
         cleanup(&d);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_mac_never_gets_a_linux_package() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(platform(), "macos-unlisted");
+        }
+        assert_ne!(platform(), "");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_headless_linux_server_takes_the_node_miner_package() {
+        let dir = std::env::temp_dir().join(format!("veylon-editions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(editions(&dir).is_empty(), "empty folder");
+        fs::write(dir.join("veylon-console"), "x").unwrap();
+        assert!(editions(&dir).is_empty(), "console alone");
+        fs::write(dir.join("veylon-node"), "x").unwrap();
+        assert_eq!(editions(&dir), vec!["node-miner"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

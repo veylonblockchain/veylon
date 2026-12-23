@@ -87,6 +87,32 @@ pub fn handle_args(args: &[String]) -> bool {
     false
 }
 
+/// Windows: the zip has no installer. When the program is started from a folder that is not the install
+/// folder (for example Downloads) and nothing is installed yet, install it (copy to %LOCALAPPDATA%\Veylon\app,
+/// shortcuts with the icon, start at sign-in) and open the installed copy. Returns true when the installed
+/// copy was opened and this process should exit. Any failure just means: keep running from here.
+pub fn auto_install(args: &[String]) -> bool {
+    if !cfg!(windows) || args.iter().any(|a| a == "--no-install" || a == "--no-shortcut") || std::env::var_os("VEYLON_NO_SHORTCUT").is_some() || std::env::var_os("VEYLON_NO_INSTALL").is_some() {
+        return false;
+    }
+    let (here, there) = (veylon_desktop::exe_dir(), veylon_desktop::install_dir());
+    if std::fs::canonicalize(&here).ok() == std::fs::canonicalize(&there).ok() {
+        return false;
+    }
+    let name = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_owned()));
+    let Some(name) = name else { return false };
+    if there.join(&name).exists() || there.join("veylon-app.exe").exists() {
+        return false;
+    }
+    if veylon_desktop::install().is_err() {
+        return false;
+    }
+    let _ = veylon_desktop::set_autostart(true);
+    let installed = there.join(&name);
+    let installed = if installed.exists() { installed } else { there.join("veylon-app.exe") };
+    std::process::Command::new(installed).current_dir(&there).args(args.iter().skip(1)).spawn().is_ok()
+}
+
 /// Once per computer: create the shortcut on the first start.
 pub fn first_start(args: &[String]) {
     if args.iter().any(|a| a == "--no-shortcut") || std::env::var_os("VEYLON_NO_SHORTCUT").is_some() {

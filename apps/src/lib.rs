@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod data;
 pub use data::*;
@@ -124,6 +124,9 @@ pub struct Settings {
     pub become_gate: Option<bool>,
     /// Show dots instead of the wallet amount (someone may be looking).
     pub hide_balance: bool,
+    /// Merge many small coins into few big ones quietly in the background (one small fee per merge),
+    /// so that any amount can be sent at once. Only for wallets with a password.
+    pub auto_merge: bool,
 }
 
 impl Default for Settings {
@@ -145,6 +148,7 @@ impl Default for Settings {
             seen_notes: String::new(),
             become_gate: None,
             hide_balance: false,
+            auto_merge: true,
         }
     }
 }
@@ -904,6 +908,8 @@ pub struct Funds {
     pub spendable: u64,
     pub pending: u64,
     pub public: u64,
+    /// How many separate coins the shielded amount is made of (one payment can spend 4).
+    pub notes: u64,
 }
 
 impl Funds {
@@ -915,7 +921,8 @@ impl Funds {
     /// Read the output of `veylon-wallet balance`.
     pub fn parse(output: &str) -> Option<Funds> {
         let get = |k: &str| field(output, k).and_then(|v| parse_vey(v.split('(').next()?));
-        Some(Funds { spendable: get("shielded spendable")?, pending: get("shielded pending")?, public: get("transparent balance")? })
+        let notes = field(output, "unspent notes").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        Some(Funds { spendable: get("shielded spendable")?, pending: get("shielded pending")?, public: get("transparent balance")?, notes })
     }
 }
 
@@ -951,17 +958,38 @@ mod funds_tests {
     fn reads_wallet_output() {
         let out = "synced to height 7\nshielded spendable : 7,971.359711495 VEY\nshielded pending   : 20 VEY\nunspent notes      : 3\ntransparent balance: 0.5 VEY (mining rewards on networks where shielded txs are disabled)\n";
         let f = Funds::parse(out).unwrap();
-        assert_eq!(f, Funds { spendable: 7_971_359_711_495, pending: 20_000_000_000, public: 500_000_000 });
+        assert_eq!(f, Funds { spendable: 7_971_359_711_495, pending: 20_000_000_000, public: 500_000_000, notes: 3 });
+        assert_eq!(Funds::parse("shielded spendable : 1 VEY\nshielded pending   : 0 VEY\ntransparent balance: 0 VEY\n").map(|f| f.notes), Some(0));
         assert_eq!(f.total(), 7_971_859_711_495);
         assert_eq!(split_vey(f.total()), ("7,971".into(), ".859711495".into()));
         assert_eq!(split_vey(0), ("0".into(), ".00".into()));
         assert_eq!(split_vey(1_000_000_000_000_000_000), ("1,000,000,000".into(), ".00".into()));
         assert!(Funds::parse("error: wrong password").is_none());
     }
+
+    #[test]
+    fn reads_the_merge_counter_line() {
+        let m = parse_merge("PROGRESS|120|1000|880|540|60|2").unwrap();
+        assert_eq!((m.done, m.total, m.left, m.eta_secs, m.elapsed, m.round), (120, 1000, 880, Some(540), 60, 2));
+        // the time is not known before the first round has been timed
+        assert_eq!(parse_merge("PROGRESS|0|1000|1000|-1|0|0").unwrap().eta_secs, None);
+        assert!(parse_merge("round 2: sending 20 transactions").is_none());
+        assert!(parse_merge("PROGRESS|1|2").is_none());
+    }
 }
 
 /// Run a wallet command. The password goes through the environment, never the command line.
 pub fn wallet(env: &Env, keystore: &Path, password: &str, args: &[&str]) -> Result<String, String> {
+    wallet_with(env, keystore, password, args, false)
+}
+
+/// Same, but for work that must stay out of the way: one proving thread only, and it does not
+/// touch the progress shown for the payment the user started.
+pub fn wallet_quiet(env: &Env, keystore: &Path, password: &str, args: &[&str]) -> Result<String, String> {
+    wallet_with(env, keystore, password, args, true)
+}
+
+fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], background: bool) -> Result<String, String> {
     let _one = WALLET_BUSY.lock().unwrap_or_else(|e| e.into_inner());
     if matches!(args.first(), Some(&"new") | Some(&"import")) {
         protect(env);
@@ -975,13 +1003,90 @@ pub fn wallet(env: &Env, keystore: &Path, password: &str, args: &[&str]) -> Resu
     }
     // there is nobody to answer a prompt behind a window
     c.env("VEYLON_WALLET_NOPROMPT", "1");
-    let out = c.stdin(Stdio::null()).output().map_err(|e| format!("cannot run veylon-wallet: {e}"))?;
-    let text = strip_ansi(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
-    if out.status.success() {
+    if background {
+        c.env("VEYLON_PROVE_THREADS", "1");
+    }
+    // The output is read line by line while the program runs, so that a long payment (merging many
+    // small coins takes many rounds) can show how far it is.
+    if !background {
+        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), String::new()));
+        *MERGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run veylon-wallet: {e}"))?;
+    let reader = |r: Option<Box<dyn std::io::Read + Send>>, live: bool| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(r) = r {
+                for line in std::io::BufRead::split(std::io::BufReader::new(r), b'\n').map_while(Result::ok) {
+                    let line = strip_ansi(&String::from_utf8_lossy(&line)).trim_end().to_string();
+                    if live {
+                        if let Some(m) = parse_merge(line.trim()) {
+                            *MERGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+                        }
+                    }
+                    if live && !line.trim().is_empty() && !line.trim().starts_with("PROGRESS|") {
+                        if let Some(p) = PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                            p.1 = line.trim().to_string();
+                        }
+                    }
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+            text
+        })
+    };
+    let out_t = reader(child.stdout.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>), !background);
+    let err_t = reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>), false);
+    let status = child.wait().map_err(|e| format!("cannot run veylon-wallet: {e}"));
+    let (so, se) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
+    if !background {
+        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *MERGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    let text = format!("{so}{se}");
+    if status?.success() {
         Ok(text)
     } else {
         Err(text.trim().to_string())
     }
+}
+
+/// Start time and last line of the wallet program that runs now (a payment that merges many coins
+/// prints "plan: ..." and "round N: ..." lines).
+static PROGRESS: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
+
+/// Live merge counter from the wallet line `PROGRESS|done|total|left|eta_s|elapsed_s|round`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MergeProgress {
+    pub done: u64,
+    pub total: u64,
+    pub left: u64,
+    /// seconds still needed, None until the first round has been timed
+    pub eta_secs: Option<u64>,
+    pub elapsed: u64,
+    pub round: u64,
+}
+
+static MERGE: std::sync::Mutex<Option<MergeProgress>> = std::sync::Mutex::new(None);
+
+pub fn parse_merge(line: &str) -> Option<MergeProgress> {
+    let p: Vec<&str> = line.strip_prefix("PROGRESS|")?.split('|').collect();
+    if p.len() < 6 {
+        return None;
+    }
+    let n = |i: usize| p[i].trim().parse::<i64>().ok();
+    Some(MergeProgress { done: n(0)?.max(0) as u64, total: n(1)?.max(0) as u64, left: n(2)?.max(0) as u64, eta_secs: n(3).filter(|v| *v >= 0).map(|v| v as u64), elapsed: n(4)?.max(0) as u64, round: n(5)?.max(0) as u64 })
+}
+
+/// The merge counter of the running payment, if it merges small coins.
+pub fn merge_progress() -> Option<MergeProgress> {
+    *MERGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Seconds since the running wallet program started, and its last line.
+pub fn wallet_progress() -> Option<(u64, String)> {
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(t, l)| (t.elapsed().as_secs(), l.clone()))
 }
 
 /// Value of a "label : value" line in wallet output.
@@ -1086,8 +1191,10 @@ pub fn install() -> Result<PathBuf, String> {
 #[cfg(windows)]
 fn make_shortcut(ed: Edition, target: &Path, dir: &Path) -> Result<(), String> {
     let q = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    // VEYLON_SHORTCUT_DIR (tests only) puts the shortcut into one chosen folder instead of the real Desktop and Start menu
+    let places = if std::env::var_os("VEYLON_SHORTCUT_DIR").is_some() { "$env:VEYLON_SHORTCUT_DIR".to_string() } else { "[Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')".to_string() };
     let script = format!(
-        "$w=New-Object -ComObject WScript.Shell; foreach($d in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){{ $l=$w.CreateShortcut((Join-Path $d '{}.lnk')); $l.TargetPath='{}'; $l.WorkingDirectory='{}'; $l.Arguments=''; $l.IconLocation='{},0'; $l.Save() }}",
+        "$w=New-Object -ComObject WScript.Shell; foreach($d in @({places})){{ $l=$w.CreateShortcut((Join-Path $d '{}.lnk')); $l.TargetPath='{}'; $l.WorkingDirectory='{}'; $l.Arguments=''; $l.IconLocation='{},0'; $l.Save() }}",
         ed.title(),
         q(target),
         q(dir),

@@ -337,9 +337,11 @@ impl Wallet {
         let me = self.address().ok_or("view-only wallet cannot spend")?;
         let mut avail: Vec<&OwnedNote> = self.data.notes.iter().filter(|n| !n.spent && !n.pending && n.note.value > 0).collect();
         avail.sort_by_key(|n| std::cmp::Reverse(n.note.value));
-        let mut txs = vec![];
+        // Choose the groups first (cheap), then prove them side by side: every group spends its own
+        // notes, so the proofs do not depend on each other. The order of the result stays the same.
+        let mut jobs: Vec<(Vec<OwnedNote>, Recipient)> = vec![];
         for group in avail.chunks(MAX_INPUTS) {
-            if txs.len() >= max_txs || group.len() < 2 {
+            if jobs.len() >= max_txs || group.len() < 2 {
                 break;
             }
             let sum: u128 = group.iter().map(|n| n.note.value as u128).sum();
@@ -348,9 +350,26 @@ impl Wallet {
             }
             let inputs: Vec<OwnedNote> = group.iter().map(|n| (*n).clone()).collect();
             let r = Recipient { address: me.clone(), amount: (sum - fee as u128) as u64, memo: "merge".into() };
-            txs.push(Tx::Shielded { bundle: self.build_bundle_from(inputs, &[r], fee, 0, "shielded", &[])? });
+            jobs.push((inputs, r));
         }
-        Ok(txs)
+        // all processor cores (at most 16); VEYLON_PROVE_THREADS=1 gives the old one-at-a-time behaviour (for measuring)
+        let cores = std::env::var("VEYLON_PROVE_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n >= 1).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+        let workers = cores.clamp(1, 16).min(jobs.len().max(1));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut built: Vec<Option<Result<Tx, String>>> = (0..jobs.len()).map(|_| None).collect();
+        let slots = std::sync::Mutex::new(&mut built);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((inputs, r)) = jobs.get(i) else { break };
+                    let tx = self.build_bundle_from(inputs.clone(), std::slice::from_ref(r), fee, 0, "shielded", &[]).map(|bundle| Tx::Shielded { bundle });
+                    slots.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(tx);
+                });
+            }
+        });
+        drop(slots);
+        built.into_iter().map(|t| t.unwrap_or_else(|| Err("a merge transaction was not built".into()))).collect()
     }
 
     /// Number of free notes (not spent, not waiting for a confirmation).

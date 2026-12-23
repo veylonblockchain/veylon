@@ -27,6 +27,7 @@ fn find_windows_rc() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=assets/veylon.ico");
     println!("cargo:rerun-if-changed=assets/icon.png");
+    println!("cargo:rerun-if-env-changed=VEYLON_SKIP_RESOURCE");
     println!("cargo:rerun-if-env-changed=RC_ZIG");
     println!("cargo:rerun-if-env-changed=CARGO_ZIGBUILD_ZIG_PATH");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || env::var("VEYLON_SKIP_RESOURCE").as_deref() == Ok("1") {

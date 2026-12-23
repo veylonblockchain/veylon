@@ -551,3 +551,53 @@ fn merge_rounds_make_many_small_notes_payable_at_once() {
     // nothing left to merge
     assert!(e.bob.build_merge_round(fee, 50).unwrap().is_empty());
 }
+
+/// Measurement, not a check: `cargo test --release -p veylon-wallet-core merge_speed -- --ignored --nocapture`.
+/// Gives a wallet about 1 000 small notes, then merges them to one with the OLD settings (20 transactions per
+/// round, one proof at a time) and the NEW ones (100 per round, all cores). Prints the real times (proofs + the
+/// chain applying every block); the wait for the network between rounds (at least one block per round) is NOT in it.
+#[test]
+#[ignore]
+fn merge_speed_old_vs_new() {
+    fn run(per_round: usize, threads: &str) -> (usize, f64, f64) {
+        std::env::set_var("VEYLON_PROVE_THREADS", threads);
+        let mut e = Env::new();
+        let bob_addr = e.bob.address().unwrap();
+        // 1 000 notes of 0.5 VEY from alice's 1 000 + 500 VEY: 3 notes per transaction
+        let n: usize = std::env::var("MERGE_NOTES").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+        let mut made = 0;
+        while made < n {
+            let rs: Vec<Recipient> = (0..3).map(|_| Recipient { address: bob_addr.clone(), amount: UNIT / 2, memo: "dust".into() }).collect();
+            let tx = e.alice.build_send(&rs, 100_000).unwrap();
+            e.alice.mark_pending(&tx);
+            e.block(vec![tx]).unwrap();
+            e.alice.clear_pending();
+            made += 3;
+        }
+        let start_notes = e.bob.free_notes();
+        let t0 = std::time::Instant::now();
+        let (mut rounds, mut prove) = (0usize, 0f64);
+        while e.bob.free_notes() > 1 {
+            let t = std::time::Instant::now();
+            let txs = e.bob.build_merge_round(100_000, per_round).unwrap();
+            prove += t.elapsed().as_secs_f64();
+            if txs.is_empty() {
+                break;
+            }
+            for t in &txs {
+                e.bob.mark_pending(t);
+            }
+            e.block(txs).unwrap();
+            e.bob.clear_pending();
+            rounds += 1;
+        }
+        println!("  start notes {start_notes}, end notes {}", e.bob.free_notes());
+        (rounds, prove, t0.elapsed().as_secs_f64())
+    }
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let old = run(20, "1");
+    println!("OLD (20 per round, 1 proof at a time): {} rounds, proving {:.1} s, total {:.1} s", old.0, old.1, old.2);
+    let new = run(100, &cores.to_string());
+    println!("NEW (100 per round, {cores} cores): {} rounds, proving {:.1} s, total {:.1} s", new.0, new.1, new.2);
+    println!("proving speed-up x{:.1}; rounds to wait for the network: {} -> {}", old.1 / new.1.max(0.001), old.0, new.0);
+}
