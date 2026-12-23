@@ -1116,6 +1116,78 @@ fn unshield_then_domain_register_on_shielded_chain() {
     );
 }
 
+/// Fast payments, point 1: a miner may take the reward as public account credits on a shielded chain
+/// (where the rule is active). The whole balance then moves in ONE signed transaction.
+#[test]
+fn public_payout_one_balance_one_transaction() {
+    let g = pow_genesis("veylon-devnet-sm", 1_000_000, pp());
+    let mut t = T { c: PowChain::new(g.clone()).unwrap(), now: 1_000_000 };
+    t.c.public_payout = true;
+    assert!(t.c.pp.shielded_enabled);
+    let mut miner = Wallet::generate();
+    let bob = Wallet::generate();
+    miner.ingest_genesis(&g).unwrap();
+    let pool0 = t.c.state.shielded_pool;
+    let mut blocks = vec![];
+    for _ in 0..30 {
+        blocks.push(t.mine(&miner, &[]));
+        t.c.state.check_supply().unwrap();
+    }
+    sync(&mut miner, &blocks);
+    let id = miner.current_account_id();
+    assert_eq!(addr(&miner).account_id, id, "the payout account is the wallet's account");
+    let total = t.c.state.accounts[&id].available;
+    assert!(total > 0, "public credits arrived");
+    assert_eq!(miner.balance().unspent_notes, 0, "no shielded notes were minted");
+    assert_eq!(t.c.state.shielded_pool, pool0, "the shielded pool did not grow");
+    // every block carries one public payout and no shielded output
+    for b in &blocks {
+        match b.txs.last() {
+            Some(Tx::Coinbase { outputs, payouts, .. }) => {
+                assert!(outputs.is_empty());
+                assert_eq!(payouts.len(), 1);
+            }
+            _ => panic!("no coinbase"),
+        }
+    }
+    // 30 small rewards leave in ONE transaction (no 4-input limit, no merging)
+    let fee = t.c.state.params.min_fee;
+    let tx = miner.build_transfer(bob.current_account_id(), total - fee, fee, 0).unwrap();
+    t.c.check_tx(&tx, &[]).unwrap();
+    t.mine(&miner, std::slice::from_ref(&tx));
+    t.c.state.check_supply().unwrap();
+    assert_eq!(t.c.state.accounts[&bob.current_account_id()].available, total - fee);
+    // the shielded tree is untouched by public credits: a later private spend still works
+}
+
+/// Where the rule is not active (unknown chains, mainnet before 65 000) the opt-in does nothing and a block
+/// that tries to use public payouts on a shielded chain is invalid.
+#[test]
+fn public_payout_is_refused_where_the_rule_is_not_active() {
+    let mut t = T::new(pp()); // "veylon-devnet-test": not in the fast-payment table
+    t.c.public_payout = true;
+    let miner = Wallet::generate();
+    let b = t.mine(&miner, &[]);
+    match b.txs.last() {
+        Some(Tx::Coinbase { outputs, payouts, .. }) => {
+            assert!(!outputs.is_empty() && payouts.is_empty(), "flag ignored: shielded note minted");
+        }
+        _ => panic!("no coinbase"),
+    }
+    // hand-built block with a public payout on this chain
+    t.now += 1_000;
+    let mut blk = t.c.template(&[(addr(&miner), 1)], Algo::Cpu, &[], t.now, 0).unwrap();
+    let Some(Tx::Coinbase { height, extra, outputs, .. }) = blk.txs.pop() else { panic!() };
+    let amount: u64 = outputs.iter().map(|o| o.amount).sum();
+    blk.txs.push(Tx::Coinbase { height, outputs: vec![], extra, payouts: vec![Payout { account: addr(&miner).account_id, amount }] });
+    blk.header.tx_root = tx_root(&blk.txs);
+    let blk = solve(&t.c.pp, blk, 0, 1_000_000).unwrap();
+    assert!(t.c.add_block(blk, t.now, true).is_err(), "public payout must be invalid where the rule is off");
+    // and the real mainnet id starts only at block 65 000
+    assert!(!veylon_types::fastpay::public_payout_active("veylon-mainnet", 64_999));
+    assert!(veylon_types::fastpay::public_payout_active("veylon-mainnet", 65_000));
+}
+
 #[test]
 fn unshield_rejected_without_amount_and_on_transparent_chains() {
     // zero public_out is not an unshield

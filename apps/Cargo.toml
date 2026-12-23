@@ -1,6 +1,6 @@
 [package]
 name = "veylon-desktop"
-version = "3.0.17"
+version = "3.0.18"
 edition = "2021"
 description = "Veylon desktop and console apps (Node, Miner, Node+Miner, Wallet)"
 
@@ -26,6 +26,10 @@ tao = { version = "0.38", optional = true }
 name = "veylon-app"
 path = "src/bin/app/main.rs"
 required-features = ["gui"]
+
+[[bin]]
+name = "veylon-setup"
+path = "src/bin/setup.rs"
 
 [[bin]]
 name = "veylon-console"

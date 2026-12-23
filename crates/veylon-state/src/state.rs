@@ -9,6 +9,37 @@ use veylon_types::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
+/// Proofs that already verified once. Verification is a pure function of the statement and the proof bytes, so
+/// remembering a success never changes a result; it only avoids doing the same work again. Without it a node
+/// re-verified every waiting proof on each new submission, again for the block template and again on block import.
+const PROOF_CACHE_MAX: usize = 20_000;
+static PROOF_CACHE: std::sync::OnceLock<std::sync::Mutex<(HashSet<H256>, VecDeque<H256>)>> = std::sync::OnceLock::new();
+
+fn stark_verified(b: &ShieldedBundle) -> bool {
+    let st = Statement::from_bundle(b);
+    let key = veylon_crypto::hash::hash("veylon.proofcache.v1", &[&st.digest(), &b.proof.bytes]);
+    let cache = PROOF_CACHE.get_or_init(|| std::sync::Mutex::new((HashSet::new(), VecDeque::new())));
+    if let Ok(g) = cache.lock() {
+        if g.0.contains(&key) {
+            return true;
+        }
+    }
+    if !StarkProofSystem.verify(&st, &b.proof.bytes) {
+        return false;
+    }
+    if let Ok(mut g) = cache.lock() {
+        if g.0.insert(key) {
+            g.1.push_back(key);
+            if g.1.len() > PROOF_CACHE_MAX {
+                if let Some(old) = g.1.pop_front() {
+                    g.0.remove(&old);
+                }
+            }
+        }
+    }
+    true
+}
+
 const ANCHOR_WINDOW: usize = 512;
 /// Upper bound on a serialized shielded-transfer STARK proof (typical: ~33 KB).
 const MAX_PROOF_BYTES: usize = 128 * 1024;
@@ -682,7 +713,7 @@ impl State {
         }
         // real Winterfell STARK verification (range + balance + output-commitment opening,
         // bound to the full statement incl. the binding key that signs the tx sighash)
-        if !StarkProofSystem.verify(&Statement::from_bundle(b), &b.proof.bytes) {
+        if !stark_verified(b) {
             return Err("STARK proof verification failed".into());
         }
         if (self.shielded_pool as u128) < b.fee as u128 + b.public_out as u128 {
@@ -1525,8 +1556,10 @@ impl State {
         }
         let Tx::Coinbase { height, outputs, extra, payouts } = &block.txs[n - 1] else { return Err("last tx must be the coinbase".into()) };
         let shielded_ok = pp.shielded_enabled;
-        let count = if shielded_ok { outputs.len() } else { payouts.len() };
-        if *height != hd.height || count == 0 || count > MAX_COINBASE_OUTPUTS || extra.len() > 64 || (shielded_ok && !payouts.is_empty()) || (!shielded_ok && !outputs.is_empty()) {
+        // fast payments: once the rule is active a shielded chain also accepts public payouts
+        let public_ok = shielded_ok && veylon_types::fastpay::public_payout_active(&self.chain_id, hd.height);
+        let count = if public_ok { outputs.len() + payouts.len() } else if shielded_ok { outputs.len() } else { payouts.len() };
+        if *height != hd.height || count == 0 || count > MAX_COINBASE_OUTPUTS || extra.len() > 64 || (shielded_ok && !public_ok && !payouts.is_empty()) || (!shielded_ok && !outputs.is_empty()) {
             return Err("bad coinbase height or output count (or wrong output kind for this network)".into());
         }
         if extra.len() > 32 && self.deployment_active("qip-9001-rehearsal-dummy").is_some() {
@@ -1557,7 +1590,10 @@ impl State {
         }
         for p in payouts {
             self.accounts.entry(p.account).or_default().available += p.amount;
-            self.tree.append(veylon_crypto::hash::hash("veylon.transparent.coinbase.v1", &[&p.account, &p.amount.to_le_bytes(), &hd.height.to_le_bytes()]));
+            // on a shielded chain the tree holds note commitments only (wallets count them)
+            if !shielded_ok {
+                self.tree.append(veylon_crypto::hash::hash("veylon.transparent.coinbase.v1", &[&p.account, &p.amount.to_le_bytes(), &hd.height.to_le_bytes()]));
+            }
         }
         self.drain_treasury();
         self.step_treasury(&hrt_extra_yes(extra, due.is_some()));

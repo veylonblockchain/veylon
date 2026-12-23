@@ -136,6 +136,9 @@ pub struct PowChain {
     pub stall_override: Option<u64>,
     /// Operator opt-out: do not add the software's own module signals to mined blocks.
     pub no_auto_signal: bool,
+    /// Fast payments: this miner takes its reward as public account credits (one transparent
+    /// balance, sendable in one transaction). Only effective once the chain rule is active.
+    pub public_payout: bool,
     /// QIP-0029: treasury proposals this miner approves. Empty unless the node's owner says so.
     pub treasury_yes: Vec<u32>,
     ram: Mutex<RamCaches>,
@@ -180,6 +183,7 @@ impl PowChain {
             guard_override: None,
             stall_override: None,
             no_auto_signal: false,
+            public_payout: false,
             treasury_yes: vec![],
             ram: Mutex::new(RamCaches::default()),
             cum_notes: HashMap::new(),
@@ -748,8 +752,8 @@ impl PowChain {
         if outputs.is_empty() {
             return Err("nothing to mint".into());
         }
-        if !self.pp.shielded_enabled {
-            // transparent network: pay accounts instead of shielded notes
+        if !self.pp.shielded_enabled || (self.public_payout && veylon_types::fastpay::public_payout_active(&self.genesis.chain_id, height)) {
+            // transparent network (or opt-in public payout): pay accounts instead of shielded notes
             let mut pays: Vec<Payout> = vec![];
             for o in &outputs {
                 let _ = o;

@@ -551,6 +551,9 @@ impl App {
             ui.label(format!("{} {APP_VERSION}", self.t("Version", "Версия")));
             let auto = self.t("Install new versions automatically", "Инсталирай новите версии автоматично");
             ui.checkbox(&mut self.s.auto_update, auto);
+            let merge = self.t("Merge small coins in the background (about 0.0001 VEY per merge)", "Сливай дребните монети на заден план (около 0.0001 VEY на сливане)");
+            ui.checkbox(&mut self.s.auto_merge, merge);
+            hint(ui, self.t("Mining gives one small coin per block, and one payment can spend only 4 coins. Merging them while you wait makes sending everything instant. Only wallets with a password.", "Копаенето дава по една дребна монета на блок, а едно плащане може да хване само 4 монети. Сливането отнапред прави изпращането на всичко мигновено. Само за портфейли с парола."));
             hint(ui, self.t("Only versions signed with the Veylon update key are installed. If anything fails, the current version stays.", "Инсталират се само версии, подписани с ключа за обновления на Veylon. При проблем остава сегашната."));
             if button(ui, self.t("Check now", "Провери сега"), false, self.update.busy.is_none()) {
                 self.update = start_update(self.env.clone(), ui.ctx().clone());

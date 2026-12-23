@@ -46,6 +46,10 @@ pub struct MiningConfig {
     /// do not signal for the modules this release supports (vey1@ names on mainnet)
     #[serde(default)]
     pub no_auto_signal: bool,
+    /// fast payments: take the reward as one public balance instead of shielded notes
+    /// (only has an effect once the chain rule is active; off on mainnet until released)
+    #[serde(default)]
+    pub public_payout: bool,
     /// QIP-0029: treasury proposal ids this miner approves in the blocks it mines; empty by default
     #[serde(default)]
     pub treasury_yes: Vec<u32>,
@@ -53,7 +57,7 @@ pub struct MiningConfig {
 
 impl Default for MiningConfig {
     fn default() -> Self {
-        MiningConfig { enabled: false, address: String::new(), threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, treasury_yes: vec![] }
+        MiningConfig { enabled: false, address: String::new(), threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![] }
     }
 }
 
@@ -347,6 +351,7 @@ impl PowNode {
         }
         let pool_server = cfg.pool_server.clone().map(|c| crate::poolsrv::PoolServer::new(c, &chain.genesis.chain_id, &cfg.name));
         chain.no_auto_signal = cfg.mining.no_auto_signal;
+        chain.public_payout = cfg.mining.public_payout;
         chain.treasury_yes = cfg.mining.treasury_yes.clone();
         let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, mempool: vec![], evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
         let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
@@ -1774,6 +1779,39 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
                 Some(b) => Response::json(&pow_block_summary(&b, true)),
                 None => Response::error(404, "block not found"),
             }
+        }
+        // Fast receipt: this node's signed "I have this transaction, it conflicts with nothing I know"
+        // (or "it is in block N"). Not final settlement; see veylon_types::fastpay.
+        ("GET", ["tx", h, "receipt"]) => {
+            let Ok(h) = from_hex32(h) else { return Response::error(400, "bad hash") };
+            if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+                if !net.guard.lock().unwrap().allow_up_to(&format!("receipt:{who}"), now_ms(), 600) {
+                    return Response::error(429, "too many receipt requests; slow down");
+                }
+            }
+            let (chain_id, height, committed) = {
+                let n = node.lock().unwrap();
+                let cid = n.chain.state.chain_id.clone();
+                let tip = n.chain.height();
+                if n.mempool.iter().any(|t| t.hash() == h) {
+                    (cid, tip, false)
+                } else {
+                    let mut found = None;
+                    for height in (tip.saturating_sub(200).max(1)..=tip).rev() {
+                        if n.chain.block_at(height).is_some_and(|b| b.txs.iter().any(|t| t.hash() == h)) {
+                            found = Some(height);
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(bh) => (cid, bh, true),
+                        None => return Response::error(404, "this node does not hold that transaction"),
+                    }
+                }
+            };
+            let pk = hex::encode(net.identity.public_key());
+            let sig = hex::encode(net.identity.sign(&veylon_types::fastpay::receipt_msg(&chain_id, &h, height, committed)));
+            Response::json(&veylon_types::fastpay::Receipt { chain_id, tx_hash: to_hex(&h), height, committed, node_id: crate::p2p::node_id_of(&pk), node_pk: pk, sig })
         }
         ("GET", ["tx", h]) => {
             let Ok(h) = from_hex32(h) else { return Response::error(400, "bad hash") };

@@ -7,6 +7,7 @@ android.json; the .mldsa65.sig signatures are made afterwards by the release key
          --apk dist/veylon-<V>-android.apk --out release-out/v<V>/public
 
 Packages (names the website links and the app updater read):
+  Veylon-Setup.exe                               ONE file installer for Windows (setup program + flat zip inside)
   veylon-windows-x86_64.zip / .tar.gz            all programs, flat
   veylon-<edition>-<V>-windows-x86_64.zip        update packages read by apps/src/update.rs (node-miner|node|miner|wallet)
   veylon-linux-x86_64.tar.gz, veylon-linux-aarch64.tar.gz, veylon-macos-{aarch64,x86_64}.{tar.gz,zip}   flat; a window program
@@ -48,7 +49,7 @@ def app(target, name, ext=""):
 
 README = """Veylon {title} {V}  (Veylon mainnet)
 
-Windows: double-click Install.cmd  (or run {appname} without installing)
+Windows: double-click Install.cmd  (or run {appname}: on the first start it installs itself, with the icon)
 No screen / server: veylon-console  (menu; 'veylon-console help')
   run in background:  veylon-console background
   public node:        veylon-node start --public-door
@@ -123,6 +124,14 @@ flat += [(f"veylon-{p}.exe", prog(win, f"veylon-{p}", ".exe")) for p in ("node",
 write_zip(OUT / "veylon-windows-x86_64.zip", flat)
 write_tgz(OUT / "veylon-windows-x86_64.tar.gz", flat)
 
+# ONE-file Windows installer: the setup program + the flat zip + trailer (see apps/src/bin/setup.rs).
+# Double-click: unpacks, makes the Desktop/Start shortcuts with the icon, starts at sign-in, opens the app.
+import struct
+_setup = app(win, "veylon-setup", ".exe")
+if _setup.is_file():
+    _zip = (OUT / "veylon-windows-x86_64.zip").read_bytes()
+    (OUT / "Veylon-Setup.exe").write_bytes(_setup.read_bytes() + _zip + b"VEYSET01" + struct.pack("<Q", len(_zip)))
+
 # Linux / macOS: flat, window program only if it was built
 for plat, ntarget, atarget, gui, both in (
     ("linux-x86_64", "x86_64-unknown-linux-musl", "x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu", False),
@@ -138,6 +147,10 @@ for plat, ntarget, atarget, gui, both in (
     if gui and (APPS / gui / "release" / "veylon-app").is_file():
         ents.append(("veylon-app", APPS / gui / "release" / "veylon-app"))
     write_tgz(OUT / f"veylon-{plat}.tar.gz", ents)
+    if plat.startswith("linux-"):
+        # update package read by apps/src/update.rs on a server: the console programs only, in a folder named like the file
+        folder = f"veylon-node-miner-{V}-{plat}"
+        write_tgz(OUT / f"{folder}.tar.gz", [(f"{folder}/{n}", src) for n, src in ents if n in ("veylon-node", "veylon-miner", "veylon-wallet", "veylon-console")])
     if both:
         write_zip(OUT / f"veylon-{plat}.zip", ents)
         # zip loses the executable bit; the tar.gz is the one with it. Both are published like before.
@@ -176,6 +189,7 @@ def entry(platform, edition, name):
     return dict(platform=platform, edition=edition, file=name, url=BASE + name, size=p.stat().st_size,
                 sha256=hashlib.sha256(p.read_bytes()).hexdigest())
 rfiles = [entry("windows-x86_64", "suite", "veylon-windows-x86_64.tar.gz")]
+rfiles.append(entry("windows-x86_64", "installer", "Veylon-Setup.exe"))
 rfiles.append(entry("windows-x86_64", "suite-zip", "veylon-windows-x86_64.zip"))
 for plat in ("macos-aarch64", "macos-x86_64"):
     if (OUT / f"veylon-{plat}.tar.gz").is_file():

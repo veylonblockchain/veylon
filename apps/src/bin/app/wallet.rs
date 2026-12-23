@@ -239,6 +239,48 @@ impl App {
         }
     }
 
+    /// While a payment runs (merging many small coins takes many rounds) say so, with the last line
+    /// of the wallet program, so that a waiting window is not mistaken for a stuck one.
+    fn wallet_working(&self, ui: &mut egui::Ui) {
+        if self.wallet.busy.is_none() {
+            return;
+        }
+        let (secs, line) = veylon_desktop::wallet_progress().unwrap_or((0, String::new()));
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                title(ui, self.t("Working, please do not close the app", "Работя, не затваряй приложението"));
+            });
+            hint(ui, self.t(
+                "A payment of many small coins first merges them in rounds, and each round waits for the network to confirm. This can take many minutes. Nothing is lost if you wait.",
+                "Плащане от много дребни монети първо ги слива на кръгове, а всеки кръг чака мрежата да потвърди. Може да отнеме много минути. Нищо не се губи, ако изчакаш.",
+            ));
+            if let Some(m) = veylon_desktop::merge_progress() {
+                let frac = if m.total == 0 { 0.0 } else { (m.done as f32 / m.total as f32).clamp(0.0, 1.0) };
+                ui.add(egui::ProgressBar::new(frac).show_percentage());
+                let eta = match m.eta_secs {
+                    None => self.t("time: calculating after the first round", "време: смята се след първия кръг").to_string(),
+                    Some(s) if s < 90 => format!("{} {} {}", self.t("about", "остава около"), s, self.t("s left", "сек")),
+                    Some(s) => format!("{} {} {}", self.t("about", "остава около"), (s + 30) / 60, self.t("min left", "мин")),
+                };
+                ui.label(RichText::new(format!(
+                    "{} {} {} {} · {} {} · {}",
+                    self.t("Merged", "Сляти"),
+                    m.done,
+                    self.t("of", "от"),
+                    m.total,
+                    self.t("left", "остават"),
+                    m.left,
+                    eta
+                )).strong());
+            } else if !line.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&line).monospace()).wrap());
+            }
+            hint(ui, &format!("{} {}:{:02}", self.t("Running for", "Работи вече"), secs / 60, secs % 60));
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
     pub fn wallet_message(&self, ui: &mut egui::Ui) {
         if let Some((ok, m)) = &self.wallet.message {
             ui.add(egui::Label::new(RichText::new(m).color(if *ok { good() } else { bad() })).wrap());
@@ -594,6 +636,7 @@ impl App {
         let exists = std::path::Path::new(self.wallet.file.trim()).exists();
         self.wallet_actions_bar(ui);
         self.balance_hero(ui, snap);
+        self.wallet_working(ui);
         self.wallet_message(ui);
         self.seed_card(ui);
         self.keystore_card(ui, false);

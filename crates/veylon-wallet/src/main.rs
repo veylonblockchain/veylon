@@ -9,7 +9,7 @@ mod treasury_cmd;
 use clap::{Parser, Subcommand};
 use veylon_crypto::hash::{from_hex32, to_hex};
 use veylon_crypto::keys::{addr_net, set_addr_net, AddrNet, ViewingKey};
-use veylon_net::{get_json, post_json};
+use veylon_net::{get_json as get_json_once, post_json};
 use veylon_types::*;
 use veylon_wallet_core::{Recipient, Wallet, WalletData};
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,12 @@ enum Cmd {
         /// Merge transactions sent together in one round
         #[arg(long, default_value_t = 20)]
         per_round: usize,
+        /// Stop when this many free notes are left (one payment can spend 4)
+        #[arg(long, default_value_t = 1)]
+        keep: usize,
+        /// Run at most this many rounds, then stop (0 = no limit). The desktop app uses 1 for its quiet background merging.
+        #[arg(long, default_value_t = 0)]
+        rounds: usize,
     },
     /// Send a private (shielded) payment.
     Send {
@@ -121,6 +127,10 @@ enum Cmd {
         /// Do not merge small notes first (by default the wallet merges them when one payment cannot cover the amount)
         #[arg(long)]
         no_merge: bool,
+        /// Send from the PUBLIC balance (mining rewards taken with --public-payout): one signed transaction, any amount, no merging.
+        /// The amount and the recipient account are visible on the chain.
+        #[arg(long)]
+        public: bool,
     },
     /// Register or renew a ".vey" name (paid from the transparent account balance; tiered price,
     /// 50% burned). Shows a phishing warning for look-alike names.
@@ -572,6 +582,37 @@ fn worth_saving(before: (u64, usize, usize, usize), after: (u64, usize, usize, u
     (before.1, before.2, before.3) != (after.1, after.2, after.3) || after.0 < before.0 || after.0 >= before.0 + 60
 }
 
+/// A network error that may pass (timeout, refused connection, busy node), not an answer such as
+/// "HTTP 400: invalid". One lost reply must not end a payment that already took an hour.
+fn transient(e: &str) -> bool {
+    match e.strip_prefix("HTTP ") {
+        Some(rest) => rest.starts_with('5') || rest.starts_with("429") || rest.starts_with("408"),
+        None => true,
+    }
+}
+
+/// Try again after short waits (2, 4, 8, 15, 30 s) while the error looks temporary.
+fn retrying<T>(what: &str, mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut wait = 2u64;
+    for attempt in 1..=6 {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt < 6 && transient(&e) => {
+                println!("no answer from the node ({what}): {e}; trying again in {wait} s ({attempt}/5)");
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                wait = (wait * 2).min(30);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err("no answer from the node".into())
+}
+
+/// A read from the node that tries again on a passing error.
+fn get_json<T: serde::de::DeserializeOwned>(host: &str, path: &str) -> Result<T, String> {
+    retrying(path.split('?').next().unwrap_or(path), || get_json_once(host, path))
+}
+
 fn follow_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     let test = addr_net() == AddrNet::Testnet;
     if w.data.genesis_hash.is_some() && !test {
@@ -603,7 +644,10 @@ static MERGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// `send --to <64-hex account id | acct:<id> | treasury>` on a shielded network is an unshield to that account
 /// (e.g. straight to the Genesis Treasury): same merging, same `--max`, no second command to learn.
 fn account_send_to_unshield(rpc: &str, cmd: Cmd) -> Cmd {
-    let Cmd::Send { to, amount, max, fee, wait, .. } = &cmd else { return cmd };
+    let Cmd::Send { to, amount, max, fee, wait, public, .. } = &cmd else { return cmd };
+    if *public {
+        return cmd;
+    }
     let t = to.trim();
     let t = t.strip_prefix("acct:").unwrap_or(t);
     let hex = t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit());
@@ -656,6 +700,44 @@ fn sync_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Merge transactions per round when a payment merges small notes by itself. The proofs of one round
+/// are made side by side on all processor cores and sent together; more per round means fewer rounds
+/// to wait for (a node accepts 1 500 requests per 10 seconds from one source).
+const AUTO_PER_ROUND: usize = 100;
+
+/// 0 = merge until done; otherwise stop after this many rounds (`consolidate --rounds`).
+static ROUND_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A rough plan for the user: (merge transactions, rounds) to bring `notes` free notes down to `keep`.
+fn merge_plan(notes: usize, keep: usize, per_round: usize) -> (usize, usize) {
+    let (mut n, mut txs, mut rounds) = (notes, 0usize, 0usize);
+    while n > keep.max(1) && rounds < 500 {
+        let groups = (n / 4 + usize::from(n % 4 >= 2)).min(per_round);
+        if groups == 0 {
+            break;
+        }
+        txs += groups;
+        n = n.saturating_sub(groups * 3);
+        rounds += 1;
+    }
+    (txs, rounds)
+}
+
+/// One progress line for people and for the desktop app. The app reads the part after `PROGRESS|`:
+/// done|total|left|eta_seconds (-1 = not known yet)|elapsed_seconds|round.
+fn print_progress(total: usize, left: usize, keep: usize, per_round: usize, rounds_done: usize, elapsed: u64, round: usize) {
+    let done = total.saturating_sub(left);
+    let eta: i64 = if rounds_done == 0 {
+        -1
+    } else {
+        let per = elapsed as f64 / rounds_done as f64;
+        (merge_plan(left, keep, per_round).1 as f64 * per).round() as i64
+    };
+    let eta_text = if eta < 0 { "calculating the time".to_string() } else if eta < 90 { format!("about {eta} s left") } else { format!("about {} min left", (eta + 30) / 60) };
+    println!("merged {done} of {total} small notes, {left} left, {eta_text}");
+    println!("PROGRESS|{done}|{total}|{left}|{eta}|{elapsed}|{round}");
+}
+
 /// Merge small notes in rounds (each round: groups of 4 notes become 1 note) until one payment of
 /// `needed` is possible, or until nothing is left to merge. Waits for each round to confirm.
 fn consolidate(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
@@ -667,10 +749,23 @@ fn consolidate(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<
 
 fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
     let started = std::time::Instant::now();
+    let (plan_txs, plan_rounds) = merge_plan(w.free_notes(), keep, per_round);
+    if plan_txs > 0 {
+        println!("plan: {} small notes, about {plan_txs} merge transaction(s) in about {plan_rounds} round(s); network fee about {} in total. Each round waits for the network to confirm.", w.free_notes(), fmt_qvl(fee.saturating_mul(plan_txs as u64)));
+    }
+    let total_notes = w.free_notes();
+    let mut rounds_done = 0usize;
+    if plan_txs > 0 {
+        print_progress(total_notes, total_notes, keep, per_round, 0, 0, 0);
+    }
     let mut sent = 0usize;
     let mut best = usize::MAX;
     let mut stalled = 0u32;
     for round in 1..=500 {
+        let limit = ROUND_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        if limit > 0 && round > limit {
+            break;
+        }
         if let Some(n) = needed {
             if w.payable() >= n {
                 break;
@@ -684,6 +779,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         if txs.is_empty() {
             break;
         }
+        println!("round {round}: sending {} merge transaction(s), waiting for the network ({} free notes now, {} s so far)", txs.len(), before, started.elapsed().as_secs());
         let mut hashes = vec![];
         for tx in &txs {
             hashes.push(submit(rpc, tx)?);
@@ -706,6 +802,8 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         }
         save(path, w)?;
         println!("round {round}: {} merge transaction(s) confirmed, {} -> {} free notes, one payment can now move {} ({} s)", txs.len(), before, w.free_notes(), fmt_qvl(w.payable()), started.elapsed().as_secs());
+        rounds_done += 1;
+        print_progress(total_notes, w.free_notes(), keep, per_round, rounds_done, started.elapsed().as_secs(), round);
         // A miner paying into this very wallet adds notes while we merge. If the count has not gone
         // down for 3 rounds, stop instead of chasing it forever; what is merged so far stays merged.
         if w.free_notes() < best {
@@ -729,13 +827,23 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
 }
 
 fn submit(rpc: &str, tx: &Tx) -> Result<String, String> {
-    let r: serde_json::Value = post_json(rpc, "/api/submit", tx)?;
+    let mut lost = false;
+    let r = retrying("sending the transaction", || {
+        let r = post_json::<serde_json::Value>(rpc, "/api/submit", tx);
+        match &r {
+            Err(e) if transient(e) => lost = true,
+            // The first try may have arrived although the answer was lost: the node already knows the transaction.
+            Err(_) if lost && get_json_once::<serde_json::Value>(rpc, &format!("/api/tx/{}", to_hex(&tx.hash()))).is_ok() => return Ok(serde_json::json!({ "tx_hash": to_hex(&tx.hash()) })),
+            _ => {}
+        }
+        r
+    })?;
     Ok(r["tx_hash"].as_str().unwrap_or("").to_string())
 }
 
 fn wait_tx(rpc: &str, h: &str) -> Result<u64, String> {
     for _ in 0..1200 {
-        if let Ok(v) = get_json::<serde_json::Value>(rpc, &format!("/api/tx/{h}")) {
+        if let Ok(v) = get_json_once::<serde_json::Value>(rpc, &format!("/api/tx/{h}")) {
             if v["status"] == "committed" {
                 return Ok(v["height"].as_u64().unwrap_or(0));
             }
@@ -745,8 +853,28 @@ fn wait_tx(rpc: &str, h: &str) -> Result<u64, String> {
     Err("timed out waiting for commit".into())
 }
 
+/// Fast receipt (no chain rule involved): the node's signed "I have it and it conflicts with nothing I
+/// know". Shown within a second; the payment is final only when blocks confirm it.
+fn fast_receipt(rpc: &str, h: &str) {
+    let t0 = std::time::Instant::now();
+    let Ok(hash) = veylon_crypto::hash::from_hex32(h) else { return };
+    let Ok(st) = get_json_once::<serde_json::Value>(rpc, "/api/status") else { return };
+    let Some(chain_id) = st["chain_id"].as_str() else { return };
+    match get_json_once::<veylon_types::fastpay::Receipt>(rpc, &format!("/api/tx/{h}/receipt")) {
+        Ok(r) if r.verify(chain_id, &hash) => println!(
+            "fast receipt: node {} signed (ML-DSA-65) that it {} in {} ms. This is not final yet: wait for blocks to confirm.",
+            r.node_id,
+            if r.committed { format!("has the payment in block {}", r.height) } else { "has the payment and sees no conflict".to_string() },
+            t0.elapsed().as_millis()
+        ),
+        Ok(_) => println!("fast receipt: the node's signature did NOT verify; do not rely on it"),
+        Err(_) => {} // older node: no receipts
+    }
+}
+
 fn finish(rpc: &str, h: &str, wait: bool) -> Result<(), String> {
     println!("submitted tx {h}");
+    fast_receipt(rpc, h);
     if wait {
         let height = wait_tx(rpc, h)?;
         println!("committed in block {height}");
@@ -1001,7 +1129,7 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("shielded pending   : {}", fmt_qvl(b.pending));
             println!("unspent notes      : {}", b.unspent_notes);
             let a = account(rpc, &w)?;
-            println!("transparent balance: {} (mining rewards on networks where shielded txs are disabled)", fmt_qvl(a["available"].as_u64().unwrap_or(0)));
+            println!("transparent balance: {} (public balance: mining rewards taken with --public-payout, or any network where shielded txs are disabled; send it with `send --public`)", fmt_qvl(a["available"].as_u64().unwrap_or(0)));
             if a["exists"].as_bool().unwrap_or(false) {
                 let g = |k: &str| fmt_qvl(a[k].as_u64().unwrap_or(0));
                 println!("account (transparent staking/vesting account {}…):", &w.account_id_hex()[..12]);
@@ -1020,28 +1148,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         }
-        Cmd::Consolidate { target, fee, per_round } => {
+        Cmd::Consolidate { target, fee, per_round, keep, rounds } => {
+            ROUND_LIMIT.store(rounds, std::sync::atomic::Ordering::Relaxed);
             let (mut w, _) = load(&cli.wallet)?;
             sync(&mut w, rpc)?;
             let need = match target {
                 Some(t) => Some(parse_qvl(&t)?),
                 None => None,
             };
-            consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, need, 1, per_round.clamp(1, 100))?;
+            consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, need, keep.max(1), per_round.clamp(1, 100))?;
             let b = w.balance();
             println!("done: {} free note(s), spendable {}, one payment can move {}", w.free_notes(), fmt_qvl(b.spendable), fmt_qvl(w.payable()));
         }
-        Cmd::Send { to, amount, max, fee, memo, wait, nonce, no_merge } => {
+        Cmd::Send { to, amount, max, fee, memo, wait, nonce, no_merge, public } => {
             let (mut w, _) = load(&cli.wallet)?;
             let to = if let Some(f) = to.strip_prefix('@') { std::fs::read_to_string(f).map_err(|e| e.to_string())? } else { to };
             let g: Genesis = get_json(rpc, "/api/genesis")?;
             let (to, handle_account) = payee(rpc, &g.chain_id, &to)?;
             let mut amount = amount.unwrap_or_default();
-            if g.pow.as_ref().map(|p| !p.shielded_enabled).unwrap_or(false) {
-                if max {
-                    return Err("--max works for shielded payments; this network only has transparent transfers".into());
+            let transparent_only = g.pow.as_ref().map(|p| !p.shielded_enabled).unwrap_or(false);
+            if transparent_only || public {
+                if max && transparent_only && !public {
+                    return Err("--max works for shielded payments; this network only has transparent transfers (use --public --max)".into());
                 }
-                // transparent transfer: the only kind where shielded transactions are off
+                // transparent transfer: the only kind where shielded transactions are off, or the public balance on request
                 if w.data.genesis_hash.is_none() {
                     w.ingest_genesis(&g)?;
                 }
@@ -1052,10 +1182,23 @@ fn run(cli: Cli) -> Result<(), String> {
                     None => veylon_crypto::keys::Address::decode(to.trim())?.account_id,
                 };
                 let a = get_json::<serde_json::Value>(rpc, &format!("/api/account/{}", to_hex(&w.current_account_id())))?;
+                if max {
+                    let f = parse_qvl(&fee)?;
+                    let avail = a["available"].as_u64().unwrap_or(0);
+                    if avail <= f {
+                        return Err(format!("nothing to send: public balance {} does not cover the fee {}", fmt_qvl(avail), fmt_qvl(f)));
+                    }
+                    let s = avail - f;
+                    amount = format!("{}.{:09}", s / UNIT, s % UNIT);
+                }
                 let tx = w.build_transfer(dest, parse_qvl(&amount)?, parse_qvl(&fee)?, nonce.unwrap_or_else(|| a["nonce"].as_u64().unwrap_or(0)))?;
                 let h = submit(rpc, &tx)?;
                 save(&cli.wallet, &w)?;
-                println!("TRANSPARENT transfer of {} (shielded transactions are disabled on this network until real STARK proofs ship)", fmt_qvl(parse_qvl(&amount)?));
+                if public {
+                    println!("PUBLIC transfer of {} in one transaction (amount and recipient account are visible on the chain)", fmt_qvl(parse_qvl(&amount)?));
+                } else {
+                    println!("TRANSPARENT transfer of {} (shielded transactions are disabled on this network until real STARK proofs ship)", fmt_qvl(parse_qvl(&amount)?));
+                }
                 return finish(rpc, &h, wait);
             }
             sync(&mut w, rpc)?;
@@ -1063,7 +1206,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let f = parse_qvl(&fee)?;
                 if !no_merge && w.free_notes() > 4 {
                     println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
-                    consolidate(&mut w, rpc, &cli.wallet, f, None, 4, 20)?;
+                    consolidate(&mut w, rpc, &cli.wallet, f, None, 4, AUTO_PER_ROUND)?;
                 }
                 let total = w.payable();
                 if total <= f {
@@ -1076,7 +1219,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let need = parse_qvl(&amount)?.saturating_add(parse_qvl(&fee)?);
                 if w.payable() < need && w.balance().spendable >= need {
                     println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
-                    consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, 20)?;
+                    consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, AUTO_PER_ROUND)?;
                 }
             }
             let tx = w.build_send(&[Recipient { address: to.trim().into(), amount: parse_qvl(&amount)?, memo }], parse_qvl(&fee)?)?;
@@ -1234,7 +1377,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let f = parse_qvl(&fee)?;
                 if w.free_notes() > 4 {
                     println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first ...", w.free_notes());
-                    consolidate(&mut w, rpc, &cli.wallet, f, None, 4, 20)?;
+                    consolidate(&mut w, rpc, &cli.wallet, f, None, 4, AUTO_PER_ROUND)?;
                 }
                 let total = w.payable();
                 if total <= f {
@@ -1253,7 +1396,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let need = parse_qvl(&amount)?.saturating_add(parse_qvl(&fee)?);
                 if w.payable() < need && w.balance().spendable >= need {
                     println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
-                    consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, 20)?;
+                    consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, AUTO_PER_ROUND)?;
                 }
             }
             let amt = parse_qvl(&amount)?;

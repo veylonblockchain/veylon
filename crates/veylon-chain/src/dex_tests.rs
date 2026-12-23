@@ -510,10 +510,11 @@ fn dex_launch_hostile_is_all_or_nothing() {
     off.height = DEX_LAUNCH_TESTNET_HEIGHT - 50;
     let e = off.apply_tx(&t.launch(&alice, "GOLD", sp, v, k, 0, lf, 0), 0).unwrap_err();
     println!("refused (before activation): {e}");
-    // mainnet: never active
+    // mainnet: off before block 65,000, on from it
     let mut main = t.c.state.clone();
     main.chain_id = "veylon-mainnet".into();
-    assert!(!dex_launch_active("veylon-mainnet", u64::MAX - 1));
+    main.height = 64_999;
+    assert!(!dex_launch_active("veylon-mainnet", 64_999) && dex_launch_active("veylon-mainnet", 65_000));
     assert!(main.apply_tx(&t.launch(&alice, "GOLD", sp, v, k, 0, lf, 0), 0).is_err());
 }
 

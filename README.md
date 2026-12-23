@@ -1,118 +1,83 @@
-# Veylon Blockchain
+# Veylon (VEY) — experimental post-quantum private L1
 
-Veylon is a proof-of-work blockchain with post-quantum signatures
-(ML-DSA-65, FIPS 204) and post-quantum key exchange between nodes
-(ML-KEM-768, FIPS 203). The native coin is **VEY** (1 VEY = 10^9 base units,
-maximum supply 1,000,000,000 VEY, created only by mining).
+> **Status: research prototype, v0.1.2 — public testnet `quantaveil-public-testnet-1` live (5 validators, 3 hosts, one operator).**
+> Not audited. Not secure. Not production-ready.
+> The zero-knowledge proof for private transfers is a **placeholder** (unsound). Testnet tokens have no value.
 
-This repository contains the Rust implementation: the node, the miner, the
-wallet libraries, the shared crates, the desktop/Linux GUI apps and the
-static web wallet / explorer that the node serves.
+Veylon is an original layer-1 design that combines:
+- **Shielded notes** (UTXO-style private balances; amounts, sender and receiver hidden) — consensus today uses the Winterfell STARK v2 proof system (hash-based, no trusted setup), which is **NOT zero-knowledge** and not externally audited; a zero-knowledge v3 prover exists in code but is not in consensus yet (needs a QIP / coordinated upgrade). Not private by default.
+- **ML-DSA-65** (NIST FIPS 204) signatures for blocks, votes, staking and governance; **ML-KEM-768** (FIPS 203) for note encryption.
+- **HotStuff BFT** proof-of-stake consensus: blocks only when there is work (plus a 60 s heartbeat when idle); measured on the public
+  testnet: CLI private send incl. proof build + submit + 3-chain commit ≈ 6.7–7.4 s, faucet ≈ 5.1 s, browser send ≈ 8 s.
+- **VEY**: fixed supply of **1,000,000,000**, distributed only via genesis allocation and staking rewards from a pre-allocated reserve.
+- On-chain **governance upgrades** (>2/3 stake, activation height, "upgrade required" halt) and **epoch-based validator-set changes**.
 
-- Licence: [Apache License 2.0](LICENSE) (see also [NOTICE](NOTICE))
-- Current source version: **3.0.15**
-- Website: <https://aegisai-sol.github.io/veylon-site/>
-- Downloads and signed releases: <https://aegisai-sol.github.io/veylon-site/download.html>
+## Public testnet (live, prototype)
+- Website / wallet / explorer / API / faucet: **https://qv-rpc1-production.up.railway.app** (wallet: `/wallet.html`)
+- Fallback RPC (validator #0): https://qv-val0-production.up.railway.app
+- Validator #1: https://qv-val1-production.up.railway.app · static mirrors: https://aegisai-sol.github.io/quantaveil-site/ ,
+  https://quantaveil-testnet.surge.sh/ , https://aegisai-sol.github.io/veylon-site/
+- Validator #4 (Render): https://qv-val5-render.onrender.com
+- Chain `quantaveil-public-testnet-1`: 5 validators on 3 hosts — Railway #0,#1 (37.5 % of stake), a separate machine #2,#3 (outbound-only, 37.5 %),
+  Render #4 (25 %) — peering over `wss://`. **A Render outage is tolerated (tested); an outage of Railway or the box pauses the chain** (no data loss;
+  it resumes when the host returns): ≥ 4 hosts with < 1/3 each are needed and no free 4th host exists (Hugging Face Docker Spaces need a paid plan).
+  See `docs/DECENTRALIZATION.md`. All validator keys are held by one operator.
 
-## Honest status
+## What works today (demonstrated in `docs/DEMO_OUTPUT.md`)
+- Independent node processes over TCP **or WebSocket (ws/wss, works behind HTTPS-only PaaS, outbound-only `nat://` nodes)**: bootnodes, ML-DSA-65-signed peer exchange, gossip, fast sync; stateless containers re-sync and resume voting safely.
+- **Bounded resource use (v0.1.2):** idle-mode block production (heartbeat every 60 s when nothing is pending, normal block time as soon as
+  a tx arrives), compact deflate-compressed block log (`blocks.v2`) with only the last 2,000 blocks in memory, pruning of consensus
+  votes/blocks, automatic migration from the v0.1.0 `blocks.jsonl`, and a compact wallet scan API (`/api/scan`: only blocks that touch the
+  shielded pool, no signatures — 114 KB instead of 28.7 MB for the first 1,050 public blocks).
+- Private transfers with ML-KEM-encrypted notes, nullifiers, Merkle anchors; explorer shows "amounts: hidden".
+- Staking, delegation, rewards, unbonding, double-sign slashing (5 %) + jailing, vesting accounts.
+- Governance upgrade v1 → v2 with a feature flag; an outdated node halts with `UPGRADE REQUIRED`.
+- Browser wallet: Rust compiled to WebAssembly, keys never leave the browser; one-click create + faucet; private send; stake.
+- CLI wallet, JSON-RPC/REST API, explorer, faucet, supply invariant check (always exactly 1e9 VEY).
 
-| Area | Status |
-|---|---|
-| Mainnet (`veylon-mainnet`, 10 s blocks) | Live since 2026-12-12 |
-| External security audit | **None yet.** Treat the code as unaudited. |
-| Shielded transfers | The shielded proof is **not zero-knowledge** yet. Do not rely on it for privacy. |
-| DEX ("Veylon Pools"), TokenLaunch, liquidity lock | Active on the public testnet only; dormant on mainnet |
-| Layer 2 | Testnet only; refused on mainnet |
-| Cross-chain bridge | Testnet only; no committees on mainnet |
-| File storage / hosting | Testnet / design stage; no capacity or size is promised |
-| Exchange listings, price | None. Nothing here is a statement about price, return or listing. |
+## What is a placeholder / missing
+Real STARK circuit for the shielded relation (only a toy winterfell STARK demo exists), state DB + state root + snapshots (state is rebuilt
+by replaying the block log on start), end-to-end encrypted P2P (today: TLS terminated by the hosting platform for `wss://`, plain `tcp://`/`ws://`
+otherwise; messages are ML-DSA-signed), encrypted CLI keystore, smart contracts / L2 (type stubs only), audits, independent validator operators
+and ≥ 3–4 independent hosts. See `docs/SECURITY.md`, `docs/PUBLIC_NETWORK.md`, `docs/DECENTRALIZATION.md`.
 
-Testnet coins (tVEY) have no value. Mainnet rules change only through a
-written proposal (see [qips/](qips) and [docs/](docs)), testnet proof and an
-explicit decision.
+## Quick start (Linux/macOS)
+```bash
+./quickstart.sh            # installs Rust if needed, builds, starts a local testnet
+# open http://127.0.0.1:8545/wallet.html  → "Create wallet & get 100 free test VEY"
+scripts/demo.sh            # full scripted demo
+scripts/stop.sh            # stop
+```
+Docker: `docker compose up --build` then open http://127.0.0.1:8545/ (local all-in-one testnet).
+Join the public testnet with one container: see `docs/DEPLOY.md` / `docs/RUN_YOUR_OWN_NODE.md`.
 
 ## Repository layout
-
-| Path | What it is |
+| Path | Content |
 |---|---|
-| `crates/` | Rust workspace: `veylon-node` (the node binary), `veylon-miner`, `veylon-wallet`, `veylon-wallet-core`, `veylon-crypto`, `veylon-chain`, `veylon-state`, `veylon-net`, `veylon-pow`, `veylon-evm`, ... |
-| `apps/` | Desktop / Linux GUI app (separate Cargo workspace, `veylon-app`) |
-| `website-v2/` | Static web wallet, explorer, DEX/launchpad UI and VeilOS; some of it is embedded into the node and the apps at build time |
-| `genesis/`, `deploy/` | Genesis files and public network descriptors |
-| `docs/`, `qips/` | Documentation and Veylon improvement proposals |
-| `packaging/release/`, `scripts/` | Release assembly and verification tools |
-
-## Build
-
-Requirements: Rust (stable, 2021 edition; install with <https://rustup.rs>),
-a C toolchain (`build-essential` on Debian/Ubuntu) and Git. Linux is the
-reference platform; Windows (`x86_64-pc-windows-gnu`) also builds.
-
-```bash
-git clone https://github.com/veylonblockchain/veylon.git
-cd veylon
-cargo build --release --locked          # node, miner, wallet CLI -> target/release/
-cargo test --workspace --locked         # unit and integration tests
-```
-
-`cargo test` links the optional GPU miner crate, so on Debian/Ubuntu also install
-`ocl-icd-opencl-dev` first (`sudo apt install ocl-icd-opencl-dev`); the release
-build itself does not need it. Verified on Ubuntu with Rust 1.100: release
-build from a fresh clone about 7 minutes, 439 tests passed, 0 failed, 3 ignored.
-
-The node binary is `target/release/veylon-node`.
-`veylon-node --version` prints the version and the commit it was built from.
-
-The GUI app is a separate workspace (it needs GTK/WebKit development
-packages on Linux):
-
-```bash
-cd apps
-cargo build --release --locked
-```
-
-## Run a node
-
-```bash
-# create a node folder (config, genesis, wallet key for mining payouts)
-veylon-node init --network mainnet --dir ./veylon-data
-# start it (syncs the chain, serves the local API and the web wallet)
-veylon-node start --dir ./veylon-data
-# optional: mine with the CPU (60 % of the CPU in this example)
-veylon-node mine --dir ./veylon-data --threads 2 --cpu-percent 60 --algo cpu
-# state of the node
-veylon-node status --dir ./veylon-data
-```
-
-Use `--network testnet-v3` to try everything with worthless test coins first.
-Back up the wallet key that `init` creates; nobody can restore it for you.
-More detail: [docs/START-A-NODE.md](docs/START-A-NODE.md),
-[docs/RUN_YOUR_OWN_NODE.md](docs/RUN_YOUR_OWN_NODE.md),
-[docs/USER_MANUAL.md](docs/USER_MANUAL.md).
+| `crates/veylon-crypto` | BLAKE3 hashing, ML-DSA-65, ML-KEM-768 + ChaCha20-Poly1305 note encryption, keys/addresses, Merkle tree |
+| `crates/veylon-types` | Transactions, blocks, QCs, params, genesis, governance, L2 stubs |
+| `crates/veylon-proof` | Proof-system interface, relation checker, placeholder proof, toy STARK demo |
+| `crates/veylon-state` | State machine: shielded pool, staking, rewards, slashing, vesting, governance, epochs, supply invariant |
+| `crates/veylon-consensus` | Chained HotStuff with ML-DSA-65 quorum certificates |
+| `crates/veylon-net` | Minimal HTTP/1.1 server/client, multiplexed WebSocket P2P (ws/wss/nat), TLS client (rustls, X25519MLKEM768 offered) |
+| `crates/veylon-node` | Node binary: P2P, engine (pacemaker with idle mode), compact block store, RPC (+ `/api/scan`), faucet, genesis builder |
+| `crates/veylon-wallet-core`, `veylon-wallet`, `veylon-wasm` | Wallet library, CLI, browser WASM bindings |
+| `website/` | Landing page, web wallet, explorer, guide, status |
+| `scripts/`, `configs/`, `genesis/` | Testnet lifecycle scripts, config templates, genesis example |
+| `deploy/` | Single-node container (env-configured), Railway/Render/Fly/HF Space files, public-testnet genesis, box validator launcher |
+| `docs/` | Plan, architecture, security, tokenomics, operations, roadmap |
 
 ## Documentation
+`docs/IMPLEMENTATION_PLAN.md` · `ARCHITECTURE.md` · `SECURITY.md` · `TOKENOMICS.md` (proposal) · `STACK_AND_HARDWARE.md` ·
+`LAUNCH_AND_RUN.md` · `RUN_YOUR_OWN_NODE.md` · `WALLET_UX.md` · `USER_MANUAL.md` · `WEBSITE_AND_TOOLS.md` · `BUILDING_APPS.md` ·
+`PUBLIC_NETWORK.md` · `DECENTRALIZATION.md` · `DEPLOY.md` · `MAINNET_PATH.md` · `L2_L3_ROADMAP.md` · `DEMO_OUTPUT.md`
 
-- [Architecture](docs/ARCHITECTURE.md), [Economics](docs/ECONOMICS.md), [Tokenomics](docs/TOKENOMICS.md)
-- [Security notes](docs/SECURITY.md), [Decentralization](docs/DECENTRALIZATION.md)
-- [Improvement proposals (QIPs)](docs)
+## Tests
+`cargo test --workspace` — crypto, types, proof (incl. STARK demo), consensus (safety/QC/equivocation), wallet-core integration tests
+(private transfer, double-spend, tampering, staking/rewards/unstake/withdraw, slashing, governance, epoch validator join, compact scan ≡ full
+blocks), block store (memory window, disk reads, torn-write recovery).
+`node tests/web/wasm_e2e.mjs` — browser wallet engine against a live node. `node tests/web/browser_oneclick.mjs <url>` — real headless
+Chrome one-click flow. `tests/web/failover_test.sh` — RPC failover. `scripts/ws-local-test.sh` — WebSocket-only network + stateless restart.
 
-## Releases and verification
-
-Official binaries are published on the website and as GitHub Releases of the
-website repository, with a SHA-256 list and an ML-DSA-65 signature
-(`veylon-node release verify`, `veylon-node update-check`). Each release of
-this source tree is tagged with the same version (`v3.0.14` for 3.0.14).
-This repository starts with a fresh history: the first commit is the 3.0.14
-source. Binaries built from it print the commit of this repository in
-`veylon-node --version`; the signed 3.0.14 packages were built from the same
-code in the maintainers' working tree.
-
-## Security
-
-Please report vulnerabilities privately through GitHub's "Report a
-vulnerability" feature on this repository. See [docs/SECURITY.md](docs/SECURITY.md).
-
-## Contributing
-
-Issues and pull requests are welcome. Keep changes small, include tests, and
-note that consensus-rule changes need a written proposal first.
+## License
+Apache-2.0 (proposed; to be confirmed by the owner).

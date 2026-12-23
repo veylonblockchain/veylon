@@ -431,6 +431,7 @@ impl eframe::App for App {
         self.follow_update(&snap);
         self.drive(&snap);
         self.poll_wallet();
+        self.background_merge();
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing && (snap.node_ours || snap.miner_on) {
             if self.s.keep_running {
@@ -571,6 +572,9 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().collect();
     if shortcut::handle_args(&args) {
+        return;
+    }
+    if shortcut::auto_install(&args) {
         return;
     }
     shortcut::first_start(&args);
