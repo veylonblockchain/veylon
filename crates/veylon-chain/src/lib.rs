@@ -39,8 +39,8 @@ pub struct RamJob {
     pub state: Arc<Vec<H256>>,
 }
 
-/// QIP-0036 activation height on mainnet. `u64::MAX` = dormant until the owner sets a height.
-pub const GUARD_MAINNET_HEIGHT: u64 = u64::MAX;
+/// QIP-0036 activation height on mainnet: owner's order 2026-12-23 (release 3.0.19), height 65 000.
+pub const GUARD_MAINNET_HEIGHT: u64 = 65_000;
 
 /// QIP-0038 (hashrate-shock protection): from this height a block stamped `ts` must carry the
 /// LWMA difficulty halved for every `STALL_HALF_LIFE_MS` of gap (since its parent) beyond

@@ -460,6 +460,8 @@ mod tests {
     fn a_shorter_heavier_chain_is_adopted() {
         let w = World::new("short");
         let (public, local) = (w.node("public"), w.node("local"));
+        // this test is about catching up, not about the QIP-0036 guard (which would hold a 90-block reorg)
+        local.lock().unwrap().chain.guard_override = Some(u64::MAX);
         let shared = mine(&public, 20);
         give(&local, &shared);
         mine_paced(&local, 90, 4_000);
@@ -475,6 +477,8 @@ mod tests {
     fn a_fork_beyond_the_limit_is_never_applied_and_pauses_mining() {
         let w = World::new("deep");
         let (public, local) = (w.node("public"), w.node("local"));
+        // this test is about the 100-block finality limit, not about the QIP-0036 guard (which would hold the branch first)
+        local.lock().unwrap().chain.guard_override = Some(u64::MAX);
         local.lock().unwrap().guard.configure(&crate::guard::GuardConfig { enabled: Some(true), ..Default::default() }, false, Instant::now());
         assert!(local.lock().unwrap().mining_gate().unwrap_err().contains("isolated"));
         let shared = mine(&public, 20);

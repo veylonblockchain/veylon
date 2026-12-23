@@ -20,11 +20,13 @@ use std::collections::HashSet;
 mod framing;
 pub mod salted;
 pub mod stark;
+pub mod stark16;
 pub mod stark_zk;
 #[cfg(feature = "stark-demo")]
 pub mod stark_demo;
 
 pub use stark::{StarkProofSystem, STARK_ID};
+pub use stark16::{Stark16ProofSystem, STARK_ID as STARK16_ID};
 pub use stark_zk::{StarkZkProofSystem, STARK_ID as STARK_ZK_ID};
 
 /// Public inputs of the shielded-transfer relation.
@@ -86,10 +88,17 @@ pub trait ShieldedProofSystem {
 
 pub const MAX_INPUTS: usize = 4;
 pub const MAX_OUTPUTS: usize = 4;
+/// Inputs per transaction of the wide scheme (`stark16`, QIP-0039).
+pub const MAX_INPUTS_WIDE: usize = 16;
 
 /// The relation R(statement, witness) a real STARK circuit must enforce.
 pub fn check_relation(st: &Statement, w: &Witness) -> Result<(), String> {
-    if w.inputs.is_empty() || w.inputs.len() > MAX_INPUTS || w.inputs.len() != st.nullifiers.len() {
+    check_relation_cap(st, w, MAX_INPUTS)
+}
+
+/// The same relation with an explicit cap on the number of inputs (4 for `stark`, 16 for `stark16`).
+pub fn check_relation_cap(st: &Statement, w: &Witness, max_inputs: usize) -> Result<(), String> {
+    if w.inputs.is_empty() || w.inputs.len() > max_inputs || w.inputs.len() != st.nullifiers.len() {
         return Err("bad input count".into());
     }
     if w.outputs.len() > MAX_OUTPUTS || w.outputs.len() != st.output_cms.len() {
@@ -131,3 +140,5 @@ pub fn check_relation(st: &Statement, w: &Witness) -> Result<(), String> {
 mod tests;
 #[cfg(test)]
 mod tests_zk;
+#[cfg(test)]
+mod tests_wide;

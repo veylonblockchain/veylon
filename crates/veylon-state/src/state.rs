@@ -4,7 +4,7 @@ use veylon_crypto::hash::{to_hex, H256};
 use veylon_crypto::keys::account_id;
 use veylon_crypto::mldsa::verify;
 use veylon_crypto::note::commitment_from_inner;
-use veylon_proof::{ShieldedProofSystem, StarkProofSystem, Statement, STARK_ID};
+use veylon_proof::{ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, Statement, STARK16_ID, STARK_ID};
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -17,14 +17,16 @@ static PROOF_CACHE: std::sync::OnceLock<std::sync::Mutex<(HashSet<H256>, VecDequ
 
 fn stark_verified(b: &ShieldedBundle) -> bool {
     let st = Statement::from_bundle(b);
-    let key = veylon_crypto::hash::hash("veylon.proofcache.v1", &[&st.digest(), &b.proof.bytes]);
+    let wide = b.proof.system == STARK16_ID;
+    let key = veylon_crypto::hash::hash("veylon.proofcache.v2", &[&st.digest(), &b.proof.bytes, &[wide as u8]]);
     let cache = PROOF_CACHE.get_or_init(|| std::sync::Mutex::new((HashSet::new(), VecDeque::new())));
     if let Ok(g) = cache.lock() {
         if g.0.contains(&key) {
             return true;
         }
     }
-    if !StarkProofSystem.verify(&st, &b.proof.bytes) {
+    let ok = if wide { Stark16ProofSystem.verify(&st, &b.proof.bytes) } else { StarkProofSystem.verify(&st, &b.proof.bytes) };
+    if !ok {
         return false;
     }
     if let Ok(mut g) = cache.lock() {
@@ -680,7 +682,13 @@ impl State {
     }
 
     fn check_bundle(&self, b: &ShieldedBundle, kind: &str, extra: &[u8]) -> Result<(), String> {
-        if b.nullifiers.is_empty() || b.nullifiers.len() > self.params.max_inputs as usize {
+        // Wide bundles (QIP-0039): up to 16 inputs, only with the wide proof system and only from the activation height.
+        let wide = b.proof.system == STARK16_ID;
+        if wide && !veylon_types::wide::wide_active(&self.chain_id, self.height) {
+            return Err("wide (16-input) transactions are not active on this network yet".into());
+        }
+        let max_in = if wide { veylon_types::wide::WIDE_MAX_INPUTS } else { self.params.max_inputs as usize };
+        if b.nullifiers.is_empty() || b.nullifiers.len() > max_in {
             return Err("bad number of inputs".into());
         }
         if b.outputs.len() > self.rules().max_outputs as usize {
@@ -705,7 +713,7 @@ impl State {
         if !self.sig_ok(&b.binding_pk, &sh, &b.binding_sig) {
             return Err("bad binding signature".into());
         }
-        if b.proof.system != STARK_ID {
+        if b.proof.system != STARK_ID && !wide {
             return Err(format!("unsupported proof system {} (only {STARK_ID} is accepted)", b.proof.system));
         }
         if b.proof.bytes.len() > MAX_PROOF_BYTES {

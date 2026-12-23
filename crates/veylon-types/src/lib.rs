@@ -3,6 +3,7 @@ pub mod handle;
 pub mod purse;
 pub mod dex;
 pub mod fastpay;
+pub mod wide;
 pub mod modules;
 pub mod xchain;
 pub use xchain::*;
