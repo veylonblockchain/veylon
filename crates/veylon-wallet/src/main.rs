@@ -804,6 +804,12 @@ fn consolidate(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<
     r
 }
 
+/// The desktop app asks its quiet background tidying to stop (a payment of the user must not wait
+/// behind it) by creating the file named in VEYLON_STOP_FILE. Every merge sent so far is already saved.
+fn stop_requested() -> bool {
+    std::env::var_os("VEYLON_STOP_FILE").is_some_and(|p| Path::new(&p).exists())
+}
+
 fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
     let started = std::time::Instant::now();
     let cap = w.input_cap();
@@ -823,6 +829,10 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         let limit = ROUND_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
         if limit > 0 && round > limit {
             break;
+        }
+        if stop_requested() {
+            println!("stopped on request: a payment is waiting; merges sent so far stay merged");
+            return Ok(());
         }
         if let Some(n) = needed {
             if w.payable() >= n {
@@ -850,6 +860,9 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
             }
             save(path, w)?;
             txs.extend(part);
+            if stop_requested() {
+                break;
+            }
             // The counter moves as soon as the merges are sent, not only after the network confirmed them.
             let sent_left = before.saturating_sub(txs.len() * (cap.max(2) - 1));
             print_progress(total_notes, sent_left, keep, per_round, cap, rounds_done, started.elapsed().as_secs(), round);
@@ -859,6 +872,10 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         }
         println!("round {round}: sent {} merge transaction(s), waiting for the network ({} free notes now, {} s so far)", txs.len(), before, started.elapsed().as_secs());
         sent += txs.len();
+        if stop_requested() {
+            println!("stopped on request: a payment is waiting; {sent} merge transaction(s) already sent stay merged");
+            return Ok(());
+        }
         for h in &hashes {
             wait_tx(rpc, h)?;
         }
@@ -867,7 +884,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
         loop {
             sync(w, rpc)?;
-            if w.balance().pending == 0 || std::time::Instant::now() > deadline {
+            if w.balance().pending == 0 || std::time::Instant::now() > deadline || stop_requested() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
