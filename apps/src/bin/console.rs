@@ -343,16 +343,15 @@ fn update_now(env: &Env) -> bool {
     let r = match check_update() {
         Ok(Some(u)) => {
             info(format!("installing version {}...", u.version));
-            apply_update(env, &u).map(|a| {
-                a.map(|a| {
-                    if a.miner_was_running {
-                        match mine_when_synced(env, &env.load_settings()) {
-                            Ok(()) => ok("mining resumed"),
-                            Err(e) => bad(e),
-                        }
+            apply_update(env, &u).and_then(|a| {
+                let a = a.ok_or_else(|| format!("version {} exists, but this folder has no Veylon program set that the updater can replace", u.version))?;
+                if a.miner_was_running {
+                    match mine_when_synced(env, &env.load_settings()) {
+                        Ok(()) => ok("mining resumed"),
+                        Err(e) => bad(e),
                     }
-                    u.version.clone()
-                })
+                }
+                Ok(Some(u.version.clone()))
             })
         }
         Ok(None) => return false,
@@ -422,6 +421,7 @@ fn help() {
     println!("  update [on|off]           install a newer signed version (automatic at start)");
     println!("  service [--mine]          install a system service (servers)");
     println!("  install                   one-click install for this user");
+    println!("  uninstall [--yes]         remove the programs (wallet and chain data stay)");
 }
 
 fn command(env: &Env, args: &[String]) -> bool {
@@ -593,6 +593,25 @@ fn command(env: &Env, args: &[String]) -> bool {
             Ok(p) => ok(format!("installed to {}", p.display())),
             Err(e) => bad(e),
         },
+        ["uninstall"] | ["uninstall", "--yes"] => {
+            let yes = a.contains(&"--yes");
+            let mut go = yes;
+            if !yes {
+                println!("Remove the Veylon programs from this computer?");
+                println!("Your wallet and the blockchain data stay (folder {}). Type yes to continue:", env.data.display());
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                go = matches!(line.trim().to_lowercase().as_str(), "yes" | "y" | "da" | "да");
+            }
+            if go {
+                match veylon_desktop::uninstall() {
+                    Ok(d) => ok(format!("Veylon was removed ({} is deleted in a moment). Wallet and chain data are kept.", d.display())),
+                    Err(e) => bad(e),
+                }
+            } else {
+                ok("nothing was changed");
+            }
+        }
         ["help"] | ["--help"] | ["-h"] => help(),
         _ => return false,
     }

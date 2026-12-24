@@ -13,6 +13,7 @@ mod faucet;
 mod genesis_builder;
 mod guard;
 mod holo;
+mod guardian;
 mod identity;
 mod l2seq;
 mod mesh;
@@ -129,6 +130,11 @@ enum Cmd {
         cpu_mfuel: u64,
         #[arg(long, default_value_t = 20000)]
         net_kb: u64,
+    },
+    /// Bridge guardians (only for networks whose genesis has a bridge committee): make a key, show its public key, sign a deposit message.
+    Guardian {
+        #[command(subcommand)]
+        cmd: guardian::GuardianCmd,
     },
     /// Websites on .vey names: publish a folder, or resolve a name and download its site.
     Vey {
@@ -763,6 +769,7 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Cmd::Identity { dir, cmd } => identity::run(dir, cmd)?,
+        Cmd::Guardian { cmd } => guardian::run(cmd)?,
         Cmd::Vey { cmd } => vey::run(cmd)?,
         Cmd::CapsuleWorker { url, name, dir, disk_kb, cpu_mfuel, net_kb } => {
             capsule_worker::run(url, name, dir, veylon_capsule::Limits { disk_kb, cpu_mfuel_min: cpu_mfuel, net_kb_min: net_kb })?

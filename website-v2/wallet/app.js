@@ -2,7 +2,8 @@
 // veylon-wallet-core: ML-DSA-65 + ML-KEM-768). The encrypted wallet is stored in localStorage.
 import init, {WebWallet, set_network, domain_quote_for, domain_rules, token_create_fee, argon2id_key } from './pkg/veylon_wasm.js';
 import {b64, unb64, saveState, loadState, dropState} from './store.js';
-import {initNames, refreshName, recipient, rememberPaid, clearCheck, resolveName, review} from './handles.js';
+import {initNames, refreshName, recipient, rememberPaid, clearCheck, resolveName, review, asName} from './handles.js';
+import {initBook, addRecent, sendAnim} from './book.js';
 import {initSession, sessionOpened, lockNow, openTab} from './session.js';
 import {initDex, dexEnter, dexAfterSync} from './dex.js';
 import {initL2, l2Enter, l2AfterSync} from './l2.js';
@@ -208,9 +209,13 @@ async function syncNode() {
     if (Number(W.synced_height()) === 0) { try { W.ingest_genesis(JSON.stringify(GEN)); } catch (e) { if (!String(e).includes('already')) throw e; } }
     for (let i = 0; i < 500; i++) {
       const from = Number(W.synced_height()) + 1;
-      const r = await fetch((await veyEndpoint()) + `/api/scan?from=${from}&limit=1000`, {cache: 'no-store'});
+      // A slow door (more than 20 s for one page) is dropped and the next one is tried; a page that took over 8 s moves the
+      // rest of the sync to another door.
+      const ep = await veyEndpoint(), t0 = performance.now();
+      const r = await fetch(ep + `/api/scan?from=${from}&limit=1000`, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
       if (!r.ok) throw new Error('scan failed: HTTP ' + r.status);
       const txt = await r.text(), j = JSON.parse(txt);
+      if (performance.now() - t0 > 8000 && j.to < j.tip) { VEY.bad.add(ep); VEY.endpoint = null; }
       // A node without old blocks would silently show a wrong balance.
       if (i === 0 && j.tip >= from) {
         const b = await fetch((await veyEndpoint()) + '/api/block/' + from, {cache: 'no-store'});
@@ -289,18 +294,21 @@ function render() {
   purseAfterSync();
 }
 // ---------- small coins ----------
-// The payment proof takes at most 4 coins. A mining wallet holds thousands of small rewards, so it can
+// The payment proof takes at most 4 coins (16 from block 58 000). A mining wallet holds thousands of small rewards, so it can
 // only send a little at once until they are combined (self-payments, chosen by the user).
 const UNIT = 1000000000n;
 const toBase = t => { const [w, f = ''] = String(t).replace(/[^0-9.]/g, '').split('.'); return BigInt(w || 0) * UNIT + BigInt((f + '000000000').slice(0, 9)); };
 const fromBase = v => { const f = (v % UNIT).toString().padStart(9, '0').replace(/0+$/, ''); return (v / UNIT).toString() + (f ? '.' + f : ''); };
 const feeBase = () => toBase(($('s-fee').value || '').trim() || String(MINFEE / 1e9));
 const freeCoins = () => JSON.parse(W.notes()).filter(n => !n.spent && !n.pending).map(n => toBase(n.value)).filter(v => v > 0n).sort((a, b) => a < b ? 1 : a > b ? -1 : 0);
-const top4 = coins => coins.slice(0, 4).reduce((a, v) => a + v, 0n);
+// How many coins one payment may spend now: 16 from mainnet block 58 000 (QIP-0039), 4 before. The wallet core knows.
+const cap = () => { try { return W && W.input_cap ? Number(W.input_cap()) : 4; } catch (_) { return 4; } };
+const top4 = coins => coins.slice(0, cap()).reduce((a, v) => a + v, 0n);
 function coinUi() {
   const c = freeCoins(), most = top4(c) - feeBase();
-  $('s-comb-box').classList.toggle('hidden', c.length <= 4 && !combining);
-  $('s-max').textContent = c.length > 4 ? 'Largest single payment now: ' + fromBase(most > 0n ? most : 0n) + ' VEY' : '';
+  if ($('s-cap')) $('s-cap').textContent = String(cap());
+  $('s-comb-box').classList.toggle('hidden', c.length <= cap() && !combining);
+  $('s-max').textContent = c.length > cap() ? 'Largest single payment now: ' + fromBase(most > 0n ? most : 0n) + ' VEY' : '';
 }
 let combining = false, maxMode = false;
 // MAX: send the whole free balance minus the fee. Small coins are merged first when needed.
@@ -308,7 +316,7 @@ function sendMax() {
   const c = freeCoins(), all = c.reduce((a, v) => a + v, 0n) - feeBase();
   if (all <= 0n) return err('s-err', 'Nothing to send after the network fee.');
   err('s-err'); err('s-ok'); maxMode = true; $('s-amt').value = fromBase(all);
-  $('s-max').textContent = c.length > 4 ? `MAX: everything (${fromBase(all)} VEY). Your balance is in ${c.length} small coins, so they are merged first when you press Send (it can take a while).` : `MAX: everything (${fromBase(all)} VEY) minus the network fee.`;
+  $('s-max').textContent = c.length > cap() ? `MAX: everything (${fromBase(all)} VEY). Your balance is in ${c.length} small coins, so they are merged first when you press Send (it can take a while).` : `MAX: everything (${fromBase(all)} VEY) minus the network fee.`;
 }
 // One-button payment to the Genesis Treasury (public account, no vey1 address): amount only, small coins merged first.
 const TREASURY_MAINNET = '813943c93f1c7ffc67aee2ed0d2e2e4d7d724f977f1e4eb5bb5c44db74dc3853';
@@ -326,9 +334,9 @@ async function sendTreasury() {
     let c = freeCoins(), most = top4(c) - fee;
     const all = c.reduce((a, v) => a + v, 0n), want = trMax ? null : toBase(typed);
     if (want !== null && want + fee > all) throw new Error(`not enough funds: you have ${fromBase(all)} VEY free right now (coins that wait for a block are not counted).`);
-    if (c.length > 4 && (want === null || want > most)) {
+    if (c.length > cap() && (want === null || want > most)) {
       combining = true; $('s-comb').disabled = true;
-      try { await mergeCoins(want, want === null ? 4 : 0, msg); } finally { combining = false; $('s-comb').disabled = false; }
+      try { await mergeCoins(want, want === null ? cap() : 0, msg); } finally { combining = false; $('s-comb').disabled = false; }
       await sync(); c = freeCoins(); most = top4(c) - fee;
     }
     const amount = want === null ? most : want;
@@ -346,6 +354,31 @@ async function sendTreasury() {
   finally { $('tr-go').disabled = false; coinUi(); }
 }
 const pause = ms => new Promise(r => setTimeout(r, ms));
+// Merges are signed in a background worker (sign-worker.js) so the screen does not freeze for the seconds the proof takes.
+// If the worker cannot start, the page signs itself, exactly as before. The worker's state is adopted only after the node
+// accepted the transaction, and only if the wallet did not change meanwhile.
+let SW = null, swId = 0; const swWait = new Map();
+function swCall(msg) {
+  if (typeof Worker === 'undefined') return Promise.reject(new Error('no worker'));
+  if (!SW) {
+    SW = new Worker(new URL('./sign-worker.js', import.meta.url), {type: 'module'});
+    SW.onmessage = e => { const r = swWait.get(e.data.id); if (r) { swWait.delete(e.data.id); e.data.error ? r.rej(new Error(e.data.error)) : r.res(e.data); } };
+    SW.onerror = () => { for (const r of swWait.values()) r.rej(new Error('background signer stopped')); swWait.clear(); SW = null; };
+  }
+  return new Promise((res, rej) => { const id = ++swId; swWait.set(id, {res, rej}); SW.postMessage({...msg, id}); });
+}
+const netName = () => DEV ? 'testnet' : VEY.testchain ? 'devnet' : 'mainnet';
+async function signMerge(to, amount, fee) {
+  const h = String(W.synced_height());
+  try {
+    const r = await swCall({network: netName(), addr: W.address(), seed: W.seed(), state: W.export_state(), to, amount, fee});
+    if (String(W.synced_height()) !== h) throw new Error('wallet changed');
+    return r;
+  } catch (e) {
+    if (String(W.synced_height()) !== h) throw e;
+    return {tx: W.build_send(to, amount, fee, ''), state: null}; // fallback: sign on the page
+  }
+}
 // Merge small coins into bigger ones (self-payments, normal fee each). Stops when one payment can already move
 // `need` (base units), when at most `keep` free coins are left, or when new coins arrive as fast as they are merged.
 async function mergeCoins(need, keep, msg) {
@@ -357,11 +390,12 @@ async function mergeCoins(need, keep, msg) {
     if (c.length <= keep) break;
     let sent = 0;
     while (sent < 25) {
-      const group = freeCoins().slice(0, 4), sum = top4(group);
+      const group = freeCoins().slice(0, cap()), sum = top4(group);
       if (group.length < 2 || sum <= fee) break;
       msg(`Round ${round}: signing merge ${sent + 1} of up to 25 (a few seconds each), ${c.length} coins left to merge. Keep this page open.`);
       await pause(30);
-      await veyPost('/api/submit', W.build_send(me, fromBase(sum - fee), fromBase(fee), ''));
+      const r = await signMerge(me, fromBase(sum - fee), fromBase(fee));
+      await veyPost('/api/submit', r.tx); if (r.state) W.import_state(r.state);
       sent++; total++; await persist();
     }
     if (!sent) break;
@@ -377,6 +411,43 @@ async function mergeCoins(need, keep, msg) {
   }
   return total;
 }
+// Automatic tidying: while the wallet is open, visible and idle, merge the coins one transaction at a time until about
+// TIDY_KEEP coins are left, so a big payment later needs no waiting. Never runs during a send, a manual combine, a pending
+// payment, or when the user turned it off. Same merge (self-payment, normal fee) as the button, so protection is unchanged.
+const TIDY_KEEP = 32, TIDY_EVERY_MS = 20000, TIDY_PER_TICK = 6;
+let tidyBusy = false;
+const tidyOn = () => localStorage.getItem('vey_autotidy') !== '0';
+async function autoTidy() {
+  if (!W || !tidyOn() || tidyBusy || combining || document.hidden || syncing || restoring) return;
+  const main = $('v-main'); if (!main || main.classList.contains('hidden') || $('s-go').disabled) return;
+  const note = t => { const e = $('s-auto'); if (e) e.textContent = t; };
+  tidyBusy = true;
+  try {
+    if (JSON.parse(W.balance()).pending !== '0 VEY') {
+      // our last merge waits for a block: look for new blocks, then decide again
+      await sync();
+      if (JSON.parse(W.balance()).pending !== '0 VEY') return;
+    }
+    const fee = feeBase(), me = W.address();
+    let saved = true;
+    for (let k = 0; k < TIDY_PER_TICK; k++) {
+      if ($('s-go').disabled || combining || document.hidden) break;
+      const c = freeCoins();
+      if (c.length <= TIDY_KEEP) { if (!k) note(''); break; }
+      const group = c.slice(0, cap()), sum = group.reduce((a, v) => a + v, 0n);
+      if (group.length < 2 || sum <= fee) break;
+      note(`Tidying your coins in the background: ${c.length} coins, goal about ${TIDY_KEEP}. You can keep using the wallet.`);
+      const r = await signMerge(me, fromBase(sum - fee), fromBase(fee));
+      await veyPost('/api/submit', r.tx); if (r.state) W.import_state(r.state);
+      saved = false;
+    }
+    if (!saved) await persist(); // once per round: saving encrypts the whole wallet, which is the slow part on a phone
+  } catch (e) {
+    try { W.clear_pending(); } catch (_) {}
+    note('Automatic tidying paused: ' + (e.message || e));
+  } finally { tidyBusy = false; }
+}
+function startAutoTidy() { setInterval(() => { autoTidy().catch(() => {}); }, TIDY_EVERY_MS); }
 async function combine() {
   if (outboxBusy('s-err') || combining) return; combining = true;
   const btn = $('s-comb'), msg = t => $('s-comb-msg').textContent = t;
@@ -453,32 +524,45 @@ async function devCoins(s) {
     finally { btn.disabled = false; }
   };
 }
+// Progress bar under the Send button: every step moves it, so a payment never looks stuck.
+function sendBar(pct, text) {
+  let b = $('s-bar');
+  if (!b) {
+    b = document.createElement('div'); b.id = 's-bar'; b.setAttribute('role', 'progressbar');
+    b.style.cssText = 'height:8px;border-radius:4px;background:rgba(127,127,127,.25);margin-top:8px;overflow:hidden;display:none';
+    const f = document.createElement('div'); f.style.cssText = 'height:100%;width:0;background:#2fb344;transition:width .4s'; b.appendChild(f);
+    $('s-go').insertAdjacentElement('afterend', b);
+  }
+  b.style.display = pct == null ? 'none' : 'block';
+  sendAnim(pct == null ? null : pct >= 100 ? 'done' : 'run', text);
+  if (pct != null) { b.firstChild.style.width = pct + '%'; b.setAttribute('aria-valuenow', pct); b.title = text || ''; }
+}
 async function send() {
-  err('s-err'); err('s-ok');
+  err('s-err'); err('s-ok'); sendBar(null);
   const typed = $('s-to').value.trim(), fee = ($('s-fee').value || '').trim() || String(MINFEE / 1e9);
   let amt = $('s-amt').value.trim();
   if (!(Number(amt) > 0)) return err('s-err', 'Enter an amount greater than 0.');
   if (!typed) return err('s-err', 'Enter the recipient.');
   if (outboxBusy('s-err')) return;
-  $('s-go').disabled = true;
+  $('s-go').disabled = true; sendBar(5, 'Checking the network');
   try {
-    await sync();
+    await sync(); sendBar(15, 'Checking the recipient');
     const who = await recipient(typed); // a name is shown first and needs a second press
-    if (!who) return;
-    const to = who.address;
+    if (!who) { sendBar(null); return; }
+    const to = who.address; sendBar(25, 'Signing');
     $('s-go').textContent = 'Signing (post-quantum, a few seconds)...';
     let c = freeCoins(), most = top4(c) - feeBase();
     const msgc = t => { $('s-comb-box').classList.remove('hidden'); $('s-comb-msg').textContent = t; };
-    if ((maxMode && c.length > 4) || (c.length > 4 && toBase(amt) > most)) {
+    if ((maxMode && c.length > cap()) || (c.length > cap() && toBase(amt) > most)) {
       const all = c.reduce((a, v) => a + v, 0n);
       if (!maxMode && toBase(amt) + feeBase() > all) throw new Error(`not enough funds: you have ${fromBase(all)} VEY free right now (coins that wait for a block are not counted).`);
-      // One payment can use at most 4 coins: merge the small ones first, then send.
+      // One payment can use at most cap() coins: merge the small ones first, then send.
       combining = true; $('s-comb').disabled = true;
       try {
-        $('s-go').textContent = 'Merging small coins first...';
-        await mergeCoins(maxMode ? null : toBase(amt), maxMode ? 4 : 0, msgc);
+        $('s-go').textContent = 'Merging small coins first...'; sendBar(30, 'Merging small coins');
+        await mergeCoins(maxMode ? null : toBase(amt), maxMode ? cap() : 0, msgc);
       } finally { combining = false; $('s-comb').disabled = false; }
-      await sync(); c = freeCoins(); most = top4(c) - feeBase();
+      await sync(); c = freeCoins(); most = top4(c) - feeBase(); sendBar(45, 'Signing');
       if (!maxMode && toBase(amt) > most) throw new Error(`the coins could not be merged enough yet; you can send up to ${fromBase(most > 0n ? most : 0n)} VEY right now. Try again in a few minutes.`);
       $('s-go').textContent = 'Signing (post-quantum, a few seconds)...';
     }
@@ -487,30 +571,40 @@ async function send() {
       amt = fromBase(most); $('s-amt').value = amt;
     }
     await new Promise(r => setTimeout(r, 30));
-    const tx = W.build_send(to, amt, fee, ($('s-memo').value || ''));
+    const tx = W.build_send(to, amt, fee, ($('s-memo').value || '')); sendBar(80, 'Broadcasting');
     $('s-go').textContent = 'Broadcasting...';
     let r;
     try { r = await veyPost('/api/submit', tx); }
     catch (e) {
-      if (!APP || !netError(e)) throw e;
-      OUT = {tx, to, amt, fee, memo: $('s-memo').value || '', payee: who.payee ? who.payee.name : '', at: Date.now()};
-      await persist(); await saveOutbox(); render(); renderOutbox();
-      rememberPaid(who.payee); clearCheck();
-      $('s-to').value = ''; $('s-amt').value = '';
-      return err('s-ok', 'Signed and saved on this device. It is sent when you are back online (see Home).');
+      if (/unknown or expired anchor/i.test(e.message || '')) {
+        // The wallet's list of coins differs from the network's (read from a node that keeps only recent blocks,
+        // or the chain changed). Read everything again from a node with full history, then retry once.
+        $('s-go').textContent = 'Checking your coins again (a minute)...';
+        W.clear_pending(); W.reset_state(); await persist(); VEY.endpoint = null;
+        await sync();
+        $('s-go').textContent = 'Signing (post-quantum, a few seconds)...'; await pause(30);
+        r = await veyPost('/api/submit', W.build_send(to, amt, fee, ($('s-memo').value || '')));
+      } else {
+        if (!APP || !netError(e)) throw e;
+        OUT = {tx, to, amt, fee, memo: $('s-memo').value || '', payee: who.payee ? who.payee.name : '', at: Date.now()};
+        await persist(); await saveOutbox(); render(); renderOutbox();
+        rememberPaid(who.payee); addRecent(typed); clearCheck();
+        $('s-to').value = ''; $('s-amt').value = '';
+        sendBar(null); return err('s-ok', 'Signed and saved on this device. It is sent when you are back online (see Home).');
+      }
     }
-    await persist(); render();
-    rememberPaid(who.payee); clearCheck();
+    await persist(); render(); sendBar(90, 'Waiting for a block');
+    rememberPaid(who.payee); addRecent(typed); clearCheck();
     err('s-ok', 'Sent' + (who.payee ? ' to ' + who.payee.name : '') + '. Transaction ' + r.tx_hash.slice(0, 16) + '... is waiting for a block.');
     $('s-to').value = ''; $('s-amt').value = ''; maxMode = false;
     waitTx(r.tx_hash);
-  } catch (e) { err('s-err', 'Not sent: ' + (APP && netError(e) && /^vey1@|\.vey$/i.test(typed) ? 'you are offline, and a name must be checked online. Paste the full address instead.' : e.message || e)); W.clear_pending(); clearCheck(); }
+  } catch (e) { sendBar(null); err('s-err', 'Not sent: ' + (APP && netError(e) && /^vey1@|\.vey$/i.test(typed) ? 'you are offline, and a name must be checked online. Paste the full address instead.' : e.message || e)); W.clear_pending(); clearCheck(); }
   finally { $('s-go').disabled = false; if ($('s-go').textContent.endsWith('...')) $('s-go').textContent = 'Send'; }
 }
 async function waitTx(h) {
   for (let i = 0; i < 240; i++) {
     await new Promise(r => setTimeout(r, 5000));
-    try { const t = await veyApi('/api/tx/' + h); if (t.status === 'committed') { err('s-ok', `Confirmed in block ${t.height}. Transaction ${h.slice(0, 16)}...`); sync(); return; } } catch (_) {}
+    try { const t = await veyApi('/api/tx/' + h); if (t.status === 'committed') { sendBar(100, 'Confirmed'); setTimeout(() => sendBar(null), 4000); err('s-ok', `Confirmed in block ${t.height}. Transaction ${h.slice(0, 16)}...`); sync(); return; } } catch (_) {}
   }
 }
 // ---------- Forge (tokens) ----------
@@ -550,10 +644,10 @@ function forgeCreate() {
 async function tokenSend() {
   let to = $('ts-to').value.trim();
   err('ts-err');
-  if (/^vey1@/i.test(to)) {
+  if (asName(to)) {
     let v;
     $('ts-go').disabled = true;
-    try { v = await resolveName(to); } catch (e) { return err('ts-err', e.message || String(e)); }
+    try { v = await resolveName(asName(to)); } catch (e) { return err('ts-err', e.message || String(e)); }
     finally { $('ts-go').disabled = false; }
     if (!v.active) return err('ts-err', v.name + ' was turned off by its owner. Do not pay it.');
     if (!confirm('Send the token to ' + v.name + '?\nSafety code ' + v.fingerprint + '\n\n' + review(v).lines.join('\n'))) return;
@@ -885,11 +979,13 @@ function forget() {
   localStorage.removeItem(KEY); Promise.all([dropState(KEY), dropState(outboxKey)]).finally(() => location.reload());
 }
 async function main() {
-  try { await init({module_or_path: new URL('./pkg/veylon_wasm_bg.wasm', import.meta.url)}); }
+  // a flaky first fetch (page just reloaded, service worker switching, slow link) must not look like a broken browser: retry twice
+  try { for (let i = 0; ; i++) { try { await init({module_or_path: new URL('./pkg/veylon_wasm_bg.wasm', import.meta.url)}); break; } catch (e) { if (i >= 2) throw e; await new Promise(r => setTimeout(r, 1200 * (i + 1))); } } }
   catch (e) { $('v-loading').innerHTML = '<h3>This browser cannot run the wallet engine</h3><p class="mut">WebAssembly failed to load: ' + veyEsc(e.message || e) + '</p>'; return; }
   set_network(DEV ? 'testnet' : VEY.testchain ? 'devnet' : 'mainnet');
   if (VEY.testchain) document.querySelector('#v-main .pill').textContent = 'Local test chain \u00b7 no value';
   initNames({wallet: () => W, chain: chainId, key: KEY, test: DEV || !!VEY.testchain, sync});
+  initBook({key: KEY, test: DEV || !!VEY.testchain});
   if ($('dx-token')) initDex({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE});
   if ($('l2-send')) initL2({getWallet: () => W, api: veyApi, post: veyPost, esc: veyEsc});
   if ($('ln-create-go')) initLaunch({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, tokenFee: () => Number(token_create_fee(chainId())), submitBuilt, openTab});
@@ -958,6 +1054,8 @@ async function main() {
   $('st-vk').onclick = () => { const o = $('st-out'); o.textContent = W.viewing_key(); o.classList.remove('hidden'); };
   $('st-notes').onclick = () => { const o = $('st-out'); o.textContent = JSON.stringify(JSON.parse(W.notes()), null, 1); o.classList.remove('hidden'); };
   $('st-resync').onclick = async () => { W.reset_state(); await sync(); };
+  if ($('st-autotidy')) { $('st-autotidy').checked = tidyOn(); $('st-autotidy').onchange = e => { localStorage.setItem('vey_autotidy', e.target.checked ? '1' : '0'); if (!e.target.checked && $('s-auto')) $('s-auto').textContent = ''; }; }
+  startAutoTidy();
   const s = JSON.parse(localStorage.getItem(KEY) || 'null');
   if (!DEV && !s && localStorage.getItem(OLD_TESTNET_KEY)) $('legacy-hint').classList.remove('hidden');
   if (s) { $('u-addr').textContent = 'Address ' + s.addr.slice(0, 22) + '…' + s.addr.slice(-8); show('v-unlock'); } else show('v-welcome');

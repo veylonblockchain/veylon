@@ -41,6 +41,17 @@ export async function resolveName(input, chain) {
   return v;
 }
 
+// A name can be typed with or without "vey1@" (klomba4821, vey1klomba4821 and vey1@klomba4821 are the same).
+// Addresses are very long, so a short word followed by digits is always a name.
+export function asName(raw) {
+  const t = String(raw || '').trim();
+  if (/^vey1@/i.test(t)) return t;
+  if (t.length > 60 || t.includes('\n') || t.startsWith('{')) return null;
+  if (/^vey1[a-z]+\d+$/i.test(t)) return 'vey1@' + t.slice(4);
+  if (/^[a-z]+\d+$/i.test(t) && !/^veyt1/i.test(t)) return 'vey1@' + t;
+  return null;
+}
+
 const paidKey = () => ctx.key + '.paid';
 const paid = () => { try { return JSON.parse(localStorage.getItem(paidKey()) || '{}'); } catch (_) { return {}; } };
 export function rememberPaid(v) { if (v && v.name) { const p = paid(); p[v.name] = v.fingerprint; localStorage.setItem(paidKey(), JSON.stringify(p)); } }
@@ -68,7 +79,7 @@ export async function recipient(raw) {
     const card = JSON.parse(contact_card_check(ctx.chain(), t));
     v = await resolveName(card.name);
     if (v.address !== card.address) throw new Error('The contact card does not match what is registered on the chain for ' + card.name + '. Do not pay it.');
-  } else if (/^vey1@/i.test(t)) v = await resolveName(t);
+  } else if (asName(t)) v = await resolveName(asName(t));
   else if (/\.vey$/i.test(t)) {
     const label = t.slice(0, -4).toLowerCase();
     const j = await veyPost('/rpc', {jsonrpc: '2.0', id: 1, method: 'veylon_resolveDomain', params: [label]});
@@ -167,6 +178,38 @@ async function sendNameTx(build, done) {
   finally { for (const id of ['h-claim', 'h-off', 'h-move']) $(id).disabled = false; }
 }
 
+// ---------- live hint under the recipient box: red when it cannot be paid, green when the name exists ----------
+let HINT_T = 0, HINT_N = 0;
+function hintBox() {
+  let h = $('s-hint');
+  if (!h) { h = document.createElement('p'); h.id = 's-hint'; h.className = 'small'; h.style.cssText = 'margin:4px 0;min-height:1.2em'; h.setAttribute('role', 'status'); $('s-to').insertAdjacentElement('afterend', h); }
+  return h;
+}
+function setHint(kind, msg) { const h = hintBox(); h.textContent = msg || ''; h.style.color = kind === 'bad' ? '#e5484d' : kind === 'ok' ? '#2fb344' : ''; h.dataset.kind = kind || ''; }
+function hintSoon() { clearTimeout(HINT_T); setHint('', ''); HINT_T = setTimeout(hintNow, 450); }
+async function hintNow() {
+  const t = $('s-to').value.trim(), n = ++HINT_N;
+  if (!t || t.startsWith('{')) return setHint('', '');
+  const name = asName(t);
+  if (name) {
+    try { handle_parse(name); } catch (e) { return setHint('bad', String((e && e.message) || e).replace(/^Error:\s*/, '')); }
+    setHint('', 'Checking the name\u2026');
+    try {
+      const v = await resolveName(name);
+      if (n !== HINT_N) return;
+      setHint(v.active ? 'ok' : 'bad', v.active ? 'Name found: ' + v.name + '. Safety code ' + v.fingerprint + '.' : v.name + ' was turned off by its owner. Do not pay it.');
+    } catch (e) { if (n === HINT_N) setHint('bad', e.message || String(e)); }
+    return;
+  }
+  if (/\.vey$/i.test(t)) return setHint('', '');
+  const a = t.replace(/\s+/g, '');
+  const dev = document.body.dataset.dev === '1';
+  if (dev && !a.startsWith('veyt1')) return setHint('bad', 'This is the TEST wallet. Use a test address (veyt1...) or a test name.');
+  if (!dev && !a.startsWith('vey1') && !(ctx && ctx.test)) return setHint('bad', 'This is not a Veylon address or name. An address starts with vey1, a name looks like klomba4821.');
+  if (a.length < 2000 && /^vey1|^veyt1/.test(a)) return setHint('bad', 'This address is too short. Paste the whole address.');
+  setHint('', '');
+}
+
 export function initNames(context) {
   ctx = context;
   $('h-get').onclick = pick;
@@ -190,6 +233,6 @@ export function initNames(context) {
     const a = document.createElement('a'); a.href = url; a.download = 'veylon-contact-' + MINE.name.slice(5) + '.json'; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   };
-  $('s-to').oninput = clearCheck;
-  $('s-card-file').onchange = async e => { const f = e.target.files[0]; if (f && f.size < 20000) { $('s-to').value = (await f.text()).trim(); clearCheck(); } e.target.value = ''; };
+  $('s-to').oninput = () => { clearCheck(); hintSoon(); };
+  $('s-card-file').onchange = async e => { const f = e.target.files[0]; if (f && f.size < 20000) { $('s-to').value = (await f.text()).trim(); clearCheck(); hintSoon(); } e.target.value = ''; };
 }

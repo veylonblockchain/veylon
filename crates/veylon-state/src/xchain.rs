@@ -404,6 +404,9 @@ impl State {
                 if message.emitter_chain != message.chain.wormhole_chain_id() {
                     return Err("emitter_chain does not match the bridge chain".into());
                 }
+                if message.buy_min_vey > 0 && !veylon_types::bridge_buy_active(&self.chain_id, self.height) {
+                    return Err("automatic purchase with a bridge deposit is not switched on on this network".into());
+                }
                 let key = message.replay_key();
                 if self.bridge_seen.contains(&key) {
                     return Err("bridge message already processed (replay rejected)".into());
@@ -418,6 +421,11 @@ impl State {
                 self.tokens.get_mut(&tok).expect("checked").supply += message.amount;
                 let rcpt = self.resolve_account(&message.recipient);
                 *self.token_balances.entry((tok, rcpt)).or_default() += message.amount;
+                // automatic purchase: the buyer's wrapped coin goes straight into the pool for VEY.
+                // If the pool cannot give the promised minimum, the buyer keeps the wrapped coin.
+                if message.buy_min_vey > 0 {
+                    let _ = self.dex_auto_buy(&tok, &rcpt, message.amount, message.buy_min_vey);
+                }
             }
             Tx::BridgeWithdraw { from_pk, chain, amount, dest, nonce, sig, .. } => {
                 let c = self.committees.get(chain).ok_or_else(|| format!("no {} bridge committee", chain.name()))?;

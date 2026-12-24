@@ -547,3 +547,23 @@ html.vs-on.vs-mobile .vs-menu button { padding: 12px 14px; }
 .vd-hero, .vd-recent, .vd-icon, .win, .dock, .hologate-bar { -webkit-backdrop-filter: blur(16px); }
 html.vs-on.vs-mobile.vs-app-open .topbar-right { display: none; }
 html.vs-on.vs-mobile .hg-chips, html.vs-on.vs-mobile .win .hg-chips { flex-wrap: wrap; }
+
+/* Network Files */
+.nf{display:flex;flex-direction:column;gap:10px;height:100%;overflow:auto;padding:2px}
+.nf .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.nf input[type=text],.nf input[type=number],.nf select{padding:6px 8px;border-radius:8px;border:1px solid var(--line,#345);background:rgba(255,255,255,.05);color:inherit;font:13px sans-serif}
+.nf .tabs button{padding:6px 12px;border-radius:8px;border:1px solid var(--line,#345);background:transparent;color:inherit;cursor:pointer}
+.nf .tabs button.on{background:rgba(124,58,237,.35)}
+.nf .item{display:flex;gap:10px;align-items:center;padding:8px;border:1px solid var(--line,#345);border-radius:10px;flex-wrap:wrap}
+.nf .item .nm{flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis}
+.nf .item .ic{font-size:22px}
+.nf .sm{padding:4px 9px;border-radius:7px;border:1px solid var(--line,#345);background:rgba(255,255,255,.06);color:inherit;cursor:pointer;font-size:12px}
+.nf .sm:hover{background:rgba(124,58,237,.35)}
+.nf .muted{opacity:.7;font-size:12px}
+.nf .ok{color:#4ade80}
+.nf .bad{color:#f87171}
+.nf .bar{height:8px;background:rgba(255,255,255,.1);border-radius:5px;overflow:hidden}
+.nf .bar i{display:block;height:100%;background:linear-gradient(90deg,#7c3aed,#22d3ee);width:0}
+.nf .pay{padding:10px;border:1px dashed #f59e0b;border-radius:10px;font-size:13px}
+.nf video,.nf audio,.nf img{max-width:100%;border-radius:10px}
+.nf code{word-break:break-all;font-size:12px}

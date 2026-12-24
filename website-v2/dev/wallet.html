@@ -96,7 +96,7 @@
    <div class="row" style="justify-content:space-between"><span class="testbadge"><img src="test-icon.svg" alt="Test wallet (construction sign)" width="28" height="28"><b>TEST</b></span><span class="pill warn">TESTNET &middot; no real value</span><span class="small mut" id="m-sync">not synced</span></div>
    <div class="bal-label">Test balance &middot; no value</div>
    <div class="bal" id="m-bal" title="Tap to copy">&mdash;</div>
-   <div class="bal-parts hidden" id="m-parts"><span>Private <b id="m-priv"></b></span><span>Public <b id="m-pub"></b></span></div>
+   <div class="bal-parts hidden" id="m-parts"><span title="Hidden coins: nobody can see the amount or who holds them. Normal sending uses these.">Private (hidden) <b id="m-priv"></b></span><span title="Open coins: anyone can see them on the explorer. Tokens, names and pools are paid from these; normal sending uses the private coins.">Public (visible) <b id="m-pub"></b></span></div>
    <div class="bal-foot"><span class="bal-gain" id="m-gain" role="status"></span><button type="button" class="bal-eye" id="m-hide">Hide amount</button></div>
    <div class="small mut" id="m-pend"></div>
    <div class="prog"><i id="m-prog"></i></div>
@@ -136,6 +136,13 @@
    <div class="adv" style="margin-top:16px"><label>Account id</label><code id="r-acc"></code></div>
   </div>
   <div class="pane" id="t-send">
+   <div class="card hidden" id="tr-card" style="padding:14px;margin-bottom:14px">
+    <div class="h-name">Send to the Treasury</div>
+    <p class="small mut">The address is already filled in. Choose the amount (or MAX) and press the button.</p>
+    <input id="tr-amt" inputmode="decimal" placeholder="Amount (VEY)">
+    <div class="row" style="margin-top:8px"><button type="button" class="btn sec" id="tr-max">MAX</button><button type="button" class="btn" id="tr-go">Send to the Treasury</button></div>
+    <p class="small mut" id="tr-msg" role="status"></p><p class="notice err hidden" id="tr-err"></p><p class="notice ok hidden" id="tr-ok"></p>
+   </div>
    <label>Recipient: test address (veyt1&hellip;) or testnet name</label><textarea id="s-to" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
    <p class="small mut" style="margin:4px 0"><label class="h-file">Use a contact card<input type="file" id="s-card-file" accept=".json,application/json"></label></p>
    <div class="card hidden" id="s-name" style="padding:12px;margin:8px 0">
@@ -150,8 +157,9 @@
    <p class="small mut simple-only">Network fee: <span id="s-feetxt"></span></p>
    <p class="notice err hidden" id="s-err"></p><p class="notice ok hidden" id="s-ok"></p>
    <button class="btn block" id="s-go" style="margin-top:12px">Send</button>
+   <p class="small mut" id="s-auto" role="status"></p>
    <div class="hidden" id="s-comb-box" style="margin-top:18px">
-    <p class="small mut">One payment can use at most 4 coins. Combining sends small coins back to yourself as bigger ones: up to 10 transactions per press, each with the normal network fee.</p>
+    <p class="small mut">One payment can use at most <span id="s-cap">4</span> coins (16 from block 58 000). Combining sends small coins back to yourself as bigger ones: up to 10 transactions per press, each with the normal network fee.</p>
     <button class="btn sec block" id="s-comb">Combine small coins</button>
     <p class="small mut" id="s-comb-msg" role="status"></p>
    </div>
@@ -348,7 +356,8 @@
     <div class="dom-res"><span class="dom-name" id="d-label"></span><span class="pill" id="d-state"></span></div>
     <div id="d-owner" class="small mut hidden" style="margin-top:8px"></div>
     <div class="dom-res" style="margin-top:10px"><span class="small mut">Price</span><span class="dom-price" id="d-price"></span></div>
-    <div class="dom-res small" id="d-netfee-row"><span class="mut">Network fee</span><span id="d-netfee"></span></div>
+    <div class="dom-res small" id="d-netfee-row"><span class="mut">Network fee (paid to the miner)</span><span id="d-netfee"></span></div>
+    <div class="dom-res small" id="d-total-row"><span class="mut">You pay altogether</span><span id="d-total-top"></span></div>
     <div class="small mut" id="d-split"></div>
     <div class="adv small mut" id="d-adv" style="margin-top:6px"></div>
    </div>
@@ -360,11 +369,11 @@
    <div class="card hidden" id="d-before" style="margin-top:12px;padding:14px">
     <b>Before you pay</b>
     <ul class="small" style="margin:8px 0 0;padding-left:18px">
-     <li>You pay <b id="d-b-total"></b> in total.</li>
+     <li>You pay <b id="d-b-name"></b> for the name + <b id="d-b-fee"></b> network fee = <b id="d-b-total"></b> in total.</li>
      <li>The name is yours for <b id="d-b-days"></b><span id="d-b-untilw">, until about <b id="d-b-until"></b></span>. <span id="d-b-perm">It is not permanent, and a permanent name cannot be bought today.</span></li>
      <li id="d-b-grace">After that date there is <b>no grace period</b>: anyone can register it. Only you can renew it, and only before it expires.</li>
      <li>The name and your account are <b>public forever</b>. Every full node keeps the record.</li>
-     <li>Money: <b id="d-b-burn"></b> is destroyed, <b id="d-b-res"></b> goes to the miners' reward reserve, the network fee goes to the miner. Nobody else receives it.</li>
+     <li>Money: <span id="d-b-money"></span> The network fee goes to the miner who puts the transaction in a block. Nobody else receives it.</li>
      <li>No refunds. A confirmed payment cannot be undone.</li>
     </ul>
    </div>
@@ -390,6 +399,9 @@
     <div class="row" style="margin:12px 0"><button class="btn sec" id="st-copy" type="button">Copy 24 words</button><button class="btn sec" id="st-save" type="button">Save seed phrase (.txt)</button><button class="btn sec" id="st-hide" type="button">Hide</button></div>
     <p class="small mut" id="st-msg" role="status"></p>
     <p class="small mut" style="margin-top:8px">64-char hex key (advanced), same wallet:</p><div class="seedbox" id="st-hex"></div>
+   </div>
+   <div class="adv" style="margin-top:18px"><p><b>Automatic tidying</b></p>
+    <label class="small"><input type="checkbox" id="st-autotidy" checked> Keep my coins tidy by itself while this page is open and idle (about 32 coins, so big payments go out at once)</label>
    </div>
    <div class="adv" style="margin-top:18px"><p><b>Developer</b></p>
     <button class="btn sec" id="st-vk">Export viewing key (view-only, cannot spend)</button>

@@ -476,7 +476,14 @@ impl App {
                                 Err(e) => self.error = Some(format!("{} {e}", self.t("Updated. Close and open the app again.", "Обновено. Затвори и отвори приложението."))),
                             }
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            // a newer version exists but this folder has no program the updater knows how to replace
+                            let m = self.t(
+                                "A newer version exists, but this folder has no Veylon program that can be updated here. Download it from the website.",
+                                "Има по-нова версия, но в тази папка няма програма на Veylon, която може да се обнови тук. Свали я от сайта.",
+                            );
+                            self.update.message = Some((false, m.to_string()));
+                        }
                         Err(e) => self.error = Some(e),
                     }
                 }

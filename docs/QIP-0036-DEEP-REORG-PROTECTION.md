@@ -1,6 +1,6 @@
 # QIP-0036: Protection against deep reorganisations and 51% attacks
 
-Status: **item 3 (subjective weight against hidden forks) is built, unit-tested at depths 5, 20 and 50 and with a late-joining node, and ordered by the owner on 2026-12-23 to activate on mainnet at height 65 000 in release 3.0.19** (`GUARD_MAINNET_HEIGHT = 65_000`). Items 1, 2 and 4 are not part of this release. Not tested: a live multi-node fork test and selfish-mining simulations.
+Status: **item 3 (subjective weight against hidden forks) is built, unit-tested at depths 5, 20 and 50 and with a late-joining node, and ordered by the owner on 2026-12-23 to activate on mainnet at height 58 000 in release 3.0.19** (`GUARD_MAINNET_HEIGHT = 65_000`). Items 1, 2 and 4 are not part of this release. Not tested: a live multi-node fork test and selfish-mining simulations.
 
 Owner decision 2026-12-22: points 1 to 4 below are approved as work items (not as mainnet activation).
 

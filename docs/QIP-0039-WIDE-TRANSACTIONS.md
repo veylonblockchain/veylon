@@ -1,6 +1,6 @@
 # QIP-0039: Wide transactions (up to 16 inputs in one shielded transaction)
 
-Status: **built and tested; approved by the owner on 2026-12-23; activates on mainnet at height 65 000 in release 3.0.19 (owner: everything on one height)** (`WIDE_MAINNET_HEIGHT = 65_000` in `crates/veylon-types/src/wide.rs`). Before height 65 000 nothing changes. This is a consensus change: every node must run the release that contains it before the activation height, or it will refuse wide transactions and fall behind. The owner approved the card on 2026-12-23.
+Status: **built and tested; approved by the owner on 2026-12-23; activates on mainnet at height 58 000 in release 3.0.19 (owner: everything on one height)** (`WIDE_MAINNET_HEIGHT = 65_000` in `crates/veylon-types/src/wide.rs`). Before height 58 000 nothing changes. This is a consensus change: every node must run the release that contains it before the activation height, or it will refuse wide transactions and fall behind. The owner approved the card on 2026-12-23.
 
 ## Problem
 
@@ -52,6 +52,6 @@ One private transfer of 12 000 test VEY spent **13 notes in one transaction** (1
 
 ## Activation
 
-- Height: 65 000, chosen by the owner on 2026-12-23 together with DEX, TokenLaunch, PoolLock, the fast-payment payout rule and the QIP-0036 guard (one update for everybody). The risk of this short lead time is that a node on 3.0.18 or older falls off the chain if a wide transaction is mined; every public door must run 3.0.19 before the height.
+- Height: 58 000, chosen by the owner on 2026-12-23 together with DEX, TokenLaunch, PoolLock, the fast-payment payout rule and the QIP-0036 guard (one update for everybody). The risk of this short lead time is that a node on 3.0.18 or older falls off the chain if a wide transaction is mined; every public door must run 3.0.19 before the height.
 - Rollback: before the height, setting the height back to "off" in a new release is enough. After the height a rollback needs another fork.
 - What stays off: nothing else changes with this height.

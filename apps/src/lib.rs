@@ -127,6 +127,10 @@ pub struct Settings {
     /// Merge many small coins into few big ones quietly in the background (one small fee per merge),
     /// so that any amount can be sent at once. Only for wallets with a password.
     pub auto_merge: bool,
+    /// Address book: (label, short name or address). Kept on this computer only.
+    pub contacts: Vec<(String, String)>,
+    /// The last five recipients that were paid (short name or address), newest first.
+    pub recent_to: Vec<String>,
 }
 
 impl Default for Settings {
@@ -149,6 +153,8 @@ impl Default for Settings {
             become_gate: None,
             hide_balance: false,
             auto_merge: true,
+            contacts: Vec::new(),
+            recent_to: Vec::new(),
         }
     }
 }
@@ -166,12 +172,144 @@ pub fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub fn install_dir() -> PathBuf {
+/// The folder that is used when the user does not choose another one.
+pub fn default_install_dir() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Veylon").join("app")
     } else {
         home().join(".veylon").join("app")
     }
+}
+
+/// The install folder: the one the setup wizard wrote down (`install-dir` in the Veylon data folder),
+/// else the default. VEYLON_INSTALL_DIR overrides both (tests).
+pub fn install_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("VEYLON_INSTALL_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    if let Ok(t) = fs::read_to_string(veylon_home().join("install-dir")) {
+        let p = PathBuf::from(t.trim());
+        if !t.trim().is_empty() && p.is_absolute() {
+            return p;
+        }
+    }
+    default_install_dir()
+}
+
+/// Remember the folder the user chose in the setup wizard (the default folder needs no note).
+pub fn set_install_dir(dir: &Path) -> Result<(), String> {
+    let note = veylon_home().join("install-dir");
+    if fs::canonicalize(dir).ok() == fs::canonicalize(default_install_dir()).ok() || dir == default_install_dir() {
+        let _ = fs::remove_file(note);
+        return Ok(());
+    }
+    fs::create_dir_all(veylon_home()).map_err(|e| e.to_string())?;
+    fs::write(note, dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())
+}
+
+/// The Veylon icon, to be written next to the programs.
+pub fn app_icon_png() -> &'static [u8] {
+    APP_ICON_PNG
+}
+
+/// Windows: show the Veylon folder in "Apps & features" so it can be removed like any other program.
+pub fn register_uninstall(dir: &Path, version: &str) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Veylon";
+    let console = dir.join(exe_name("veylon-console"));
+    let app = dir.join(exe_name("veylon-app"));
+    let uninstall = format!("\"{}\" uninstall", console.display());
+    let size = fs::read_dir(dir).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>() / 1024).unwrap_or(0);
+    let entries: [(&str, &str, String); 7] = [
+        ("DisplayName", "REG_SZ", "Veylon".into()),
+        ("DisplayVersion", "REG_SZ", version.into()),
+        ("Publisher", "REG_SZ", "Veylon".into()),
+        ("InstallLocation", "REG_SZ", dir.display().to_string()),
+        ("DisplayIcon", "REG_SZ", app.display().to_string()),
+        ("UninstallString", "REG_SZ", uninstall),
+        ("EstimatedSize", "REG_DWORD", size.to_string()),
+    ];
+    for (name, kind, value) in entries {
+        let ok = quiet("reg.exe").args(["add", key, "/v", name, "/t", kind, "/d", &value, "/f"]).output().map(|o| o.status.success()).unwrap_or(false);
+        if !ok {
+            return Err(format!("could not write the Apps & features entry ({name})"));
+        }
+    }
+    for flag in ["NoModify", "NoRepair"] {
+        let _ = quiet("reg.exe").args(["add", key, "/v", flag, "/t", "REG_DWORD", "/d", "1", "/f"]).output();
+    }
+    Ok(())
+}
+
+/// Windows: make `veylon-console` and `veylon-wallet` work in every new terminal (add or remove the folder in the user PATH).
+pub fn set_user_path(dir: &Path, add: bool) {
+    if !cfg!(windows) {
+        return;
+    }
+    let script = "$d=$env:VEY_DST; $u=[Environment]::GetEnvironmentVariable('Path','User'); if(-not $u){$u=''}; $parts=@($u -split ';' | Where-Object { $_ -and ($_ -ne $d) }); if($env:VEY_ADD -eq '1'){ $parts += $d }; [Environment]::SetEnvironmentVariable('Path',($parts -join ';'),'User')";
+    let _ = quiet("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("VEY_DST", dir).env("VEY_ADD", if add { "1" } else { "0" }).output();
+}
+
+/// Windows: create or remove the "Veylon" shortcuts. VEYLON_SHORTCUT_DIR (tests only) replaces the real places.
+pub fn set_shortcuts(app: &Path, desktop: bool, start_menu: bool, remove: bool) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let script = "$e=$env:VEY_EXE; $w=Split-Path $e; $sh=New-Object -ComObject WScript.Shell; \
+        $places=@(); if($env:VEYLON_SHORTCUT_DIR){ $places=@($env:VEYLON_SHORTCUT_DIR) } else { if($env:VEY_DESK -eq '1'){ $places+=[Environment]::GetFolderPath('Desktop') }; if($env:VEY_MENU -eq '1'){ $places+=[Environment]::GetFolderPath('Programs') } }; \
+        foreach($d in $places){ $f=Join-Path $d 'Veylon.lnk'; if($env:VEY_REMOVE -eq '1'){ if(Test-Path $f){ Remove-Item $f -Force } } else { $l=$sh.CreateShortcut($f); $l.TargetPath=$e; $l.WorkingDirectory=$w; $l.IconLocation=$e+',0'; $l.Description='Veylon wallet, node and miner'; $l.Save() } }";
+    let b = |v: bool| if v { "1" } else { "0" };
+    let out = quiet("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("VEY_EXE", app)
+        .env("VEY_DESK", b(desktop))
+        .env("VEY_MENU", b(start_menu))
+        .env("VEY_REMOVE", b(remove))
+        .output()
+        .map_err(|e| e.to_string())?;
+    out.status.success().then_some(()).ok_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string())
+}
+
+/// Remove Veylon from this computer: close the programs, take away the shortcuts, the sign-in start, the PATH entry
+/// and the "Apps & features" entry, then delete the program folder. The wallet and the chain data are kept.
+pub fn uninstall() -> Result<PathBuf, String> {
+    let dir = exe_dir();
+    let here = dir.join(exe_name("veylon-console"));
+    if !here.is_file() || !dir.join(exe_name("veylon-node")).is_file() {
+        return Err("this is not a Veylon program folder".into());
+    }
+    let console = here;
+    let _ = quiet(&console).arg("stop").output();
+    if cfg!(windows) {
+        let me = std::process::id().to_string();
+        let kill = "$d=$env:VEY_DST; $me=[int]$env:VEY_ME; Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'veylon-*' -and $_.Id -ne $me -and $_.Path -and $_.Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { try { $_.Kill(); $_.WaitForExit(8000) | Out-Null } catch {} }";
+        let _ = quiet("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", kill]).env("VEY_DST", &dir).env("VEY_ME", me).output();
+    }
+    let system = std::env::var_os("VEYLON_SETUP_NO_SYSTEM").is_none();
+    if system {
+        let _ = set_autostart(false);
+        set_user_path(&dir, false);
+        if cfg!(windows) {
+            let _ = quiet("reg.exe").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Veylon", "/f"]).output();
+        }
+    }
+    let _ = set_shortcuts(&dir.join(exe_name("veylon-app")), true, true, true);
+    let _ = fs::remove_file(veylon_home().join("install-dir"));
+    // the running console cannot delete itself: a small helper waits a moment and removes the folder
+    if cfg!(windows) {
+        // raw argument: Rust would escape the inner quotes and cmd.exe would reject the line
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let line = format!("/C \"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"", dir.display());
+            let _ = quiet("cmd.exe").raw_arg(line).spawn();
+        }
+    } else {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(dir)
 }
 
 #[derive(Clone)]

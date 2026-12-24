@@ -35,6 +35,7 @@
   /* ------------------------------------------------------------------ apps */
   var APPS = [
     { key: "veyfs", name: "My Files", ic: "\uD83D\uDCC1", size: [0.58, 0.72], pin: true },
+    { key: "netfiles", name: "Network Files", ic: "\uD83D\uDDC4", size: [0.62, 0.84], pin: true, builtin: true },
     { key: "site", name: "HoloGate", ic: "\uD83C\uDF10", size: [0.66, 0.8], pin: true },
     { key: "notes", name: "Notes", ic: "\uD83D\uDCDD", size: [0.46, 0.66], pin: true, builtin: true },
     { key: "media", name: "Media Player", ic: "\u25B6", size: [0.54, 0.74], pin: true },
@@ -425,6 +426,7 @@
     launchpad: buildWalletApp("launchpad"),
     domains: buildWalletApp("domains"),
     tools: buildTools,
+    netfiles: function (body) { if (window.VeilosNetFiles) window.VeilosNetFiles.build(body, { net: net }); else body.textContent = "Network Files did not load."; },
     notes: buildNotes,
     network: buildNetwork,
     settings: buildSettings
@@ -705,7 +707,8 @@
     var dx = addShellIcon("dex", "DEX", "Swap \u00B7 pools", "cyan", "\uD83D\uDD04");
     var lp = addShellIcon("launchpad", "Launchpad", "New token + pool", "violet", "\uD83D\uDE80");
     var dom = addShellIcon("domains", ".vey Domains", "Names", "ok", "\uD83C\uDF10");
-    var order = [ex.upload, ex["veyfs-all"], ex["veyfs-photo"], ex["veyfs-video"], ex.media, notes, ex.site, ex.crosschain, ex.market, wal, dx, lp, dom, tls, netw, sett];
+    var nfi = addShellIcon("netfiles", "Network Files", "Holographic \u00B7 share", "violet", "\uD83D\uDDC4");
+    var order = [ex.upload, ex["veyfs-all"], ex["veyfs-photo"], ex["veyfs-video"], nfi, ex.media, notes, ex.site, ex.crosschain, ex.market, wal, dx, lp, dom, tls, netw, sett];
     order.forEach(function (b) { if (b) { grid.appendChild(b); icons.push(b); b.dataset.vsId = iconId(b); wireIcon(b); } });
   }
 

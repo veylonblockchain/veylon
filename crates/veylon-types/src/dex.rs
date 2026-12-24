@@ -31,15 +31,15 @@ pub const DEX_MAX_TRADE_PERCENT: u128 = 30;
 /// A deadline may be at most this many blocks ahead.
 pub const DEX_MAX_DEADLINE_AHEAD: u64 = 100_000;
 
-/// Chains with the DEX and the height it starts at. Mainnet: height 65,000 (the owner's decision of
+/// Chains with the DEX and the height it starts at. Mainnet: height 58,000 (the owner's decision of
 /// 2026-12-22); it takes effect only for nodes running this version, so nodes must be updated before.
 pub const DEX_CHAINS: &[(&str, u64)] = &[("veylon-mainnet", DEX_MAINNET_HEIGHT), ("veylon-testnet-v3", DEX_TESTNET_HEIGHT), ("veylon-devnet-flex", 0)];
 pub const DEX_TESTNET_HEIGHT: u64 = 1000;
-pub const DEX_MAINNET_HEIGHT: u64 = 65_000;
+pub const DEX_MAINNET_HEIGHT: u64 = 58_000;
 
 /// Launch and liquidity lock (QIP-0031 D4 and D5): `TokenLaunch` and `PoolLock`. Separate start
 /// heights, so that every testnet node can be upgraded before the first such transaction is
-/// valid. Mainnet: 65,000, the same block as the DEX (the owner's decision of 2026-12-22).
+/// valid. Mainnet: 58,000, the same block as the DEX (the owner's decision of 2026-12-22).
 pub const DEX_LAUNCH_CHAINS: &[(&str, u64)] = &[("veylon-mainnet", DEX_MAINNET_HEIGHT), ("veylon-testnet-v3", DEX_LAUNCH_TESTNET_HEIGHT), ("veylon-devnet-flex", 0)];
 pub const DEX_LAUNCH_TESTNET_HEIGHT: u64 = 1200;
 /// A lock may end at most this many blocks ahead (about 16 years at 10 s blocks).

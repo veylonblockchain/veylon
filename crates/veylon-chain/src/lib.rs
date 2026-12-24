@@ -39,14 +39,18 @@ pub struct RamJob {
     pub state: Arc<Vec<H256>>,
 }
 
-/// QIP-0036 activation height on mainnet: owner's order 2026-12-23 (release 3.0.19), height 65 000.
-pub const GUARD_MAINNET_HEIGHT: u64 = 65_000;
+/// QIP-0036 activation height on mainnet: owner's order 2026-12-23 (release 3.0.19), height 58 000.
+pub const GUARD_MAINNET_HEIGHT: u64 = 58_000;
 
 /// QIP-0038 (hashrate-shock protection): from this height a block stamped `ts` must carry the
 /// LWMA difficulty halved for every `STALL_HALF_LIFE_MS` of gap (since its parent) beyond
 /// `STALL_GRACE_MS`, and the per-block downward step is at least `STALL_MIN_DOWN_PCT` %.
-/// Mainnet and the public testnet: owner approved height 62,000 on 2026-12-22 (card). Nodes older than 3.0.17 fork off there.
-pub const STALL_DECAY_MAINNET_HEIGHT: u64 = 62_000;
+/// Mainnet: owner approved 62,000 on 2026-12-22 (card), then moved it to 55,300 on 2026-12-23 (written
+/// order, because the chain stalled at 55,298 and could not reach 62,000 at the remaining hashrate).
+/// Every node must run 3.0.21 or newer before this height, or it forks off there.
+pub const STALL_DECAY_MAINNET_HEIGHT: u64 = 55_300;
+/// Public testnet keeps the earlier height (its tip may already be past 55,300).
+pub const STALL_DECAY_TESTNET_HEIGHT: u64 = 62_000;
 pub const STALL_GRACE_MS: u64 = 30_000;
 pub const STALL_HALF_LIFE_MS: u64 = 20_000;
 pub const STALL_MIN_DOWN_PCT: u64 = 50;
@@ -416,7 +420,8 @@ impl PowChain {
             return h;
         }
         match self.genesis.chain_id.as_str() {
-            "veylon-mainnet" | "veylon-testnet-v3" => STALL_DECAY_MAINNET_HEIGHT,
+            "veylon-mainnet" => STALL_DECAY_MAINNET_HEIGHT,
+            "veylon-testnet-v3" => STALL_DECAY_TESTNET_HEIGHT,
             _ => 0,
         }
     }

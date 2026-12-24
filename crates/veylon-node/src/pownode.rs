@@ -1613,7 +1613,46 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
         return r;
     }
     if req.path == "/api/veilos" || req.path.starts_with("/api/veilos/") {
-        return crate::veilos_rpc::api(node, req);
+        let r = crate::veilos_rpc::api(node, req);
+        // .vey names live on the chain: when the local VeilOS registry does not know a name, ask the chain.
+        if req.method == "GET" && r.status == 404 {
+            if let Some(name) = req.path.strip_prefix("/api/veilos/domain/") {
+                let mut q = req.clone();
+                q.path = format!("/api/domain/{name}");
+                {
+                    let c = api(node, net, stats, &q);
+                    if c.status == 200 {
+                        if let Ok(mut v) = serde_json::from_slice::<Value>(&c.body) {
+                            v["ok"] = json!(true);
+                            v["found"] = json!(true);
+                            v["source"] = json!("chain");
+                            return Response::json(&v);
+                        }
+                    }
+                }
+            }
+        }
+        if req.method == "GET" && req.path == "/api/veilos/domains" && r.status == 200 {
+            let mut q = req.clone();
+            q.path = "/api/domains".to_string();
+            if let (Ok(mut v), Some(c)) = (serde_json::from_slice::<Value>(&r.body), Some(api(node, net, stats, &q))) {
+                if let Ok(Value::Array(chain)) = serde_json::from_slice::<Value>(&c.body) {
+                    if let Some(list) = v.get_mut("domains").and_then(|x| x.as_array_mut()) {
+                        for d in chain {
+                            let nm = d.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            if !list.iter().any(|e| e.get("name").and_then(|x| x.as_str()) == Some(nm.as_str())) {
+                                list.push(d);
+                            }
+                        }
+                        let n = list.len();
+                        v["count"] = json!(n);
+                        v["source"] = json!("local registry + chain");
+                    }
+                    return Response::json(&v);
+                }
+            }
+        }
+        return r;
     }
     if req.path == "/api/mesh" || req.path.starts_with("/api/mesh/") {
         return crate::veilos_rpc::mesh_api(node, net, req);

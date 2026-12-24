@@ -24,6 +24,8 @@ const UPDATE_PK_HEX: &str = include_str!("update_pk.hex");
 const MANIFEST: &str = "updates.json";
 /// Holds the version whose node did not start here.
 const FAILED: &str = ".update.failed";
+/// Where the update packages of version `v<V>` are published.
+const RELEASE_PACKAGES: &str = "https://github.com/aegisai-sol/veylon-site/releases/download/";
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -128,6 +130,15 @@ fn failed_before(dir: &Path, version: &str) -> bool {
     fs::read_to_string(dir.join(FAILED)).is_ok_and(|v| v.trim() == version)
 }
 
+/// The flat Windows package (also the one-file installer): `veylon-app` is the window program of
+/// the full suite and no edition-named window program lies beside it.
+fn flat_layout(dir: &Path) -> bool {
+    let app = dir.join(exe_name("veylon-app"));
+    app.is_file()
+        && dir.join(exe_name("veylon-console")).is_file()
+        && ![Edition::Suite, Edition::Node, Edition::Miner, Edition::Wallet].iter().any(|e| dir.join(exe_name(&e.app_file())).is_file())
+}
+
 /// Editions whose window program lies in this folder.
 fn editions(dir: &Path) -> Vec<&'static str> {
     let found: Vec<&'static str> = [(Edition::Suite, "node-miner"), (Edition::Node, "node"), (Edition::Miner, "miner"), (Edition::Wallet, "wallet")]
@@ -135,6 +146,10 @@ fn editions(dir: &Path) -> Vec<&'static str> {
         .filter(|(e, _)| dir.join(exe_name(&e.app_file())).is_file())
         .map(|(_, n)| n)
         .collect();
+    // The one-file installer and the flat zip name the window program `veylon-app`: it is the full suite.
+    if found.is_empty() && flat_layout(dir) {
+        return vec!["node-miner"];
+    }
     // A Linux server has no window program, only the console programs (node, miner, wallet, console):
     // it takes the "node-miner" package, which holds exactly those.
     if found.is_empty() && cfg!(all(unix, not(target_os = "macos"))) && dir.join("veylon-console").is_file() && dir.join("veylon-node").is_file() {
@@ -368,7 +383,16 @@ pub fn apply_update(env: &Env, u: &Update) -> Result<Option<Applied>, String> {
         for edition in editions {
             let p = u.packages.iter().find(|p| p.edition == edition).ok_or("The new version has no package for this app yet.")?;
             let archive = work.join(&p.file);
-            download(&format!("{}{}", u.base, p.file), p, &archive)?;
+            // The big packages lie in the GitHub Release of that version, the signed list on the site.
+            // A mirror or test server (VEYLON_UPDATE_BASE) serves both from its own folder. The
+            // SHA-256 in the signed list decides what is accepted, wherever the file came from.
+            let own = format!("{}{}", u.base, p.file);
+            if std::env::var_os("VEYLON_UPDATE_BASE").is_some() {
+                download(&own, p, &archive)?;
+            } else {
+                let release = format!("{RELEASE_PACKAGES}v{}/{}", u.version, p.file);
+                download(&release, p, &archive).or_else(|_| download(&own, p, &archive))?;
+            }
             let out = work.join(edition);
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             extract(&archive, &out)?;
@@ -378,6 +402,14 @@ pub fn apply_update(env: &Env, u: &Update) -> Result<Option<Applied>, String> {
                     files.insert(e.file_name().to_string_lossy().to_string(), e.path());
                 }
             }
+        }
+        // Flat folder: the window program keeps its name `veylon-app`; the installer helpers stay out.
+        if flat_layout(&dir) {
+            if let Some(window) = files.remove(&exe_name(&Edition::Suite.app_file())) {
+                files.insert(exe_name("veylon-app"), window);
+            }
+            files.remove("README.txt");
+            files.remove("Install.cmd");
         }
         // The new program must run here and be the version that was announced.
         let console = files.get(&exe_name("veylon-console")).ok_or("The package has no console program.")?;
@@ -552,6 +584,22 @@ mod tests {
             assert_eq!(platform(), "macos-unlisted");
         }
         assert_ne!(platform(), "");
+    }
+
+    #[test]
+    fn the_flat_package_and_the_one_file_installer_get_updates() {
+        let dir = std::env::temp_dir().join(format!("veylon-flat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!flat_layout(&dir), "empty folder");
+        fs::write(dir.join(exe_name("veylon-app")), "x").unwrap();
+        assert!(!flat_layout(&dir), "window program alone");
+        fs::write(dir.join(exe_name("veylon-console")), "x").unwrap();
+        assert!(flat_layout(&dir) && editions(&dir) == vec!["node-miner"]);
+        // an edition-named window program means a normal install, not the flat one
+        fs::write(dir.join(exe_name("Veylon-Node-Miner")), "x").unwrap();
+        assert!(!flat_layout(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

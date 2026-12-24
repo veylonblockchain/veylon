@@ -95,6 +95,42 @@ impl State {
         Ok(())
     }
 
+    /// Bridge automatic purchase: swap `amount` of `token` held by `acc` for VEY in the token's pool
+    /// (same maths and limits as a PoolSwap, but no fee, no nonce: the deposit transaction paid).
+    /// On Err nothing has changed; the caller keeps the wrapped coin in `acc`.
+    pub(crate) fn dex_auto_buy(&mut self, token: &H256, acc: &H256, amount: u64, min_out: u64) -> Result<u64, String> {
+        if !self.dex_enabled() {
+            return Err("the DEX is not switched on on this network".into());
+        }
+        let mut pool = self.dex_pool(token).cloned().ok_or("no pool for this token")?;
+        if amount == 0 || min_out == 0 {
+            return Err("nothing to swap or no price limit".into());
+        }
+        let (rin, rout) = (pool.reserve_tok, pool.reserve_vey);
+        if amount as u128 * 100 > rin as u128 * DEX_MAX_TRADE_PERCENT {
+            return Err(format!("one swap may put in at most {DEX_MAX_TRADE_PERCENT}% of the pool's input side"));
+        }
+        let out = swap_out(amount, rin, rout);
+        if out == 0 || out >= rout {
+            return Err("amount too small".into());
+        }
+        if out < min_out {
+            return Err(format!("price moved: would give {out}, below the buyer's minimum {min_out}"));
+        }
+        let pool_acc = dex_pool_account(token);
+        self.dex_token_take(token, acc, &pool_acc, amount)?;
+        self.accounts.entry(*acc).or_default().available += out;
+        self.dex_locked -= out;
+        pool.reserve_tok += amount;
+        pool.reserve_vey -= out;
+        pool.volume_vey += out as u128;
+        pool.swaps += 1;
+        self.dex_mint_protocol_share(&mut pool);
+        pool.root_k_last = isqrt(pool.reserve_vey as u128 * pool.reserve_tok as u128) as u64;
+        self.dex_pools.insert(to_hex(token), pool);
+        Ok(out)
+    }
+
     pub(crate) fn apply_dex(&mut self, tx: &Tx) -> Result<(), String> {
         if !self.dex_enabled() {
             return Err("the DEX is not switched on on this network (yet)".into());

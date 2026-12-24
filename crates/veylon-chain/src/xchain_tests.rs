@@ -375,7 +375,7 @@ fn b1_ethereum_lock_mint_burn_release_replay_forgery_forced_exit() {
     t.fund(&relayer, 10 * UNIT);
     t.fund(&user, 10 * UNIT);
     let ten_eth = 10 * 1_000_000_000; // 10 ETH in gwei (wETH has 9 decimals)
-    let msg = BridgeMessage { chain: BridgeChain::Ethereum, emitter_chain: 2, emitter: vec![0x11; 20], source_tx: vec![0xaa; 32], sequence: 1, timestamp: 1_765_500_000, consistency_level: 1, amount: ten_eth, recipient: user.current_account_id() };
+    let msg = BridgeMessage { chain: BridgeChain::Ethereum, emitter_chain: 2, emitter: vec![0x11; 20], source_tx: vec![0xaa; 32], sequence: 1, timestamp: 1_765_500_000, consistency_level: 1, amount: ten_eth, recipient: user.current_account_id(), buy_min_vey: 0 };
     let d = msg.digest(&t.c.genesis.chain_id);
     let (mut ok, mut tried) = (0, 0);
     // lock 10 ETH (Sepolia) -> 2-of-3 attestations -> mint 10 wETH
@@ -459,7 +459,7 @@ fn b2_solana_vaa_mint_duplicate_burn_release() {
     t.fund(&relayer, 10 * UNIT);
     t.fund(&user, 10 * UNIT);
     let ten_sol = 10 * 1_000_000_000; // lamports
-    let vaa = BridgeMessage { chain: BridgeChain::Solana, emitter_chain: 1, emitter: vec![0x5e; 32], source_tx: vec![0x01; 32], sequence: 7_001, timestamp: 1_765_500_100, consistency_level: 32, amount: ten_sol, recipient: user.current_account_id() };
+    let vaa = BridgeMessage { chain: BridgeChain::Solana, emitter_chain: 1, emitter: vec![0x5e; 32], source_tx: vec![0x01; 32], sequence: 7_001, timestamp: 1_765_500_100, consistency_level: 32, amount: ten_sol, recipient: user.current_account_id(), buy_min_vey: 0 };
     assert_eq!(vaa.body().len(), 51 + 97);
     let d = vaa.digest(&t.c.genesis.chain_id);
     let tx = deposit(&t, &relayer, &vaa, attest(&sol, &[0, 2, 4], &d), 0);
@@ -496,6 +496,73 @@ fn b2_solana_vaa_mint_duplicate_burn_release() {
     assert!(t.c.check_tx(&bad, &[]).is_err());
     t.c.state.check_supply().unwrap();
     println!("METRICS B2 {}", serde_json::json!({"deposit_validate_exec_ms": ms_dep, "withdraw_validate_exec_ms": ms_wd, "release_validate_exec_ms": ms_rel, "fee_per_tx_veils": t.fee(), "valid_flow_success": "3/3", "rejected": ["duplicate VAA sequence", "2-of-5 below 3-of-5 quorum", "wrong emitter_chain", "20-byte dest for Solana"], "invariant_ok": true}));
+}
+
+/// Automatic purchase: SOL locked on Solana -> guardians attest -> ONE deposit mints wSOL and swaps
+/// it for VEY in the wSOL pool; a buyer with 0 VEY ends with VEY, and the wSOL stays in the pool.
+#[test]
+fn b2_solana_deposit_with_automatic_vey_purchase() {
+    let (eth, sol) = (relayers(10, 3), relayers(40, 5));
+    let mut t = T::new("veylon-devnet-flex", pp_x(&eth, &sol));
+    let (relayer, lp, buyer) = (wallet_for(&t), wallet_for(&t), wallet_for(&t));
+    t.mine(&[]);
+    t.fund(&relayer, 10 * UNIT);
+    t.fund(&lp, 1_000 * UNIT);
+    assert_eq!(t.c.state.accounts.get(&buyer.current_account_id()).map(|a| a.available).unwrap_or(0), 0, "the buyer starts with no VEY at all");
+    let chain = t.c.genesis.chain_id.clone();
+    let tok = wrapped_token_id(BridgeChain::Solana);
+    let sol_n = |n: u64| n * 1_000_000_000;
+    let mk = |seq: u64, rcpt: &Wallet, amount: u64, buy: u64| BridgeMessage { chain: BridgeChain::Solana, emitter_chain: 1, emitter: vec![0x5e; 32], source_tx: vec![seq as u8; 32], sequence: seq, timestamp: 1_765_500_100, consistency_level: 32, amount, recipient: rcpt.current_account_id(), buy_min_vey: buy };
+    // the liquidity provider locks 50 SOL, gets 50 wSOL and opens the pool: 500 VEY / 50 wSOL (10 VEY per SOL)
+    let m0 = mk(1, &lp, sol_n(50), 0);
+    t.mine(&[deposit(&t, &relayer, &m0, attest(&sol, &[0, 1, 2], &m0.digest(&chain)), 0)]);
+    let n = t.nonce(&lp);
+    t.mine(&[lp.sign_account_tx(Tx::PoolCreate { from_pk: lp.account_pk().unwrap(), token: tok, vey_amount: 500 * UNIT, token_amount: sol_n(50), fee: t.fee(), nonce: n, sig: vec![] }).unwrap()]);
+    let pool0 = t.c.state.dex_pool(&tok).cloned().expect("pool open");
+    assert_eq!((pool0.reserve_vey, pool0.reserve_tok), (500 * UNIT, sol_n(50)));
+    // the buyer locks 1 SOL and asks for at least 99% of the pool's quote
+    let expect = veylon_types::dex::swap_out(sol_n(1), pool0.reserve_tok, pool0.reserve_vey);
+    let min = expect * 99 / 100;
+    let m1 = mk(2, &buyer, sol_n(1), min);
+    assert_eq!(m1.body().len(), 51 + 97 + 8);
+    let d1 = m1.digest(&chain);
+    // a changed minimum after the guardians signed breaks the signatures
+    let tampered = BridgeMessage { buy_min_vey: 1, ..m1.clone() };
+    assert!(t.c.check_tx(&deposit(&t, &relayer, &tampered, attest(&sol, &[0, 1, 2], &d1), t.nonce(&relayer)), &[]).unwrap_err().contains("invalid ML-DSA-65"));
+    let tx = deposit(&t, &relayer, &m1, attest(&sol, &[1, 3, 4], &d1), t.nonce(&relayer));
+    let ms = exec_ms(&t, &tx);
+    t.mine(&[tx]);
+    let got = t.c.state.accounts.get(&buyer.current_account_id()).map(|a| a.available).unwrap_or(0);
+    assert_eq!(got, expect, "the buyer got exactly the quoted VEY");
+    assert!(got >= min);
+    assert_eq!(bal(&t, BridgeChain::Solana, &buyer), 0, "all wSOL went into the pool");
+    let pool1 = t.c.state.dex_pool(&tok).cloned().unwrap();
+    assert_eq!(pool1.reserve_tok, sol_n(51), "the SOL stayed in the pool as liquidity");
+    assert_eq!(pool1.reserve_vey, 500 * UNIT - expect);
+    t.c.state.check_supply().expect("supply invariant");
+    // price limit too tight: the deposit still counts, the buyer keeps the wSOL and gets no VEY
+    let pool_now = t.c.state.dex_pool(&tok).cloned().unwrap();
+    let q = veylon_types::dex::swap_out(sol_n(1), pool_now.reserve_tok, pool_now.reserve_vey);
+    let m2 = mk(3, &buyer, sol_n(1), q + 1);
+    let d2 = m2.digest(&chain);
+    t.mine(&[deposit(&t, &relayer, &m2, attest(&sol, &[0, 2, 4], &d2), t.nonce(&relayer))]);
+    assert_eq!(bal(&t, BridgeChain::Solana, &buyer), sol_n(1), "fallback: the buyer keeps the wSOL");
+    assert_eq!(t.c.state.accounts.get(&buyer.current_account_id()).map(|a| a.available).unwrap_or(0), expect, "no extra VEY");
+    // a buy larger than 30% of the pool's SOL side is not swapped (split it); wSOL kept
+    let m3 = mk(4, &buyer, sol_n(40), 1);
+    t.mine(&[deposit(&t, &relayer, &m3, attest(&sol, &[0, 1, 2], &m3.digest(&chain)), t.nonce(&relayer))]);
+    assert_eq!(bal(&t, BridgeChain::Solana, &buyer), sol_n(41));
+    t.c.state.check_supply().expect("supply invariant");
+    // on a network without the switch (mainnet is not in the list) a buy-deposit is refused
+    let mut t2 = T::new("veylon-devnet-bridge-nobuy", pp_x(&eth, &sol));
+    let r2 = wallet_for(&t2);
+    t2.mine(&[]);
+    t2.fund(&r2, UNIT);
+    let mm = mk(9, &buyer, sol_n(1), 5);
+    let e = t2.c.check_tx(&deposit(&t2, &r2, &mm, attest(&sol, &[0, 1, 2], &mm.digest("veylon-devnet-bridge-nobuy")), 0), &[]).unwrap_err();
+    assert!(e.contains("automatic purchase"), "{e}");
+    assert!(!veylon_types::bridge_buy_active("veylon-mainnet", u64::MAX));
+    println!("METRICS B2-BUY {}", serde_json::json!({"deposit_with_buy_validate_exec_ms": ms, "buyer_vey_before": 0, "buyer_vey_after": got, "quote": expect, "pool_after": [pool1.reserve_vey, pool1.reserve_tok], "fallbacks_ok": 2, "invariant_ok": true}));
 }
 
 #[test]

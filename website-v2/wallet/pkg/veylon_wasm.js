@@ -1141,6 +1141,14 @@ export class WebWallet {
         return BigInt.asUintN(64, ret[0]);
     }
     /**
+     * How many notes one payment may spend now: 16 from the wide-scheme height (QIP-0039, mainnet block 58 000), else 4.
+     * @returns {number}
+     */
+    input_cap() {
+        const ret = wasm.webwallet_input_cap(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Create a brand-new wallet with a random seed (OS/browser CSPRNG).
      */
     constructor() {
@@ -1306,6 +1314,23 @@ export class WebWallet {
     synced_height() {
         const ret = wasm.webwallet_synced_height(this.__wbg_ptr);
         return BigInt.asUintN(64, ret);
+    }
+    /**
+     * Root of this wallet's note tree: it is the anchor of the next payment. A node accepts a payment only
+     * if it knows this root, so the wallet can compare it with the node's (self-check after a chain reorganisation).
+     * @returns {string}
+     */
+    tree_root() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.webwallet_tree_root(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * Number of transactions of kinds unknown to this wallet build that were skipped while syncing

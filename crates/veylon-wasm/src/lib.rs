@@ -129,6 +129,15 @@ impl WebWallet {
         })
         .to_string()
     }
+    /// Root of this wallet's note tree: it is the anchor of the next payment. A node accepts a payment only
+    /// if it knows this root, so the wallet can compare it with the node's (self-check after a chain reorganisation).
+    pub fn tree_root(&self) -> String {
+        veylon_crypto::hash::to_hex(&self.w.data.tree.root())
+    }
+    /// How many notes one payment may spend now: 16 from the wide-scheme height (QIP-0039, mainnet block 58 000), else 4.
+    pub fn input_cap(&self) -> u32 {
+        self.w.input_cap() as u32
+    }
     pub fn notes(&self) -> String {
         let v: Vec<_> = self.w.data.notes.iter().map(|n| serde_json::json!({
             "value": fmt_qvl(n.note.value), "height": n.height, "spent": n.spent, "pending": n.pending, "memo": n.memo

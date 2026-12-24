@@ -96,7 +96,7 @@
    <div class="row" style="justify-content:space-between"><span class="pill warn">Mainnet &middot; real value</span><span class="small mut" id="m-sync">not synced</span></div>
    <div class="bal-label">Wallet balance</div>
    <div class="bal" id="m-bal" title="Tap to copy">&mdash;</div>
-   <div class="bal-parts hidden" id="m-parts"><span>Private <b id="m-priv"></b></span><span>Public <b id="m-pub"></b></span></div>
+   <div class="bal-parts hidden" id="m-parts"><span title="Hidden coins: nobody can see the amount or who holds them. Normal sending uses these.">Private (hidden) <b id="m-priv"></b></span><span title="Open coins: anyone can see them on the explorer. Tokens, names and pools are paid from these; normal sending uses the private coins.">Public (visible) <b id="m-pub"></b></span></div>
    <div class="bal-foot"><span class="bal-gain" id="m-gain" role="status"></span><button type="button" class="bal-eye" id="m-hide">Hide amount</button></div>
    <div class="small mut" id="m-pend"></div>
    <div class="prog"><i id="m-prog"></i></div>
@@ -143,7 +143,7 @@
     <div class="row" style="margin-top:8px"><button type="button" class="btn sec" id="tr-max">MAX</button><button type="button" class="btn" id="tr-go">Send to the Treasury</button></div>
     <p class="small mut" id="tr-msg" role="status"></p><p class="notice err hidden" id="tr-err"></p><p class="notice ok hidden" id="tr-ok"></p>
    </div>
-   <label>Recipient: address or name (vey1@&hellip;)</label><textarea id="s-to" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
+   <label>Recipient: address or name (like klomba4821)</label><textarea id="s-to" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
    <p class="small mut" style="margin:4px 0"><label class="h-file">Use a contact card<input type="file" id="s-card-file" accept=".json,application/json"></label></p>
    <div class="card hidden" id="s-name" style="padding:12px;margin:8px 0">
     <div class="h-name" id="s-name-title"></div>
@@ -157,8 +157,9 @@
    <p class="small mut simple-only">Network fee: <span id="s-feetxt"></span></p>
    <p class="notice err hidden" id="s-err"></p><p class="notice ok hidden" id="s-ok"></p>
    <button class="btn block" id="s-go" style="margin-top:12px">Send</button>
+   <p class="small mut" id="s-auto" role="status"></p>
    <div class="hidden" id="s-comb-box" style="margin-top:18px">
-    <p class="small mut">One payment can use at most 4 coins. Combining sends small coins back to yourself as bigger ones: up to 10 transactions per press, each with the normal network fee.</p>
+    <p class="small mut">One payment can use at most <span id="s-cap">4</span> coins (16 from block 58 000). Combining sends small coins back to yourself as bigger ones: up to 10 transactions per press, each with the normal network fee.</p>
     <button class="btn sec block" id="s-comb">Combine small coins</button>
     <p class="small mut" id="s-comb-msg" role="status"></p>
    </div>
@@ -398,6 +399,9 @@
     <div class="row" style="margin:12px 0"><button class="btn sec" id="st-copy" type="button">Copy 24 words</button><button class="btn sec" id="st-save" type="button">Save seed phrase (.txt)</button><button class="btn sec" id="st-hide" type="button">Hide</button></div>
     <p class="small mut" id="st-msg" role="status"></p>
     <p class="small mut" style="margin-top:8px">64-char hex key (advanced), same wallet:</p><div class="seedbox" id="st-hex"></div>
+   </div>
+   <div class="adv" style="margin-top:18px"><p><b>Automatic tidying</b></p>
+    <label class="small"><input type="checkbox" id="st-autotidy" checked> Keep my coins tidy by itself while this page is open and idle (about 32 coins, so big payments go out at once)</label>
    </div>
    <div class="adv" style="margin-top:18px"><p><b>Developer</b></p>
     <button class="btn sec" id="st-vk">Export viewing key (view-only, cannot spend)</button>
