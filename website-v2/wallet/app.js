@@ -174,14 +174,22 @@ async function dropOutbox() {
 }
 
 // ---------- sync with the node ----------
-async function sync() {
-  if (syncing) return; syncing = true; err('m-err');
+let syncP = null;
+// A second caller waits for the sync that is already running (it used to return at once, and a payment could then be signed
+// on an old list of coins).
+function sync() { if (!syncP) syncP = syncRun().finally(() => { syncP = null; }); return syncP; }
+async function syncRun() {
+  syncing = true; err('m-err');
   let failed = null;
   try {
     // A node that fails is set aside and the next one is tried.
     for (let attempt = 0; attempt < 4; attempt++) {
       try { await veyEndpoint(); } catch (e) { failed = e; break; }
-      try { await syncNode(); failed = null; break; } catch (e) { failed = e; veyFail(); }
+      try { await syncNode(); failed = null; break; } catch (e) {
+        failed = e;
+        // A node that keeps only recent blocks is set aside; the full-history ones are tried again (they may have been slow, not dead).
+        if (e && e.pruned) { VEY.bad.clear(); VEY.endpoint = null; } else veyFail();
+      }
     }
     let online = true;
     try { await veyEndpoint(); } catch (_) { online = false; }
@@ -215,11 +223,16 @@ async function syncNode() {
       const r = await fetch(ep + `/api/scan?from=${from}&limit=1000`, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
       if (!r.ok) throw new Error('scan failed: HTTP ' + r.status);
       const txt = await r.text(), j = JSON.parse(txt);
-      if (performance.now() - t0 > 8000 && j.to < j.tip) { VEY.bad.add(ep); VEY.endpoint = null; }
-      // A node without old blocks would silently show a wrong balance.
-      if (i === 0 && j.tip >= from) {
-        const b = await fetch((await veyEndpoint()) + '/api/block/' + from, {cache: 'no-store'});
-        if (b.status === 404) throw new Error('This node does not keep old blocks (it needs Full storage).');
+      // A node without old blocks answers a scan with the blocks it has and skips the rest: the wallet would build a wrong coin
+      // tree (no payment could then be accepted). So every page from such a node is checked, and the first page from any node.
+      if ((i === 0 || VEY.pruned.has(ep)) && j.tip >= from) {
+        const b = await fetch(ep + '/api/block/' + from, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+        if (b.status === 404) { VEY.pruned.add(ep); const e = new Error('This node does not keep old blocks (it needs Full storage).'); e.pruned = true; throw e; }
+      }
+      if (performance.now() - t0 > 8000 && j.to < j.tip) {
+        // move on to another full-history door, but never drop the only one
+        const arch = (await veyEndpoints()).filter(x => !VEY.pruned.has(x) && !VEY.bad.has(x));
+        if (arch.length > 1) { VEY.bad.add(ep); VEY.endpoint = null; }
       }
       if (j.to >= j.from || j.blocks.length) W.ingest_scan(txt);
       $('m-prog').style.width = (j.tip ? Math.min(100, 100 * Number(W.synced_height()) / j.tip) : 100) + '%';
@@ -231,6 +244,42 @@ async function syncNode() {
     await prepareFast();
     await publicBalance();
     render(); await persist();
+    await verifyTree();
+}
+// The wallet's coin tree must give the same root as the network's. A wrong tree (read once from a node without old blocks)
+// makes every payment fail with "unknown or expired anchor". It is found and repaired here, once, instead of during a payment.
+let treeChecked = false, treeBad = 0, treeTimer = null, treeTicks = 0;
+const TREE_SEEN = new Map(); // node height -> the network's anchor at that height
+async function treeSample() {
+  try {
+    const hp = await (await fetch((await veyEndpoint()) + '/api/handle-params/' + '00'.repeat(32), {cache: 'no-store', signal: AbortSignal.timeout(8000)})).json();
+    if (hp.anchor && hp.height) { TREE_SEEN.set(Number(hp.height), String(hp.anchor).toLowerCase()); if (TREE_SEEN.size > 40) TREE_SEEN.delete(TREE_SEEN.keys().next().value); }
+  } catch (_) {}
+}
+// The wallet reads a few blocks behind the tip, so the network's root at the wallet's height is one that was noted a moment ago.
+// Returns true (same), false (different) or null (no note for that height yet).
+function treeJudge() {
+  const h = Number(W.synced_height()), known = TREE_SEEN.get(h);
+  if (known === undefined) return null;
+  TREE_SEEN.delete(h);
+  return known === String(W.tree_root()).toLowerCase();
+}
+async function verifyTree() {
+  if (treeChecked || !W || !W.tree_root || VEY.testchain) return;
+  await treeSample();
+  const ok = treeJudge();
+  if (ok === true) { treeChecked = true; clearInterval(treeTimer); return; }
+  if (ok === false && ++treeBad >= 2) { // twice, so one odd block cannot cause a repair
+    treeChecked = true; clearInterval(treeTimer);
+    $('m-sync').textContent = 'Repairing your coin list (one time)...';
+    W.clear_pending(); W.reset_state(); await persist(); VEY.endpoint = null;
+    return syncNode();
+  }
+  if (!treeTimer) treeTimer = setInterval(async () => {
+    if (treeChecked || ++treeTicks > 45) { clearInterval(treeTimer); return; }
+    await treeSample();
+    if (treeTicks % 2 === 0 && !syncP) sync(); // keeps the wallet at the tip; the check runs at the end of each sync
+  }, 4000);
 }
 // One-time work after the update: the wallet builds a table of the note tree, so that a payment finds the proof path of each coin
 // at once instead of walking over every note on the chain (that walk took minutes on a phone). In small steps with a progress line.
@@ -627,11 +676,15 @@ async function send() {
       if (/unknown or expired anchor/i.test(e.message || '')) {
         // The wallet's list of coins differs from the network's (read from a node that keeps only recent blocks,
         // or the chain changed). Read everything again from a node with full history, then retry once.
-        $('s-go').textContent = 'Checking your coins again (a minute)...';
-        W.clear_pending(); W.reset_state(); await persist(); VEY.endpoint = null;
-        await sync();
+        $('s-go').textContent = 'Reading the chain again...';
+        const shown = setInterval(() => { const t = $('m-sync').textContent; $('s-go').textContent = 'Repairing your coin list: ' + t; sendBar(Math.max(5, Math.min(75, Math.round(parseFloat($('m-prog').style.width) || 0))), 'Reading the chain again. Keep this page open.'); }, 700);
+        try {
+          W.clear_pending(); W.reset_state(); await persist(); VEY.endpoint = null; treeChecked = true;
+          await sync();
+        } finally { clearInterval(shown); }
         $('s-go').textContent = 'Signing (post-quantum, a few seconds)...'; await pause(30);
-        r = await veyPost('/api/submit', W.build_send(to, amt, fee, ($('s-memo').value || '')));
+        const again = await signMerge(to, amt, fee, ($('s-memo').value || '')); if (again.state) W.import_state(again.state);
+        r = await veyPost('/api/submit', again.tx);
       } else {
         if (!APP || !netError(e)) throw e;
         OUT = {tx, to, amt, fee, memo: $('s-memo').value || '', payee: who.payee ? who.payee.name : '', at: Date.now()};
