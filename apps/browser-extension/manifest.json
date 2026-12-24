@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Veylon Status & HoloGate",
   "short_name": "Veylon",
-  "version": "3.0.27",
+  "version": "3.0.28",
   "description": "Live Veylon node status, shortcut to the Veylon wallet, .vey name lookup and an address-type check. It never holds keys.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -34,4 +34,4 @@
       "strict_min_version": "109.0"
     }
   }
-}
+}

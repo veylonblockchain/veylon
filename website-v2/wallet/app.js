@@ -206,6 +206,64 @@ async function syncRun() {
     }
   } finally { syncing = false; }
 }
+// Background helpers for a long first read: each one finds the wallet's own coins in a page (the slow step) in its own thread.
+// If workers are missing or fail, the page does everything itself, as before (a missing answer is null).
+let SCAN = null;
+function scanPool() {
+  if (SCAN) return SCAN;
+  SCAN = {ws: [], rr: 0, id: 0, wait: new Map()};
+  if (typeof Worker === 'undefined') return SCAN;
+  try {
+    const n = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    const dead = () => { for (const r of SCAN.wait.values()) r(null); SCAN.wait.clear(); for (const w of SCAN.ws) { try { w.terminate(); } catch (_) {} } SCAN.ws = []; };
+    for (let k = 0; k < n; k++) {
+      const w = new Worker(new URL('./scan-worker.js', import.meta.url), {type: 'module'});
+      w.onmessage = e => { const r = SCAN.wait.get(e.data.id); if (r) { SCAN.wait.delete(e.data.id); r(e.data.error ? null : e.data.hits); } };
+      w.onerror = dead;
+      SCAN.ws.push(w);
+    }
+  } catch (_) { SCAN.ws = []; }
+  return SCAN;
+}
+function poolCall(msg) {
+  const S = scanPool();
+  if (!S.ws.length) return Promise.resolve(null);
+  return new Promise(res => {
+    const id = ++S.id, w = S.ws[S.rr++ % S.ws.length], timer = setTimeout(() => { S.wait.delete(id); res(null); }, 90000);
+    S.wait.set(id, v => { clearTimeout(timer); res(v); });
+    try { w.postMessage({...msg, id, network: netName()}); } catch (_) { S.wait.delete(id); clearTimeout(timer); res(null); }
+  });
+}
+const scanHits = txt => poolCall({op: 'scan', addr: W.address(), seed: W.seed(), txt});
+// Hashing the coin tree is the other slow part (about 1 ms per coin): after a long first read the hashes are made by the helpers.
+async function buildTree() {
+  W.tree_lazy(false);
+  const S = SCAN, nw = S ? S.ws.length : 0;
+  if (!nw || !W.tree_work) return;
+  for (let guard = 0; guard < 100000; guard++) {
+    const w = W.tree_work(500 * nw);
+    if (!w.length) break;
+    const dv = new DataView(w.buffer, w.byteOffset, w.byteLength);
+    const level = dv.getUint32(0, true), start = Number(dv.getBigUint64(4, true)), count = dv.getUint32(12, true);
+    if (count < 64) break; // the small top of the tree: the page does it itself
+    const per = Math.ceil(count / nw), jobs = [];
+    for (let k = 0; k < nw && k * per < count; k++) jobs.push(poolCall({op: 'hash', bytes: w.slice(16 + k * per * 64, 16 + Math.min(count, (k + 1) * per) * 64)}));
+    const parts = await Promise.all(jobs);
+    if (parts.some(x => !x)) break; // a helper failed: the page finishes alone (prepareFast)
+    const out = new Uint8Array(parts.reduce((s, x) => s + x.length, 0));
+    let o = 0; for (const x of parts) { out.set(x, o); o += x.length; }
+    W.tree_put(level, start, out);
+    const [d, nd] = String(W.paths_progress()).split('/').map(Number);
+    $('m-prog').style.width = (nd ? Math.min(99, Math.round(100 * d / nd)) : 99) + '%';
+    $('m-sync').textContent = `Preparing fast payments (one time): ${nd ? Math.min(99, Math.round(100 * d / nd)) : 99}%. Keep this page open.`;
+  }
+}
+function scanClose() {
+  if (!SCAN) return;
+  for (const r of SCAN.wait.values()) r(null);
+  for (const w of SCAN.ws) { try { w.terminate(); } catch (_) {} }
+  SCAN = null;
+}
 async function syncNode() {
     if (!GEN) {
       const g = await veyApi('/api/genesis');
@@ -215,31 +273,54 @@ async function syncNode() {
     if (DEV) { if (GEN.chain_id !== (await veyCfg()).testnet.chain_id) throw new Error('Connected node is not the Veylon testnet (' + GEN.chain_id + ').'); }
     else if (VEY.testchain ? !/devnet|testnet|local/.test(GEN.chain_id) : GEN.chain_id !== 'veylon-mainnet') throw new Error('Connected node is not Veylon mainnet (' + GEN.chain_id + ').');
     if (Number(W.synced_height()) === 0) { try { W.ingest_genesis(JSON.stringify(GEN)); } catch (e) { if (!String(e).includes('already')) throw e; } }
-    for (let i = 0; i < 500; i++) {
-      const from = Number(W.synced_height()) + 1;
-      // A slow door (more than 20 s for one page) is dropped and the next one is tried; a page that took over 8 s moves the
-      // rest of the sync to another door.
-      const ep = await veyEndpoint(), t0 = performance.now();
-      const r = await fetch(ep + `/api/scan?from=${from}&limit=1000`, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
-      if (!r.ok) throw new Error('scan failed: HTTP ' + r.status);
-      const txt = await r.text(), j = JSON.parse(txt);
-      // A node without old blocks answers a scan with the blocks it has and skips the rest: the wallet would build a wrong coin
-      // tree (no payment could then be accepted). So every page from such a node is checked, and the first page from any node.
-      if ((i === 0 || VEY.pruned.has(ep)) && j.tip >= from) {
-        const b = await fetch(ep + '/api/block/' + from, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
-        if (b.status === 404) { VEY.pruned.add(ep); const e = new Error('This node does not keep old blocks (it needs Full storage).'); e.pruned = true; throw e; }
+    // Pages are fetched one after the other, but the slow part (finding the wallet's own coins, about 1 ms per output) runs in
+    // background workers while the next pages are fetched; the main wallet then only does the cheap part, strictly in order.
+    const inflight = [];
+    let nextFrom = Number(W.synced_height()) + 1, more = true, lastSave = performance.now(), lazyOn = false;
+    const ingestPage = async p => {
+      const hits = await p.hits;
+      if (hits) W.ingest_scan_hinted(p.txt, hits); else W.ingest_scan(p.txt);
+      $('m-prog').style.width = (p.j.tip ? Math.min(100, 100 * Number(W.synced_height()) / p.j.tip) : 100) + '%';
+      $('m-sync').textContent = `synced ${W.synced_height()} / ${p.j.tip}`;
+      if (performance.now() - lastSave > 6000) { lastSave = performance.now(); await persist(); } // keep the progress if the app is closed during a long sync
+    };
+    const drain = async all => { while (inflight.length && (all || inflight.length >= 5 || inflight[0].ready)) await ingestPage(inflight.shift()); };
+    try {
+      for (let i = 0; i < 500 && more; i++) {
+        const from = nextFrom;
+        // A slow door (more than 20 s for one page) is dropped and the next one is tried; a page that took over 8 s moves the
+        // rest of the sync to another door.
+        const ep = await veyEndpoint(), t0 = performance.now();
+        const r = await fetch(ep + `/api/scan?from=${from}&limit=1000`, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
+        if (!r.ok) throw new Error('scan failed: HTTP ' + r.status);
+        const txt = await r.text(), j = JSON.parse(txt);
+        // A node without old blocks answers a scan with the blocks it has and skips the rest: the wallet would build a wrong coin
+        // tree (no payment could then be accepted). So every page from such a node is checked, and the first page from any node.
+        if ((i === 0 || VEY.pruned.has(ep)) && j.tip >= from) {
+          const b = await fetch(ep + '/api/block/' + from, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+          if (b.status === 404) { VEY.pruned.add(ep); const e = new Error('This node does not keep old blocks (it needs Full storage).'); e.pruned = true; throw e; }
+        }
+        if (performance.now() - t0 > 8000 && j.to < j.tip) {
+          // move on to another full-history door, but never drop the only one
+          const arch = (await veyEndpoints()).filter(x => !VEY.pruned.has(x) && !VEY.bad.has(x));
+          if (arch.length > 1) { VEY.bad.add(ep); VEY.endpoint = null; }
+        }
+        if (j.to >= j.from || j.blocks.length) {
+          const big = j.tip - from >= 3000 && scanPool().ws.length > 0;
+          if (big && !lazyOn) { lazyOn = true; W.tree_lazy(true); }
+          const p = {txt, j, ready: false, hits: big ? scanHits(txt) : Promise.resolve(null)};
+          p.hits.then(() => { p.ready = true; });
+          inflight.push(p);
+        }
+        if (j.to >= j.tip || j.to < from) more = false; else nextFrom = j.to + 1;
+        await drain(!more);
       }
-      if (performance.now() - t0 > 8000 && j.to < j.tip) {
-        // move on to another full-history door, but never drop the only one
-        const arch = (await veyEndpoints()).filter(x => !VEY.pruned.has(x) && !VEY.bad.has(x));
-        if (arch.length > 1) { VEY.bad.add(ep); VEY.endpoint = null; }
-      }
-      if (j.to >= j.from || j.blocks.length) W.ingest_scan(txt);
-      $('m-prog').style.width = (j.tip ? Math.min(100, 100 * Number(W.synced_height()) / j.tip) : 100) + '%';
-      $('m-sync').textContent = `synced ${W.synced_height()} / ${j.tip}`;
-      if (j.to >= j.tip || j.to < from) break;
-      await persist(); // keep the progress if the app is closed during a long sync
-    }
+      await drain(true);
+      if (lazyOn) { $('m-sync').textContent = 'Preparing fast payments (one time)...'; await buildTree(); }
+    } catch (e) {
+      try { await drain(true); } catch (_) {} // pages that were already read are kept
+      throw e;
+    } finally { try { if (lazyOn) W.tree_lazy(false); } catch (_) {} scanClose(); }
     try { if (W.release_stale_pending) W.release_stale_pending(60n); } catch (_) {} // a lost payment must not lock coins for ever
     await prepareFast();
     await publicBalance();

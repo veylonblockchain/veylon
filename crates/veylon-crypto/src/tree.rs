@@ -63,6 +63,16 @@ impl<'de> Deserialize<'de> for Leaves {
     }
 }
 
+/// Hash `flat` (pairs of 32-byte children) into one 32-byte parent per pair, the tree's own node function.
+pub fn hash_pairs(flat: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(flat.len() / 2);
+    for c in flat.chunks_exact(64) {
+        let (l, r): (H256, H256) = (c[..32].try_into().unwrap(), c[32..].try_into().unwrap());
+        out.extend_from_slice(&node(&l, &r));
+    }
+    out
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CommitmentTree {
     leaves: Leaves,
@@ -72,6 +82,9 @@ pub struct CommitmentTree {
     /// Wallet cache of the inner nodes (see `Up`). Empty on a node; an old wallet file has none until `prepare` ran.
     #[serde(default, skip_serializing_if = "Up::is_empty")]
     up: Up,
+    /// While true, `append_leaf` does not hash (a long first read hashes afterwards, in parallel: see `work` / `put_nodes`).
+    #[serde(skip)]
+    lazy: bool,
 }
 
 /// Every COMPLETE inner node of the tree: `up.0[d - 1]` holds the nodes of level `d` (level 0 = the leaves, level 32 = the
@@ -176,10 +189,58 @@ impl CommitmentTree {
         // being built is left to `prepare`, so a long first sync never stops for a full build.
         let was_ready = self.cache_ready();
         self.leaves.push(cm);
-        if was_ready {
+        if was_ready && !self.lazy {
             self.prepare(usize::MAX);
         }
         (self.leaves.len() - 1) as u64
+    }
+    /// Leaves can be appended without hashing (see `work`); `false` again afterwards.
+    pub fn set_lazy(&mut self, v: bool) {
+        self.lazy = v;
+    }
+    /// The next hashes the cache still needs: (level, index of the first node, the children of up to `max` nodes as 64-byte
+    /// pairs). The caller may hash the pairs anywhere (`hash_pairs`) and hand the result back with `put_nodes`.
+    pub fn work(&self, max: usize) -> Option<(usize, usize, Vec<u8>)> {
+        let n = self.leaves.len();
+        let mut d = 1;
+        while (n >> d) > 0 {
+            let want = n >> d;
+            let have = self.up.0.get(d - 1).map_or(0, |l| l.len());
+            if have < want {
+                let end = want.min(have + max);
+                let mut v = Vec::with_capacity((end - have) * 64);
+                for i in have..end {
+                    v.extend_from_slice(&self.level_node(d - 1, 2 * i));
+                    v.extend_from_slice(&self.level_node(d - 1, 2 * i + 1));
+                }
+                return Some((d, have, v));
+            }
+            d += 1;
+        }
+        None
+    }
+    /// Store hashed nodes of level `d`, starting at node `start`; refused unless they continue the cache exactly.
+    pub fn put_nodes(&mut self, d: usize, start: usize, flat: &[u8]) -> Result<(), String> {
+        if d == 0 || flat.len() % 32 != 0 {
+            return Err("bad nodes".into());
+        }
+        let k = flat.len() / 32;
+        if start + k > (self.leaves.len() >> d) {
+            return Err("too many nodes".into());
+        }
+        while self.up.0.len() < d {
+            self.up.0.push(Vec::new());
+        }
+        if self.up.0[d - 1].len() != start {
+            return Err("nodes do not continue the cache".into());
+        }
+        if d > 1 && self.up.0[d - 2].len() < 2 * (start + k) {
+            return Err("children missing".into());
+        }
+        for c in flat.chunks_exact(32) {
+            self.up.0[d - 1].push(c.try_into().map_err(|_| "bad node".to_string())?);
+        }
+        Ok(())
     }
     /// Does the cache hold every complete inner node? (A tree without leaves is trivially ready.)
     pub fn cache_ready(&self) -> bool {
@@ -321,6 +382,37 @@ mod tests {
     use super::*;
     use crate::hash::hash;
     #[test]
+    fn lazy_append_then_outside_hashing_equals_eager() {
+        let leaves: Vec<H256> = (0u32..1500).map(|i| hash("test", &[&i.to_le_bytes()])).collect();
+        let mut eager = CommitmentTree::new();
+        for l in &leaves {
+            eager.append_leaf(*l);
+        }
+        let mut lazy = CommitmentTree::new();
+        lazy.set_lazy(true);
+        for l in &leaves {
+            lazy.append_leaf(*l);
+        }
+        assert!(!lazy.cache_ready());
+        while let Some((d, start, pairs)) = lazy.work(300) {
+            let out = hash_pairs(&pairs);
+            lazy.put_nodes(d, start, &out).unwrap();
+        }
+        assert!(lazy.put_nodes(1, 0, &[0u8; 32]).is_err(), "nodes that do not continue the cache are refused");
+        assert!(lazy.prepare(usize::MAX));
+        lazy.set_lazy(false);
+        assert!(lazy.cache_ready());
+        assert_eq!(lazy.root(), eager.root());
+        for pos in [0u64, 1, 777, 1498, 1499] {
+            assert_eq!(lazy.path(pos).unwrap().siblings, eager.path(pos).unwrap().siblings);
+        }
+        // and it goes on appending normally
+        let more = hash("test", &[b"more"]);
+        lazy.append_leaf(more);
+        eager.append_leaf(more);
+        assert_eq!(lazy.root(), eager.root());
+    }
+    #[test]
     fn merkle_paths_verify() {
         let mut t = CommitmentTree::new();
         let empty = t.root();
@@ -351,7 +443,7 @@ mod tests {
     /// a clone and after loading from disk.
     #[test]
     fn incremental_root_equals_full_recompute() {
-        let full = |t: &CommitmentTree| CommitmentTree { leaves: t.leaves.clone(), frontier: Frontier::default(), up: Up::default() }.root();
+        let full = |t: &CommitmentTree| CommitmentTree { leaves: t.leaves.clone(), frontier: Frontier::default(), up: Up::default(), lazy: false }.root();
         let leaf = |i: u32| hash("test", &[&i.to_le_bytes()]);
         let mut t = CommitmentTree::new();
         for i in 0..130u32 {
