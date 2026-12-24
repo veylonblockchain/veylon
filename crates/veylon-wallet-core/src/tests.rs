@@ -348,6 +348,36 @@ fn compact_scan_matches_full_blocks() {
     assert_eq!(e.bob.balance().spendable, 60 * UNIT - 100_000);
 }
 
+/// A helper thread can find the wallet's outputs first (`scan_hits`); ingesting with that list must give exactly the
+/// same wallet as trying every output, and a wrong (empty) list must only lose coins, never corrupt the tree.
+#[test]
+fn hinted_scan_matches_plain_scan() {
+    let mut e = Env::new();
+    e.block(vec![send(&e.alice, &e.bob, 100 * UNIT)]).unwrap();
+    e.block(vec![]).unwrap();
+    e.block(vec![send(&e.bob, &e.alice, 40 * UNIT)]).unwrap();
+    let g = genesis(&e.alice);
+    let compact: Vec<veylon_types::CompactBlock> = e.blocks.iter().filter_map(veylon_types::CompactBlock::from_block).collect();
+    for w in [&e.alice, &e.bob] {
+        let mut plain = Wallet::from_viewing_key(&w.viewing_key().unwrap()).unwrap();
+        plain.ingest_genesis(&g).unwrap();
+        plain.ingest_compact(e.height, &compact).unwrap();
+        let helper = Wallet::from_viewing_key(&w.viewing_key().unwrap()).unwrap();
+        let hits: std::collections::HashSet<u32> = helper.scan_hits(&compact).into_iter().collect();
+        assert!(!hits.is_empty());
+        let mut fast = Wallet::from_viewing_key(&w.viewing_key().unwrap()).unwrap();
+        fast.ingest_genesis(&g).unwrap();
+        fast.ingest_compact_hinted(e.height, &compact, Some(&hits)).unwrap();
+        assert_eq!(fast.balance().spendable, plain.balance().spendable);
+        assert_eq!(fast.data.notes.len(), plain.data.notes.len());
+        assert_eq!(fast.data.tree.root(), plain.data.tree.root());
+        let mut none = Wallet::from_viewing_key(&w.viewing_key().unwrap()).unwrap();
+        none.ingest_genesis(&g).unwrap();
+        none.ingest_compact_hinted(e.height, &compact, Some(&std::collections::HashSet::new())).unwrap();
+        assert_eq!(none.data.tree.root(), plain.data.tree.root());
+    }
+}
+
 // ------------------------------------------------------------------ protocol v3 (open validator set)
 
 fn active(e: &Env) -> Vec<u32> {

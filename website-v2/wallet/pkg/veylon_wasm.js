@@ -1141,6 +1141,30 @@ export class WebWallet {
         return BigInt.asUintN(64, ret[0]);
     }
     /**
+     * Same as `ingest_scan`, but only the outputs listed in `hits` (from `scan_hits` on the same page) are decrypted here.
+     * @param {string} json
+     * @param {Uint32Array | number[]} hits
+     * @returns {bigint}
+     */
+    ingest_scan_hinted(json, hits) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray32ToWasm0(hits, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.webwallet_ingest_scan_hinted(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return BigInt.asUintN(64, ret[0]);
+    }
+    /**
      * How many notes one payment may spend now: 16 from the wide-scheme height (QIP-0039, mainnet block 58 000), else 4.
      * @returns {number}
      */
@@ -1189,8 +1213,6 @@ export class WebWallet {
         }
     }
     /**
-     * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
-     * The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
      * @param {number} budget
      * @returns {boolean}
      */
@@ -1237,6 +1259,22 @@ export class WebWallet {
     }
     reset_state() {
         wasm.webwallet_reset_state(this.__wbg_ptr);
+    }
+    /**
+     * For a helper thread: which outputs of a `/api/scan` page are addressed to this wallet (positions over all outputs of the page).
+     * @param {string} json
+     * @returns {Uint32Array}
+     */
+    scan_hits(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.webwallet_scan_hits(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v2;
     }
     /**
      * @returns {string}
@@ -1342,6 +1380,30 @@ export class WebWallet {
         return BigInt.asUintN(64, ret);
     }
     /**
+     * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
+     * The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
+     * While on, new coins are not hashed into the tree as they arrive (a long first read hashes afterwards in several threads).
+     * @param {boolean} v
+     */
+    tree_lazy(v) {
+        wasm.webwallet_tree_lazy(this.__wbg_ptr, v);
+    }
+    /**
+     * @param {number} level
+     * @param {number} start
+     * @param {Uint8Array | number[]} nodes
+     */
+    tree_put(level, start, nodes) {
+        const val2 = +level;
+        const val3 = +start;
+        const ptr0 = passArray8ToWasm0(nodes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.webwallet_tree_put(this.__wbg_ptr, val2, val3, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Root of this wallet's note tree: it is the anchor of the next payment. A node accepts a payment only
      * if it knows this root, so the wallet can compare it with the node's (self-check after a chain reorganisation).
      * @returns {string}
@@ -1357,6 +1419,18 @@ export class WebWallet {
         } finally {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * The next hashes the tree cache needs, or empty when none: 16 header bytes (level u32, first node u64, count u32, little-endian)
+     * then `count` 64-byte pairs. Hash them with `hash_pairs` (in any thread) and give the answer to `tree_put`.
+     * @param {number} max
+     * @returns {Uint8Array}
+     */
+    tree_work(max) {
+        const ret = wasm.webwallet_tree_work(this.__wbg_ptr, max);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
     }
     /**
      * Number of transactions of kinds unknown to this wallet build that were skipped while syncing
@@ -1685,6 +1759,20 @@ export function handle_verify(chain_id, name, record, claim_block, last_block) {
     } finally {
         wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
     }
+}
+
+/**
+ * Hash pairs of 32-byte children into parents (the note tree's own function); for helper threads.
+ * @param {Uint8Array | number[]} flat
+ * @returns {Uint8Array}
+ */
+export function hash_pairs(flat) {
+    const ptr0 = passArray8ToWasm0(flat, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.hash_pairs(ptr0, len0);
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
 }
 
 /**
@@ -2073,6 +2161,11 @@ function debugString(val) {
     }
 }
 
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
@@ -2089,6 +2182,14 @@ function getDataViewMemory0() {
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+}
+
+let cachedUint32ArrayMemory0 = null;
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -2110,6 +2211,13 @@ function handleError(f, args) {
 
 function isLikeNone(x) {
     return x === undefined || x === null;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passArray8ToWasm0(arg, malloc) {
@@ -2197,6 +2305,7 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     wasmModule = module;
     cachedDataViewMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

@@ -38,6 +38,12 @@ pub fn release_verify(data: &[u8], sig_hex: &str, pk_hex: &str) -> bool {
     }
 }
 
+/// Hash pairs of 32-byte children into parents (the note tree's own function); for helper threads.
+#[wasm_bindgen]
+pub fn hash_pairs(flat: &[u8]) -> Vec<u8> {
+    veylon_crypto::tree::hash_pairs(flat)
+}
+
 #[wasm_bindgen]
 pub struct WebWallet {
     w: Wallet,
@@ -120,6 +126,27 @@ impl WebWallet {
         self.w.ingest_compact(s.to, &s.blocks).map_err(e)?;
         Ok(self.w.data.synced_height)
     }
+    /// For a helper thread: which outputs of a `/api/scan` page are addressed to this wallet (positions over all outputs of the page).
+    pub fn scan_hits(&self, json: &str) -> Result<Vec<u32>, JsValue> {
+        #[derive(serde::Deserialize)]
+        struct Scan {
+            blocks: Vec<veylon_types::CompactBlock>,
+        }
+        let s: Scan = serde_json::from_str(json).map_err(|x| e(x.to_string()))?;
+        Ok(self.w.scan_hits(&s.blocks))
+    }
+    /// Same as `ingest_scan`, but only the outputs listed in `hits` (from `scan_hits` on the same page) are decrypted here.
+    pub fn ingest_scan_hinted(&mut self, json: &str, hits: Vec<u32>) -> Result<u64, JsValue> {
+        #[derive(serde::Deserialize)]
+        struct Scan {
+            to: u64,
+            blocks: Vec<veylon_types::CompactBlock>,
+        }
+        let s: Scan = serde_json::from_str(json).map_err(|x| e(x.to_string()))?;
+        let set: std::collections::HashSet<u32> = hits.into_iter().collect();
+        self.w.ingest_compact_hinted(s.to, &s.blocks, Some(&set)).map_err(e)?;
+        Ok(self.w.data.synced_height)
+    }
     pub fn balance(&self) -> String {
         let b = self.w.balance();
         serde_json::json!({
@@ -146,6 +173,28 @@ impl WebWallet {
     }
     /// Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
     /// The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
+    /// While on, new coins are not hashed into the tree as they arrive (a long first read hashes afterwards in several threads).
+    pub fn tree_lazy(&mut self, v: bool) {
+        self.w.tree_lazy(v);
+    }
+    /// The next hashes the tree cache needs, or empty when none: 16 header bytes (level u32, first node u64, count u32, little-endian)
+    /// then `count` 64-byte pairs. Hash them with `hash_pairs` (in any thread) and give the answer to `tree_put`.
+    pub fn tree_work(&self, max: u32) -> Vec<u8> {
+        match self.w.tree_work(max as usize) {
+            None => Vec::new(),
+            Some((d, start, pairs)) => {
+                let mut v = Vec::with_capacity(16 + pairs.len());
+                v.extend_from_slice(&(d as u32).to_le_bytes());
+                v.extend_from_slice(&(start as u64).to_le_bytes());
+                v.extend_from_slice(&((pairs.len() / 64) as u32).to_le_bytes());
+                v.extend_from_slice(&pairs);
+                v
+            }
+        }
+    }
+    pub fn tree_put(&mut self, level: u32, start: u32, nodes: &[u8]) -> Result<(), JsValue> {
+        self.w.tree_put(level as usize, start as usize, nodes).map_err(e)
+    }
     pub fn prepare_paths(&mut self, budget: u32) -> bool {
         self.w.prepare_paths(budget as usize)
     }

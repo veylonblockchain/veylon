@@ -115,6 +115,10 @@ export class WebWallet {
      */
     ingest_scan(json: string): bigint;
     /**
+     * Same as `ingest_scan`, but only the outputs listed in `hits` (from `scan_hits` on the same page) are decrypted here.
+     */
+    ingest_scan_hinted(json: string, hits: Uint32Array | number[]): bigint;
+    /**
      * How many notes one payment may spend now: 16 from the wide-scheme height (QIP-0039, mainnet block 58 000), else 4.
      */
     input_cap(): number;
@@ -127,10 +131,6 @@ export class WebWallet {
      * "done/needed" hashes of the cache.
      */
     paths_progress(): string;
-    /**
-     * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
-     * The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
-     */
     prepare_paths(budget: number): boolean;
     /**
      * The same signed redemption in a compact form for a relay device:
@@ -142,6 +142,10 @@ export class WebWallet {
      */
     release_stale_pending(max_age_blocks: bigint): bigint;
     reset_state(): void;
+    /**
+     * For a helper thread: which outputs of a `/api/scan` page are addressed to this wallet (positions over all outputs of the page).
+     */
+    scan_hits(json: string): Uint32Array;
     seed(): string;
     /**
      * One offline payment: `total` (base units) given to `payee` from `purse` so far. Returns the
@@ -154,10 +158,22 @@ export class WebWallet {
     sign_l2_tx(rollup: number, kind: string, to_account_hex: string, amount: string, nonce: bigint): string;
     synced_height(): bigint;
     /**
+     * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
+     * The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
+     * While on, new coins are not hashed into the tree as they arrive (a long first read hashes afterwards in several threads).
+     */
+    tree_lazy(v: boolean): void;
+    tree_put(level: number, start: number, nodes: Uint8Array | number[]): void;
+    /**
      * Root of this wallet's note tree: it is the anchor of the next payment. A node accepts a payment only
      * if it knows this root, so the wallet can compare it with the node's (self-check after a chain reorganisation).
      */
     tree_root(): string;
+    /**
+     * The next hashes the tree cache needs, or empty when none: 16 header bytes (level u32, first node u64, count u32, little-endian)
+     * then `count` 64-byte pairs. Hash them with `hash_pairs` (in any thread) and give the answer to `tree_put`.
+     */
+    tree_work(max: number): Uint8Array;
     /**
      * Number of transactions of kinds unknown to this wallet build that were skipped while syncing
      * (non-zero => the page should be reloaded to get an updated wallet).
@@ -216,6 +232,11 @@ export function handle_parse(input: string): string;
 export function handle_verify(chain_id: string, name: string, record: string, claim_block: string, last_block: string): string;
 
 /**
+ * Hash pairs of 32-byte children into parents (the note tree's own function); for helper threads.
+ */
+export function hash_pairs(flat: Uint8Array | number[]): Uint8Array;
+
+/**
  * A QR code of `text` as an SVG image (error correction L, quiet zone included).
  */
 export function qr_svg(text: string): string;
@@ -267,6 +288,7 @@ export interface InitOutput {
     readonly handle_looks_alike: (a: number, b: number, c: number, d: number) => number;
     readonly handle_parse: (a: number, b: number) => [number, number, number, number];
     readonly handle_verify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+    readonly hash_pairs: (a: number, b: number) => [number, number];
     readonly qr_svg: (a: number, b: number) => [number, number, number, number];
     readonly release_verify: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly set_network: (a: number, b: number) => [number, number];
@@ -309,6 +331,7 @@ export interface InitOutput {
     readonly webwallet_ingest_blocks: (a: number, b: number, c: number) => [bigint, number, number];
     readonly webwallet_ingest_genesis: (a: number, b: number, c: number) => [number, number];
     readonly webwallet_ingest_scan: (a: number, b: number, c: number) => [bigint, number, number];
+    readonly webwallet_ingest_scan_hinted: (a: number, b: number, c: number, d: number, e: number) => [bigint, number, number];
     readonly webwallet_input_cap: (a: number) => number;
     readonly webwallet_new: () => number;
     readonly webwallet_notes: (a: number) => [number, number];
@@ -317,11 +340,15 @@ export interface InitOutput {
     readonly webwallet_purse_redeem_envelope: (a: number, b: number, c: number, d: bigint) => [number, number, number, number];
     readonly webwallet_release_stale_pending: (a: number, b: bigint) => bigint;
     readonly webwallet_reset_state: (a: number) => void;
+    readonly webwallet_scan_hits: (a: number, b: number, c: number) => [number, number, number, number];
     readonly webwallet_seed: (a: number) => [number, number];
     readonly webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
     readonly webwallet_sign_l2_tx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint) => [number, number, number, number];
     readonly webwallet_synced_height: (a: number) => bigint;
+    readonly webwallet_tree_lazy: (a: number, b: number) => void;
+    readonly webwallet_tree_put: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly webwallet_tree_root: (a: number) => [number, number];
+    readonly webwallet_tree_work: (a: number, b: number) => [number, number];
     readonly webwallet_unknown_tx_count: (a: number) => bigint;
     readonly webwallet_viewing_key: (a: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

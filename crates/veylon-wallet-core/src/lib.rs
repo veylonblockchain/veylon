@@ -152,9 +152,34 @@ impl Wallet {
     /// appended before nullifiers are applied, which matches per-tx processing (a note can only be
     /// spent after it was created).
     pub fn ingest_compact(&mut self, to: u64, blocks: &[veylon_types::CompactBlock]) -> Result<(), String> {
+        self.ingest_compact_hinted(to, blocks, None)
+    }
+
+    /// Positions (0, 1, 2 ... over every output of `blocks`, in order) of the outputs that are addressed to this wallet.
+    /// It only reads the wallet keys, so a helper copy of the wallet can do this work on another thread while the main
+    /// wallet goes on; the result is passed to `ingest_compact_hinted`.
+    pub fn scan_hits(&self, blocks: &[veylon_types::CompactBlock]) -> Vec<u32> {
+        let mut hits = Vec::new();
+        let mut i: u32 = 0;
+        for c in blocks {
+            for o in &c.outputs {
+                if try_decrypt_note(&self.scan.kem, &self.scan.owner_tag, &o.enc, &o.cm).is_some() {
+                    hits.push(i);
+                }
+                i += 1;
+            }
+        }
+        hits
+    }
+
+    /// Like `ingest_compact`; with `hits` (from `scan_hits` for the same blocks) the slow trial decryption is skipped for
+    /// every output that is not in the list. `None` tries every output.
+    pub fn ingest_compact_hinted(&mut self, to: u64, blocks: &[veylon_types::CompactBlock], hits: Option<&std::collections::HashSet<u32>>) -> Result<(), String> {
         let mut last = self.data.synced_height;
+        let mut idx: u32 = 0;
         for c in blocks {
             if c.height <= self.data.synced_height {
+                idx += c.outputs.len() as u32;
                 continue;
             }
             if c.height <= last || c.height > to {
@@ -162,7 +187,10 @@ impl Wallet {
             }
             for o in &c.outputs {
                 let pos = self.data.tree.append_leaf(o.cm);
-                self.try_add(&o.cm, &o.enc, pos, c.height);
+                if hits.map_or(true, |h| h.contains(&idx)) {
+                    self.try_add(&o.cm, &o.enc, pos, c.height);
+                }
+                idx += 1;
             }
             for nf in &c.nullifiers {
                 for n in self.data.notes.iter_mut() {
@@ -208,6 +236,16 @@ impl Wallet {
 
     /// Build the fast-path cache of the note tree (`CommitmentTree::prepare`): at most `budget` hashes per call, true when
     /// complete. Without it a Merkle path costs one hash per note of the whole chain (16 s on mainnet's 62 906 notes).
+    /// See `CommitmentTree::set_lazy` / `work` / `put_nodes`: lets a page hash a long chain in several threads.
+    pub fn tree_lazy(&mut self, v: bool) {
+        self.data.tree.set_lazy(v);
+    }
+    pub fn tree_work(&self, max: usize) -> Option<(usize, usize, Vec<u8>)> {
+        self.data.tree.work(max)
+    }
+    pub fn tree_put(&mut self, d: usize, start: usize, flat: &[u8]) -> Result<(), String> {
+        self.data.tree.put_nodes(d, start, flat)
+    }
     pub fn prepare_paths(&mut self, budget: usize) -> bool {
         self.data.tree.prepare(budget)
     }
