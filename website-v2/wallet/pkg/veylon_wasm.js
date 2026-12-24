@@ -1173,6 +1173,32 @@ export class WebWallet {
         }
     }
     /**
+     * "done/needed" hashes of the cache.
+     * @returns {string}
+     */
+    paths_progress() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.webwallet_paths_progress(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
+     * The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
+     * @param {number} budget
+     * @returns {boolean}
+     */
+    prepare_paths(budget) {
+        const ret = wasm.webwallet_prepare_paths(this.__wbg_ptr, budget);
+        return ret !== 0;
+    }
+    /**
      * The same signed redemption in a compact form for a relay device:
      * "VR1" | fee | key length | payee key | signature length | signature | packed cheque.
      * @param {string} cheque_hex

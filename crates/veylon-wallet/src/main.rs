@@ -678,6 +678,11 @@ fn follow_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
 /// 60 blocks = 10 minutes on mainnet.
 fn sync(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     sync_chain(w, rpc)?;
+    // One-time (about 15 s on mainnet): without this cache every payment input costs a pass over the whole chain's notes.
+    if !w.data.tree.cache_ready() {
+        eprintln!("preparing the wallet for fast payments (one time)...");
+        w.prepare_paths(usize::MAX);
+    }
     // not while this very command is merging: its own merge payments may still be waiting for a block
     if !MERGING.load(std::sync::atomic::Ordering::Relaxed) {
         w.release_stale_pending(60);

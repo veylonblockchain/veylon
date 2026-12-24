@@ -124,6 +124,15 @@ export class WebWallet {
     constructor();
     notes(): string;
     /**
+     * "done/needed" hashes of the cache.
+     */
+    paths_progress(): string;
+    /**
+     * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
+     * The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
+     */
+    prepare_paths(budget: number): boolean;
+    /**
      * The same signed redemption in a compact form for a relay device:
      * "VR1" | fee | key length | payee key | signature length | signature | packed cheque.
      */
@@ -303,6 +312,8 @@ export interface InitOutput {
     readonly webwallet_input_cap: (a: number) => number;
     readonly webwallet_new: () => number;
     readonly webwallet_notes: (a: number) => [number, number];
+    readonly webwallet_paths_progress: (a: number) => [number, number];
+    readonly webwallet_prepare_paths: (a: number, b: number) => number;
     readonly webwallet_purse_redeem_envelope: (a: number, b: number, c: number, d: bigint) => [number, number, number, number];
     readonly webwallet_release_stale_pending: (a: number, b: bigint) => bigint;
     readonly webwallet_reset_state: (a: number) => void;

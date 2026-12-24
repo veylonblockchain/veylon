@@ -144,19 +144,32 @@ impl WebWallet {
         })).collect();
         serde_json::to_string(&v).unwrap()
     }
+    /// Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
+    /// The page calls it in small steps after a sync and shows `paths_progress`, so a payment never waits for it.
+    pub fn prepare_paths(&mut self, budget: u32) -> bool {
+        self.w.prepare_paths(budget as usize)
+    }
+    /// "done/needed" hashes of the cache.
+    pub fn paths_progress(&self) -> String {
+        let (d, n) = self.w.paths_progress();
+        format!("{d}/{n}")
+    }
     pub fn build_send(&mut self, to: &str, amount: &str, fee: &str, memo: &str) -> Result<String, JsValue> {
+        self.w.prepare_paths(usize::MAX); // no-op when the page already did it
         let r = Recipient { address: to.trim().to_string(), amount: parse_qvl(amount).map_err(e)?, memo: memo.to_string() };
         let tx = self.w.build_send(&[r], parse_qvl(fee).map_err(e)?).map_err(e)?;
         self.w.mark_pending(&tx);
         Ok(serde_json::to_string(&tx).unwrap())
     }
     pub fn build_stake(&mut self, validator: u32, amount: &str, fee: &str) -> Result<String, JsValue> {
+        self.w.prepare_paths(usize::MAX);
         let tx = self.w.build_stake(validator, parse_qvl(amount).map_err(e)?, parse_qvl(fee).map_err(e)?).map_err(e)?;
         self.w.mark_pending(&tx);
         Ok(serde_json::to_string(&tx).unwrap())
     }
     /// Move private (shielded) VEY to this wallet's public account, e.g. to pay a ".vey" name.
     pub fn build_unshield(&mut self, amount_base: u64, fee_base: u64) -> Result<String, JsValue> {
+        self.w.prepare_paths(usize::MAX);
         let tx = self.w.build_unshield(None, amount_base, fee_base).map_err(e)?;
         self.w.mark_pending(&tx);
         Ok(serde_json::to_string(&tx).unwrap())
@@ -164,6 +177,7 @@ impl WebWallet {
     /// Move private VEY straight to another public account (64 hex), e.g. the Genesis Treasury. The amount becomes public.
     pub fn build_unshield_to(&mut self, to_account_hex: &str, amount_base: u64, fee_base: u64) -> Result<String, JsValue> {
         let to = veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)?;
+        self.w.prepare_paths(usize::MAX);
         let tx = self.w.build_unshield(Some(to), amount_base, fee_base).map_err(e)?;
         self.w.mark_pending(&tx);
         Ok(serde_json::to_string(&tx).unwrap())

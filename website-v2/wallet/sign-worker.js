@@ -13,7 +13,7 @@ self.onmessage = async e => {
     set_network(m.network);
     if (!W || who !== m.addr) { W = WebWallet.from_seed(m.seed); who = m.addr; }
     W.import_state(m.state);
-    const tx = W.build_send(m.to, m.amount, m.fee, '');
+    const tx = W.build_send(m.to, m.amount, m.fee, m.memo || '');
     self.postMessage({id: m.id, tx, state: W.export_state()});
   } catch (err) {
     self.postMessage({id: m.id, error: String((err && err.message) || err)});
