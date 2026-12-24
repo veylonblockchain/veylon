@@ -685,3 +685,22 @@ fn wide_bundles_are_refused_where_the_rule_is_off_or_the_label_lies() {
     // the honest wide transaction goes through
     on.block(vec![tx]).unwrap();
 }
+
+/// Measurement: how big is a merge transaction on the wire (the node accepts at most 4 MiB per message,
+/// a block travels as one JSON message). `cargo test --release -p veylon-wallet-core merge_tx_wire_size -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn merge_tx_wire_size() {
+    let mut e = Env::new_v(1, "veylon-devnet-sm");
+    fill_bob(&mut e, 40);
+    let txs = e.bob.build_merge_round(100_000, 50).unwrap();
+    for t in &txs {
+        let n = t.bundle().unwrap().nullifiers.len();
+        let json = serde_json::to_string(t).unwrap().len();
+        println!("merge tx: {n} inputs, JSON {json} bytes, proof {} bytes", t.bundle().unwrap().proof.bytes.len());
+    }
+    let one: Vec<usize> = txs.iter().map(|t| serde_json::to_string(t).unwrap().len()).collect();
+    println!("txs {} total JSON {} bytes", txs.len(), one.iter().sum::<usize>());
+    let small = e.alice.build_send(&[Recipient { address: e.bob.address().unwrap(), amount: UNIT, memo: String::new() }], 100_000).unwrap();
+    println!("plain send JSON {} bytes", serde_json::to_string(&small).unwrap().len());
+}

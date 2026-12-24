@@ -77,7 +77,7 @@ function renderStatus() {
   const tl = $('dx-testlink'); if (tl) tl.classList.toggle('hidden', !!(DEX && DEX.enabled) || document.body.dataset.dev === '1');
   if (!DEX) { pill.textContent = 'checking'; pill.className = 'pill'; st.textContent = ''; return; }
   if (DEX.enabled) {
-    pill.textContent = 'testnet live'; pill.className = 'pill live';
+    pill.textContent = document.body.dataset.dev === '1' ? 'testnet live' : 'live'; pill.className = 'pill live';
     st.textContent = `Block ${DEX.height}. Fee ${(DEX.fee_bps / 100).toFixed(2)}% per swap stays in the pool; 1/6 of it is minted as pool shares for the Genesis Treasury. One swap can use at most ${DEX.max_trade_percent}% of the pool's input side.`;
   } else if (DEX.active_from != null) {
     pill.textContent = 'opens at block ' + DEX.active_from; pill.className = 'pill prev';

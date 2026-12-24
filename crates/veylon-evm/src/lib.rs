@@ -193,6 +193,9 @@ pub struct TxOutcome {
     pub log_entries: Vec<LogEntry>,
     /// New nonces of touched accounts (caller and contracts that ran CREATE), success only.
     pub nonces: BTreeMap<Address, u64>,
+    /// Final balance of every touched account, success only (only meaningful when `value` was
+    /// sent or contracts hold coins: L2 uses it to move coins between accounts).
+    pub balances: BTreeMap<Address, U256>,
 }
 
 /// T9 (testnet, gated by PowParams::evm_enabled in the chain): execute one transaction from
@@ -209,14 +212,29 @@ pub fn execute_tx(env: ExecEnv, to: Option<Address>, data: &[u8], gas_limit: u64
         Some(a) => TxKind::Call(a),
         None => TxKind::Create,
     };
-    run_full(build_db(&view)?, env, kind, data.to_vec(), gas_limit, true)
+    run_full(build_db(&view)?, env, kind, data.to_vec(), U256::ZERO, gas_limit, true)
+}
+
+/// L2 variant: like `execute_tx`, but the caller keeps the balance found in `state`, `value`
+/// coins move with the call (checked by the engine: balance >= value) and the outcome lists the
+/// final balance of every touched account. Gas price stays 0: the L2 charges fees itself.
+pub fn execute_tx_value(env: ExecEnv, to: Option<Address>, data: &[u8], value: U256, gas_limit: u64, state: &StateView) -> Result<TxOutcome, EvmError> {
+    check_limits(0, data.len(), gas_limit)?;
+    let mut view = state.clone();
+    let c = view.accounts.entry(env.caller).or_default();
+    c.nonce = env.caller_nonce;
+    let kind = match to {
+        Some(a) => TxKind::Call(a),
+        None => TxKind::Create,
+    };
+    run_full(build_db(&view)?, env, kind, data.to_vec(), value, gas_limit, true)
 }
 
 fn run(db: CacheDB<EmptyDB>, kind: TxKind, data: Vec<u8>, gas_limit: u64) -> Result<CallOutcome, EvmError> {
-    run_full(db, SANDBOX_ENV, kind, data, gas_limit, false).map(|t| t.outcome)
+    run_full(db, SANDBOX_ENV, kind, data, U256::ZERO, gas_limit, false).map(|t| t.outcome)
 }
 
-fn run_full(db: CacheDB<EmptyDB>, env: ExecEnv, kind: TxKind, data: Vec<u8>, gas_limit: u64, onchain: bool) -> Result<TxOutcome, EvmError> {
+fn run_full(db: CacheDB<EmptyDB>, env: ExecEnv, kind: TxKind, data: Vec<u8>, value: U256, gas_limit: u64, onchain: bool) -> Result<TxOutcome, EvmError> {
     let exec = move || -> Result<TxOutcome, EvmError> {
         let ctx = Context::mainnet()
             .modify_cfg_chained(|c| {
@@ -240,13 +258,14 @@ fn run_full(db: CacheDB<EmptyDB>, env: ExecEnv, kind: TxKind, data: Vec<u8>, gas
             .kind(kind)
             .data(Bytes::from(data))
             .gas_limit(gas_limit)
+            .value(value)
             .gas_price(0)
             .chain_id(Some(env.chain_id))
             .nonce(env.caller_nonce)
             .build()
             .map_err(|e| EvmError::Invalid(format!("tx: {e:?}")))?;
         let res = evm.transact(tx).map_err(|e| EvmError::Invalid(format!("{e}")))?;
-        let mut full = TxOutcome { outcome: CallOutcome { status: Status::Success, gas_used: 0, gas_refunded: 0, output: vec![], logs: 0, diff: StateDiff::default(), created_address: None }, log_entries: vec![], nonces: BTreeMap::new() };
+        let mut full = TxOutcome { outcome: CallOutcome { status: Status::Success, gas_used: 0, gas_refunded: 0, output: vec![], logs: 0, diff: StateDiff::default(), created_address: None }, log_entries: vec![], nonces: BTreeMap::new(), balances: BTreeMap::new() };
         let mut out = CallOutcome { status: Status::Success, gas_used: 0, gas_refunded: 0, output: vec![], logs: 0, diff: StateDiff::default(), created_address: None };
         match res.result {
             ExecutionResult::Success { gas, logs, output, .. } => {
@@ -264,6 +283,7 @@ fn run_full(db: CacheDB<EmptyDB>, env: ExecEnv, kind: TxKind, data: Vec<u8>, gas
                 for (addr, acc) in res.state.iter() {
                     if onchain && acc.is_touched() {
                         full.nonces.insert(*addr, acc.info.nonce);
+                        full.balances.insert(*addr, acc.info.balance);
                     }
                     if *addr == env.caller {
                         continue;

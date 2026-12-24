@@ -48,8 +48,12 @@ const MERGE_FROM: u64 = 48;
 /// ... and stop at about this many (a ladder of ~32 coins pays any amount fast and keeps the
 /// number of merges, fees and work small; same goal as the web wallet).
 const MERGE_TO: usize = 32;
-/// Pause between two background rounds.
+/// Pause before the background tidying starts again (nothing to do, or it was stopped).
 const MERGE_EVERY: Duration = Duration::from_secs(45);
+/// Pause between two rounds while tidying is going: the next one starts at once.
+const MERGE_NEXT: Duration = Duration::from_secs(3);
+/// Merge transactions in one background round (two blocks' worth, ~770 coins with 16 per payment).
+const MERGE_ROUND: &str = "48";
 
 impl Balance {
     pub fn unlock(&mut self, file: String, password: String) {
@@ -184,7 +188,7 @@ impl App {
         }
         let bal = &self.wallet.bal;
         let Some(f) = bal.funds else { return };
-        let quiet_time = bal.merge_tried.is_none_or(|t| t.elapsed() >= MERGE_EVERY);
+        let quiet_time = bal.merge_tried.is_none_or(|t| t.elapsed() >= if bal.merge_going { MERGE_NEXT } else { MERGE_EVERY });
         let wanted = f.notes >= MERGE_FROM || (bal.merge_going && f.notes as usize > MERGE_TO + 4);
         if !self.s.auto_merge || !needs_password(&self.wallet.file) || self.wallet.busy.is_some() || !self.wallet_opened() || bal.running.is_some() || f.pending > 0 || !wanted || !quiet_time {
             if !wanted {
@@ -196,7 +200,7 @@ impl App {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let keep = MERGE_TO.to_string();
-            let done = wallet_quiet(&env, &file, &pass, &["consolidate", "--per-round", "10", "--keep", &keep, "--rounds", "1"]);
+            let done = wallet_quiet(&env, &file, &pass, &["consolidate", "--per-round", MERGE_ROUND, "--keep", &keep, "--rounds", "1"]);
             let out = if done.is_ok() { wallet(&env, &file, &pass, &["balance"]).ok() } else { None };
             let _ = tx.send(out);
         });
@@ -333,6 +337,12 @@ impl App {
             }
             if self.wallet.bal.merging_now() {
                 ui.label(RichText::new(format!("·  {} ({} {})", self.t("Tidying small coins in the background", "Събирам дребните монети на заден план"), funds.notes, self.t("coins", "монети"))).size(13.0).color(muted()));
+            }
+            if funds.instant > 0 || funds.per_payment > 0 {
+                let m = if hidden { "••••".to_string() } else { n(funds.instant) };
+                let tidy = if funds.notes as usize <= MERGE_TO + 4 { self.t("tidy", "подредено") } else { self.t("not tidy yet", "още не е подредено") };
+                ui.label(RichText::new(format!("·  {} {} ({})  ·  {} {m} VEY", self.t("Coins", "Монети"), funds.notes, tidy, self.t("Instant send up to", "Мигновено до"))).size(13.0).color(if funds.notes as usize <= MERGE_TO + 4 { good() } else { warn() }))
+                    .on_hover_text(self.t("Your money is kept as separate coins. One payment can spend up to 16 of them (4 on old networks): this is the most you can send at once without waiting for coins to be merged. The app merges small coins by itself in the background.", "Парите ти са на отделни монети. Едно плащане може да хване до 16 от тях (4 в стари мрежи): това е най-много, което можеш да пратиш веднага, без да чакаш сливане. Приложението слива дребните монети само, на заден план."));
             }
             if let Some((v, at)) = self.wallet.bal.gain {
                 let left = GAIN_SHOWN.saturating_sub(at.elapsed()).as_secs_f32();

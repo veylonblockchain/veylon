@@ -19,7 +19,7 @@ export const idleMinutes = () => { const m = Number(localStorage.getItem(IDLE_KE
 const used = () => { lastUse = Date.now(); };
 
 function selectTab(name) {
-  const b = document.querySelector(`.tabs button[data-t="${CSS.escape(name === 'forge' ? 'tokens' : name)}"]`);
+  const b = document.querySelector(`.tabs button[data-t="${CSS.escape(name === 'forge' || name === 'launch' ? 'tokens' : name)}"]`);
   if (!b) return null;
   api.tab(b.dataset.t);
   return b.dataset.t;

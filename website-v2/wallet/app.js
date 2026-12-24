@@ -304,8 +304,16 @@ const freeCoins = () => JSON.parse(W.notes()).filter(n => !n.spent && !n.pending
 // How many coins one payment may spend now: 16 from mainnet block 58 000 (QIP-0039), 4 before. The wallet core knows.
 const cap = () => { try { return W && W.input_cap ? Number(W.input_cap()) : 4; } catch (_) { return 4; } };
 const top4 = coins => coins.slice(0, cap()).reduce((a, v) => a + v, 0n);
+// Live line under the balance: how many coins, tidy or not, and the most one payment can move at once.
+function coinsLive(c, most) {
+  const el = $('m-coins'); if (!el) return;
+  const hidden = localStorage.getItem(HIDE) === '1', tidy = c.length <= TIDY_KEEP + 4;
+  el.className = 'small mut'; el.style.color = tidy ? 'var(--ok)' : '';
+  el.textContent = c.length ? `Coins: ${c.length} (${tidy ? 'tidy' : 'not tidy yet' + (tidyOn() ? ', tidying in the background' : '')}) · Instant send up to ${hidden ? '••••' : fromBase(most > 0n ? most : 0n)} VEY` : '';
+}
 function coinUi() {
   const c = freeCoins(), most = top4(c) - feeBase();
+  coinsLive(c, most);
   if ($('s-cap')) $('s-cap').textContent = String(cap());
   $('s-comb-box').classList.toggle('hidden', c.length <= cap() && !combining);
   $('s-max').textContent = c.length > cap() ? 'Largest single payment now: ' + fromBase(most > 0n ? most : 0n) + ' VEY' : '';
@@ -396,7 +404,7 @@ async function mergeCoins(need, keep, msg) {
       await pause(30);
       const r = await signMerge(me, fromBase(sum - fee), fromBase(fee));
       await veyPost('/api/submit', r.tx); if (r.state) W.import_state(r.state);
-      sent++; total++; await persist();
+      sent++; total++; await persist(); coinUi();
     }
     if (!sent) break;
     let settled = false;
@@ -439,7 +447,7 @@ async function autoTidy() {
       note(`Tidying your coins in the background: ${c.length} coins, goal about ${TIDY_KEEP}. You can keep using the wallet.`);
       const r = await signMerge(me, fromBase(sum - fee), fromBase(fee));
       await veyPost('/api/submit', r.tx); if (r.state) W.import_state(r.state);
-      saved = false;
+      saved = false; coinUi();
     }
     if (!saved) await persist(); // once per round: saving encrypts the whole wallet, which is the slow part on a phone
   } catch (e) {
@@ -951,15 +959,19 @@ function domInit() {
 }
 window.__veyDomain = {check: domCheck, register: domRegister, state: () => DOM};
 function showTab(name) {
+  if (name === 'launch') name = 'tokens'; // Launch and Tokens are one tab: the Launchpad sits inside Tokens
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === name));
-  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 't-' + name));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 't-' + name || (name === 'tokens' && p.id === 't-launch')));
   if (name === 'dex' && W) setTimeout(() => dexEnter(), 0);
   if (name === 'l2' && W) setTimeout(() => l2Enter(), 0);
-  if (name === 'launch' && W) setTimeout(() => launchEnter(), 0);
+  if (name === 'tokens' && W) setTimeout(() => launchEnter(), 0);
   if (name === 'files' && W) setTimeout(() => filesEnter(), 0);
   if (name === 'purse' && W) setTimeout(() => purseEnter(), 0);
 }
 function tabs() {
+  // one Tokens tab: the Launchpad pane moves in, right after the plain token form and before "Send a token"
+  const tk = $('t-tokens'), ln = $('t-launch'), snd = $('ts-go') && $('ts-go').closest('.card');
+  if (tk && ln && ln.parentNode !== tk) { ln.style.paddingTop = '0'; tk.insertBefore(ln, snd || null); }
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => openTab(b.dataset.t));
 }
 // The session module decides when; this drops the keys. A soft lock keeps the page (a running miner),

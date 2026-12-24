@@ -253,3 +253,74 @@ fn bench_counter_calls() {
     assert_eq!(st.sload(&SANDBOX_CONTRACT, U256::ZERO), U256::from(n));
     eprintln!("bench: {n} increment() calls in {:.1} ms -> {:.1} us/call, {:.0} calls/s", el.as_secs_f64() * 1e3, el.as_secs_f64() * 1e6 / n as f64, n as f64 / el.as_secs_f64());
 }
+
+// L2 value transfers ---------------------------------------------------------------------
+fn l2_env(caller: Address) -> ExecEnv {
+    ExecEnv { caller, caller_nonce: 0, block_number: 5, timestamp: 1_800_000_000, chain_id: 0x5645_0001 }
+}
+
+#[test]
+fn value_moves_between_accounts_and_is_reported() {
+    let alice = address!("0x00000000000000000000000000000000000a11ce");
+    let bob = address!("0x0000000000000000000000000000000000000b0b");
+    let mut st = StateView::default();
+    st.accounts.insert(alice, AccountState { balance: U256::from(1_000u64), ..Default::default() });
+    let o = execute_tx_value(l2_env(alice), Some(bob), &[], U256::from(250u64), 100_000, &st).unwrap();
+    assert_eq!(o.outcome.status, Status::Success);
+    assert_eq!(o.outcome.gas_used, 21_000);
+    assert_eq!(o.balances[&alice], U256::from(750u64));
+    assert_eq!(o.balances[&bob], U256::from(250u64));
+    // total coins are conserved over every reported account
+    let total: U256 = o.balances.values().fold(U256::ZERO, |a, b| a + *b);
+    assert_eq!(total, U256::from(1_000u64));
+}
+
+#[test]
+fn value_above_balance_is_rejected_and_state_untouched() {
+    let alice = address!("0x00000000000000000000000000000000000a11ce");
+    let bob = address!("0x0000000000000000000000000000000000000b0b");
+    let mut st = StateView::default();
+    st.accounts.insert(alice, AccountState { balance: U256::from(10u64), ..Default::default() });
+    let before = st.clone();
+    let r = execute_tx_value(l2_env(alice), Some(bob), &[], U256::from(11u64), 100_000, &st);
+    assert!(matches!(r, Err(EvmError::Invalid(_))), "{r:?}");
+    assert_eq!(st, before);
+    // a huge value (overflow attempt) is rejected too
+    let r = execute_tx_value(l2_env(alice), Some(bob), &[], U256::MAX, 100_000, &st);
+    assert!(matches!(r, Err(EvmError::Invalid(_))));
+}
+
+#[test]
+fn reverted_call_moves_no_value() {
+    let alice = address!("0x00000000000000000000000000000000000a11ce");
+    let c = address!("0x00000000000000000000000000000000000c0de1");
+    let mut st = StateView::default();
+    st.accounts.insert(alice, AccountState { balance: U256::from(1_000u64), ..Default::default() });
+    // PUSH1 0 PUSH1 0 REVERT
+    st.accounts.insert(c, AccountState { code: vec![0x60, 0x00, 0x60, 0x00, 0xfd], nonce: 1, ..Default::default() });
+    let o = execute_tx_value(l2_env(alice), Some(c), &[], U256::from(500u64), 100_000, &st).unwrap();
+    assert_eq!(o.outcome.status, Status::Revert);
+    assert!(o.balances.is_empty());
+}
+
+#[test]
+fn contract_can_pay_out_only_what_it_holds() {
+    let alice = address!("0x00000000000000000000000000000000000a11ce");
+    let bob = address!("0x0000000000000000000000000000000000000b0b");
+    let c = address!("0x00000000000000000000000000000000000c0de2");
+    // contract: CALL(gas=GAS, to=bob, value=CALLVALUE*2, 0,0,0,0) then STOP  (tries to send twice what it got)
+    // PUSH1 0 x4 (outLen,outOff,inLen,inOff), CALLVALUE PUSH1 2 MUL, PUSH20 bob, GAS, CALL, POP, STOP
+    let mut code = vec![0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x34, 0x60, 0x02, 0x02, 0x73];
+    code.extend_from_slice(bob.as_slice());
+    code.extend_from_slice(&[0x5a, 0xf1, 0x50, 0x00]);
+    let mut st = StateView::default();
+    st.accounts.insert(alice, AccountState { balance: U256::from(1_000u64), ..Default::default() });
+    st.accounts.insert(c, AccountState { code, nonce: 1, ..Default::default() });
+    let o = execute_tx_value(l2_env(alice), Some(c), &[], U256::from(100u64), 200_000, &st).unwrap();
+    assert_eq!(o.outcome.status, Status::Success);
+    // the inner CALL failed (contract holds 100, wants to send 200): bob got nothing, nothing was minted
+    assert_eq!(o.balances.get(&bob).copied().unwrap_or(U256::ZERO), U256::ZERO);
+    assert_eq!(o.balances[&c], U256::from(100u64));
+    let total: U256 = o.balances.values().fold(U256::ZERO, |a, b| a + *b);
+    assert_eq!(total, U256::from(1_000u64));
+}

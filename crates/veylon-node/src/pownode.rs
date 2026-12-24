@@ -131,6 +131,10 @@ pub struct PowConfig {
     /// check the signed release manifest once a day and LOG if an update exists (never installs)
     #[serde(default = "yes")]
     pub update_check: bool,
+    /// install a newer signed release by itself (mainnet only; needs `update_check`): download, verify the
+    /// signed SHA-256, test the new program, swap, restart. `false` = only tell the operator.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
     /// T6 holographic N-of-K archive storage (absent = disabled)
     #[serde(default)]
     pub storage: Option<crate::holo::HoloConfig>,
@@ -2618,6 +2622,9 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
             }
             std::thread::sleep(Duration::from_secs(24 * 3600));
         });
+        if cfg.auto_update && node.chain.genesis.chain_id.contains("mainnet") {
+            crate::selfupdate::start(cfg.name.clone());
+        }
     }
     // mainnet before launch: watch for the announced start time; once all sources agree, write the
     // derived genesis (no blocks exist yet, so nothing is lost) and exit 75 so the service manager

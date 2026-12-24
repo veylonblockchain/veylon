@@ -33,6 +33,15 @@ impl MinerHasher {
     }
 }
 
+/// Most transaction bytes a block template may carry. The peer message limit is 4 MiB and the block is
+/// sent inside a small envelope with the coinbase; 3.75 MiB keeps a safe margin.
+pub const MAX_TEMPLATE_TX_BYTES: usize = 3 * 1024 * 1024 + 768 * 1024;
+
+/// Does a transaction of `size` bytes still fit after `used` bytes?
+pub fn fits_peer_message(used: usize, size: usize) -> bool {
+    used.checked_add(size).is_some_and(|t| t <= MAX_TEMPLATE_TX_BYTES)
+}
+
 /// QV-RAM work inputs for a block: epoch seed + state view (note commitments).
 pub struct RamJob {
     pub seed: H256,
@@ -734,12 +743,21 @@ impl PowChain {
         }
         let mut txs = vec![];
         let mut fees = 0u64;
+        let mut bytes = 0usize;
         for tx in mempool {
             if txs.len() >= self.genesis.params.max_block_txs as usize {
                 break;
             }
+            // A block travels as ONE peer message (4 MiB at most). A shielded transaction is about
+            // 165 KB, so a block of 26+ of them would be refused by every peer and the miner would
+            // sit alone on its own fork. Miner policy only: the block rules do not change.
+            let size = serde_json::to_vec(tx).map(|v| v.len()).unwrap_or(usize::MAX);
+            if !fits_peer_message(bytes, size) {
+                break;
+            }
             if s.apply_tx(tx, u32::MAX).is_ok() {
                 fees += tx.miner_fee(&s.chain_id, height);
+                bytes += size;
                 txs.push(tx.clone());
             }
         }

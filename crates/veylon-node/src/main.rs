@@ -23,6 +23,7 @@ mod poolsrv;
 mod pow_cli;
 mod punch;
 mod release;
+mod selfupdate;
 #[cfg(windows)]
 mod winservice;
 mod rpc;
@@ -638,6 +639,11 @@ enum TxCmd {
 }
 
 fn main() {
+    // an updated node starts itself again: wait a moment so that the old copy has let go of its ports
+    if let Some(ms) = std::env::var("QV_START_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        std::env::remove_var("QV_START_DELAY_MS");
+        std::thread::sleep(std::time::Duration::from_millis(ms.min(30_000)));
+    }
     let cli = Cli::parse();
     if let Err(e) = run(cli) {
         eprintln!("error: {e}");
