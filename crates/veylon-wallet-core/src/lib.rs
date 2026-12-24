@@ -183,7 +183,10 @@ impl Wallet {
     pub fn balance(&self) -> Balance {
         let mut b = Balance { spendable: 0, pending: 0, unspent_notes: 0, synced_height: self.data.synced_height };
         for n in self.data.notes.iter().filter(|n| !n.spent) {
-            b.unspent_notes += 1;
+            // zero-value change notes (left by exact-amount payments and merges) are not coins
+            if n.note.value > 0 {
+                b.unspent_notes += 1;
+            }
             if n.pending {
                 b.pending += n.note.value;
             } else {

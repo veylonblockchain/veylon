@@ -43,10 +43,11 @@ pub struct Balance {
     merge_going: bool,
 }
 
-/// Start merging in the background when the wallet holds this many separate coins.
-const MERGE_FROM: u64 = 40;
-/// ... and stop when this few are left.
-const MERGE_TO: usize = 4;
+/// Start tidying in the background when the wallet holds this many separate coins ...
+const MERGE_FROM: u64 = 48;
+/// ... and stop at about this many (a ladder of ~32 coins pays any amount fast and keeps the
+/// number of merges, fees and work small; same goal as the web wallet).
+const MERGE_TO: usize = 32;
 /// Pause between two background rounds.
 const MERGE_EVERY: Duration = Duration::from_secs(45);
 
@@ -323,8 +324,10 @@ impl App {
                     format!("{w}{f}")
                 }
             };
-            ui.label(RichText::new(format!("{} {}", self.t("Private", "Скрити"), n(funds.spendable))).size(13.0).color(good()));
-            ui.label(RichText::new(format!("·  {} {}", self.t("Public", "Публични"), n(funds.public))).size(13.0).color(cyan()));
+            ui.label(RichText::new(format!("{} {}", self.t("Private (hidden)", "Скрити (никой не вижда сумата)"), n(funds.spendable))).size(13.0).color(good()))
+                .on_hover_text(self.t("Hidden coins: nobody can see the amount or who holds them. Normal sending uses these.", "Скрити монети: никой не вижда сумата и кой ги държи. Обикновеното изпращане използва тях."));
+            ui.label(RichText::new(format!("·  {} {}", self.t("Public (visible)", "Публични (видими)"), n(funds.public))).size(13.0).color(cyan()))
+                .on_hover_text(self.t("Open coins: anyone can see them on the explorer. Tokens, names and pools are paid from these; normal sending uses the private coins.", "Открити монети: всеки ги вижда в браузъра на веригата. От тях се плащат токени, имена и пулове; обикновеното изпращане ползва скритите монети."));
             if funds.pending > 0 {
                 ui.label(RichText::new(format!("·  {} {}", self.t("Waiting to confirm", "Чакат потвърждение"), n(funds.pending))).size(13.0).color(warn()));
             }

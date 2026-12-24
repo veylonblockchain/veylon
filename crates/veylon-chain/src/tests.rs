@@ -1160,7 +1160,7 @@ fn public_payout_one_balance_one_transaction() {
     // the shielded tree is untouched by public credits: a later private spend still works
 }
 
-/// Where the rule is not active (unknown chains, mainnet before 65 000) the opt-in does nothing and a block
+/// Where the rule is not active (unknown chains, mainnet before 58 000) the opt-in does nothing and a block
 /// that tries to use public payouts on a shielded chain is invalid.
 #[test]
 fn public_payout_is_refused_where_the_rule_is_not_active() {
@@ -1183,9 +1183,9 @@ fn public_payout_is_refused_where_the_rule_is_not_active() {
     blk.header.tx_root = tx_root(&blk.txs);
     let blk = solve(&t.c.pp, blk, 0, 1_000_000).unwrap();
     assert!(t.c.add_block(blk, t.now, true).is_err(), "public payout must be invalid where the rule is off");
-    // and the real mainnet id starts only at block 65 000
-    assert!(!veylon_types::fastpay::public_payout_active("veylon-mainnet", 64_999));
-    assert!(veylon_types::fastpay::public_payout_active("veylon-mainnet", 65_000));
+    // and the real mainnet id starts only at block 58 000
+    assert!(!veylon_types::fastpay::public_payout_active("veylon-mainnet", 57_999));
+    assert!(veylon_types::fastpay::public_payout_active("veylon-mainnet", 58_000));
 }
 
 #[test]
@@ -1378,14 +1378,15 @@ fn stall_decay_lowers_required_difficulty_after_a_long_gap() {
 
 #[test]
 fn stall_decay_mainnet_height_is_the_approved_one() {
-    // owner card 2026-12-22: QIP-0038 activates on mainnet at height 62,000, nothing earlier
-    assert_eq!(STALL_DECAY_MAINNET_HEIGHT, 62_000);
+    // owner written order 2026-12-23: QIP-0038 activates on mainnet at height 55,300 (moved from 62,000)
+    assert_eq!(STALL_DECAY_MAINNET_HEIGHT, 55_300);
+    assert_eq!(STALL_DECAY_TESTNET_HEIGHT, 62_000);
 }
 
 #[test]
 fn reorg_guard_mainnet_height_is_the_ordered_one() {
-    // owner's order 2026-12-23: QIP-0036 activates on mainnet at height 65,000 (release 3.0.19)
-    assert_eq!(GUARD_MAINNET_HEIGHT, 65_000);
+    // owner's order 2026-12-23: QIP-0036 activates on mainnet at height 58,000 (release 3.0.19)
+    assert_eq!(GUARD_MAINNET_HEIGHT, 58_000);
 }
 
 /// QIP-0036 sweep: hidden branches of depth 5, 20 and 50 that are one block heavier than the honest one

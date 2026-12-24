@@ -13,9 +13,9 @@
 //! Before the activation height such a block is invalid, exactly as before.
 
 /// Chains with the rule and the first block where it is valid. `u64::MAX` = not active.
-/// Mainnet: from block 65 000, the same height as the DEX (owner order "качи всичко на майннет",
+/// Mainnet: from block 58 000, the same height as the DEX (owner order "качи всичко на майннет",
 /// 2026-12-23). Nodes older than 3.0.18 refuse a public-payout block, so they must be updated first.
-pub const FASTPAY_MAINNET_HEIGHT: u64 = 65_000;
+pub const FASTPAY_MAINNET_HEIGHT: u64 = 58_000;
 pub const FASTPAY_CHAINS: &[(&str, u64)] = &[("veylon-mainnet", FASTPAY_MAINNET_HEIGHT), ("veylon-testnet-v3", 0), ("veylon-devnet-flex", 0), ("veylon-devnet-sm", 0)];
 
 /// Is a public-payout coinbase valid at `height` on `chain_id`?
@@ -81,10 +81,10 @@ mod tests {
     }
 
     #[test]
-    fn mainnet_starts_at_block_65000() {
+    fn mainnet_starts_at_block_58000() {
         assert!(!public_payout_active("veylon-mainnet", 0));
-        assert!(!public_payout_active("veylon-mainnet", 64_999));
-        assert!(public_payout_active("veylon-mainnet", 65_000));
+        assert!(!public_payout_active("veylon-mainnet", 57_999));
+        assert!(public_payout_active("veylon-mainnet", 58_000));
         assert!(public_payout_active("veylon-mainnet", 10_000_000));
     }
 

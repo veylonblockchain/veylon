@@ -11,8 +11,8 @@
 //! activation height on mainnet must come only after every door has been updated.
 
 /// Chains with the rule and the first block where it is valid. `u64::MAX` = not active.
-/// Mainnet: owner's card 2026-12-23 fixed the activation height at 65 000 (release 3.0.19, QIP-0039), same as DEX and QIP-0036.
-pub const WIDE_MAINNET_HEIGHT: u64 = 65_000;
+/// Mainnet: owner's card 2026-12-23 fixed the activation height at 58 000 (release 3.0.19, QIP-0039), same as DEX and QIP-0036.
+pub const WIDE_MAINNET_HEIGHT: u64 = 58_000;
 pub const WIDE_CHAINS: &[(&str, u64)] = &[("veylon-mainnet", WIDE_MAINNET_HEIGHT), ("veylon-testnet-v3", 0), ("veylon-devnet-flex", 0), ("veylon-devnet-sm", 0)];
 
 /// Inputs allowed with the wide proof system.
@@ -28,11 +28,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mainnet_turns_on_exactly_at_65000() {
-        assert_eq!(WIDE_MAINNET_HEIGHT, 65_000);
+    fn mainnet_turns_on_exactly_at_58000() {
+        assert_eq!(WIDE_MAINNET_HEIGHT, 58_000);
         assert!(!wide_active("veylon-mainnet", 0));
-        assert!(!wide_active("veylon-mainnet", 64_999));
-        assert!(wide_active("veylon-mainnet", 65_000));
+        assert!(!wide_active("veylon-mainnet", 57_999));
+        assert!(wide_active("veylon-mainnet", 58_000));
         assert!(wide_active("veylon-mainnet", 65_001));
     }
 

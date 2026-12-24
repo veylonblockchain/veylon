@@ -115,6 +115,10 @@ export class WebWallet {
      */
     ingest_scan(json: string): bigint;
     /**
+     * How many notes one payment may spend now: 16 from the wide-scheme height (QIP-0039, mainnet block 58 000), else 4.
+     */
+    input_cap(): number;
+    /**
      * Create a brand-new wallet with a random seed (OS/browser CSPRNG).
      */
     constructor();
@@ -140,6 +144,11 @@ export class WebWallet {
      */
     sign_l2_tx(rollup: number, kind: string, to_account_hex: string, amount: string, nonce: bigint): string;
     synced_height(): bigint;
+    /**
+     * Root of this wallet's note tree: it is the anchor of the next payment. A node accepts a payment only
+     * if it knows this root, so the wallet can compare it with the node's (self-check after a chain reorganisation).
+     */
+    tree_root(): string;
     /**
      * Number of transactions of kinds unknown to this wallet build that were skipped while syncing
      * (non-zero => the page should be reloaded to get an updated wallet).
@@ -291,6 +300,7 @@ export interface InitOutput {
     readonly webwallet_ingest_blocks: (a: number, b: number, c: number) => [bigint, number, number];
     readonly webwallet_ingest_genesis: (a: number, b: number, c: number) => [number, number];
     readonly webwallet_ingest_scan: (a: number, b: number, c: number) => [bigint, number, number];
+    readonly webwallet_input_cap: (a: number) => number;
     readonly webwallet_new: () => number;
     readonly webwallet_notes: (a: number) => [number, number];
     readonly webwallet_purse_redeem_envelope: (a: number, b: number, c: number, d: bigint) => [number, number, number, number];
@@ -300,6 +310,7 @@ export interface InitOutput {
     readonly webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
     readonly webwallet_sign_l2_tx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint) => [number, number, number, number];
     readonly webwallet_synced_height: (a: number) => bigint;
+    readonly webwallet_tree_root: (a: number) => [number, number];
     readonly webwallet_unknown_tx_count: (a: number) => bigint;
     readonly webwallet_viewing_key: (a: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

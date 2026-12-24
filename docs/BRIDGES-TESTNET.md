@@ -78,3 +78,51 @@ the Solana program and the relayer daemon are not built yet.
 ## Before any mainnet consideration
 Light-client verification of source-chain consensus (replacing the federated set), the external lock contract with deadline enforcement,
 an external audit, a BIP9 deployment, a 90-day soak and a written owner decision.
+
+## B4 — Guardians and "buy VEY with SOL" (testnet, added 2026-12-23)
+
+**What it does.** A person sends SOL to the bridge vault on Solana with a memo
+`veylon:buy:<min VEY>:<their Veylon account id>`. At least M guardians (each its own process and its own
+ML-DSA-65 key; the committee is in the chain's genesis) watch the vault, see the deposit as *finalized*,
+check it with their own eyes and sign the same deposit message. A relay submits one `BridgeDeposit` with
+those signatures. The chain mints wSOL and, in the same transaction, swaps it for VEY in the wSOL/VEY pool
+(`dex_auto_buy`). The VEY comes out of the pool, so the pool price moves the way a normal swap moves it.
+The buyer needs **no VEY** (the relay pays the fee). If the price moved below `min VEY`, or the swap is
+over the 30 % trade limit, the deposit still succeeds and the buyer simply keeps the wSOL (no loss).
+
+**Where the code is.** `BridgeMessage.buy_min_vey` (signed part of the message; plain deposits keep the
+same digest), `bridge_buy_active` + `BRIDGE_BUY_CHAINS` (switch: devnet-flex and testnet-v3 only,
+**mainnet is not listed**), `dex_auto_buy` in `veylon-state/src/dex.rs`, the hook in
+`veylon-state/src/xchain.rs`, `veylon-node guardian keygen|pubkey|sign`, wallet `pool-create|pool-add|pool-swap`,
+and `tools/bridge/` (`guardian.py`, `relay.py`, `solana.py`, `e2e_buy.py`, `solana_mock.py`).
+
+**Measured (local devnet, 3 guardians, 2-of-3, `tools/bridge/e2e_buy.py`; Solana side = offline mock because
+Solana's public devnet closed its RPC faucet and the new faucet needs a GitHub sign-in):**
+only 1 guardian awake: nothing minted; second guardian wakes: wSOL minted 3 s later; pool 200 VEY / 2 SOL;
+buyer with 0 VEY sends 0.1 SOL: receives exactly the quote (94.96594751 VEY), 0 wSOL left, 16.6 s from the
+Solana send to VEY in the wallet; replay, forged amount and a deposit without a valid memo are all refused.
+Unit test `b2_solana_deposit_with_automatic_vey_purchase`: exact quote, tampered minimum breaks the
+signatures, too-tight minimum falls back to wSOL, over-limit falls back, network without the switch refuses.
+Real Solana devnet was checked read-only (the transaction format the guardian reads) and the transaction
+bytes `solana.py` builds pass devnet's signature check (`simulateTransaction`: only "payer has no SOL").
+
+**Second run on a REAL Solana validator (2026-12-23):** public devnet could not be funded, so the same end-to-end
+script was run against `solana-test-validator` 2.3.13 (Agave, the real Solana software with its own faucet; local,
+not a public cluster). Real finalized Solana transactions (13.5 s to finalize), 3 guardians 2-of-3: 1 guardian alone
+mints 0; the second one mints 2 SOL as wSOL 3.9 s later; pool 200 VEY / 2 SOL; buyer with 0 VEY sends 0.1 SOL with a
+buy memo and gets 94.96594751 VEY = exactly the quote, 16.1 s from the Solana send; replay, forged amount, one
+signature and a deposit without a memo are refused. Still NOT the public Solana devnet or mainnet.
+
+**NOT built (say so plainly).**
+- Real custody. The vault is one ordinary Solana key: a testnet placeholder. A real vault needs threshold
+  signing (FROST for Ed25519, threshold ECDSA for Bitcoin/Ethereum/BNB/Tron) or an audited on-chain vault
+  program, so that no single guardian can move funds. Nobody on our side has built or audited this.
+- Bitcoin, BNB, Tron and the tokens USDT/USDC. `BridgeChain` knows only Ethereum and Solana, and a wrapped
+  asset id is made from the chain alone (no per-token ids). Adding chains and tokens is a consensus change.
+- Release direction (wSOL back to SOL) by guardians with the vault key.
+- Any light client, any external audit.
+- **Mainnet.** Mainnet has `bridges_enabled` but **zero committees**, and committees can only be set in the
+  genesis. So guardians cannot be switched on there with a normal release: a QIP must add an on-chain way
+  to install a committee, then vote, node upgrade and an activation height. Auto-buy would also need its own
+  activation. The Treasury cannot sell VEY without a passed proposal (QIP-0029), which is why the buy takes VEY
+  from the pool.

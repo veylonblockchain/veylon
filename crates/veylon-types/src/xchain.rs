@@ -109,6 +109,20 @@ pub struct BridgeMessage {
     pub amount: u64,
     #[serde(with = "h256")]
     pub recipient: H256,
+    /// Automatic purchase ("buy VEY with the foreign coin"): when above 0, the minted wrapped coin
+    /// is swapped for VEY in the wrapped coin's pool in the same transaction, and the buyer must
+    /// get at least this much VEY (base units). 0 = plain deposit. Part of the signed body, so the
+    /// guardians attest the buyer's intent. Only on networks listed in `BRIDGE_BUY_CHAINS`.
+    #[serde(default)]
+    pub buy_min_vey: u64,
+}
+
+/// Networks where a deposit may carry `buy_min_vey` (auto-buy). Mainnet is NOT listed: there it
+/// stays off until a QIP and the owner's decision.
+pub const BRIDGE_BUY_CHAINS: &[(&str, u64)] = &[("veylon-testnet-v3", 0), ("veylon-devnet-flex", 0)];
+
+pub fn bridge_buy_active(chain_id: &str, height: u64) -> bool {
+    BRIDGE_BUY_CHAINS.iter().find(|(c, _)| *c == chain_id).is_some_and(|(_, h)| height >= *h)
 }
 
 fn left_pad32(b: &[u8]) -> [u8; 32] {
@@ -131,10 +145,14 @@ impl BridgeMessage {
         b.extend_from_slice(&left_pad32(&self.emitter));
         b.extend_from_slice(&self.sequence.to_be_bytes());
         b.push(self.consistency_level);
-        b.push(1);
+        // payload 1 = plain deposit (unchanged); payload 2 = deposit + automatic purchase
+        b.push(if self.buy_min_vey > 0 { 2 } else { 1 });
         b.extend_from_slice(&left_pad32(&self.amount.to_be_bytes()));
         b.extend_from_slice(&self.recipient);
         b.extend_from_slice(&left_pad32(&self.source_tx));
+        if self.buy_min_vey > 0 {
+            b.extend_from_slice(&self.buy_min_vey.to_be_bytes());
+        }
         b
     }
     /// What each committee member signs (bound to the Veylon chain id: no cross-chain replay).

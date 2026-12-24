@@ -395,6 +395,52 @@ enum Cmd {
         #[arg(long, default_value = "0.00001")]
         fee: String,
     },
+    /// DEX ("Veylon Pools"): open the pool of a token against VEY with a first deposit of both sides.
+    /// TOKEN: 64-hex token id, or wsol / weth for the bridge's wrapped coins.
+    PoolCreate {
+        #[arg(long)]
+        token: String,
+        /// VEY to put in (e.g. 100)
+        #[arg(long)]
+        vey: String,
+        /// token base units to put in
+        #[arg(long)]
+        tokens: u64,
+        #[arg(long, default_value = "0.00001")]
+        fee: String,
+    },
+    /// DEX: add liquidity at the pool's current ratio.
+    PoolAdd {
+        #[arg(long)]
+        token: String,
+        #[arg(long)]
+        vey: String,
+        /// at most this many token base units are taken
+        #[arg(long)]
+        token_max: u64,
+        #[arg(long, default_value_t = 1)]
+        min_shares: u64,
+        #[arg(long, default_value = "0.00001")]
+        fee: String,
+    },
+    /// DEX: swap in one pool. --vey-in true = VEY for the token; false = token for VEY.
+    PoolSwap {
+        #[arg(long)]
+        token: String,
+        #[arg(long, action = clap::ArgAction::Set)]
+        vey_in: bool,
+        /// input amount: VEY when --vey-in true (e.g. 1.5), else token base units
+        #[arg(long)]
+        amount: String,
+        /// the least you accept back (base units): protects against a price move
+        #[arg(long)]
+        min_out: u64,
+        /// last block that accepts the swap (default: current height + 200)
+        #[arg(long)]
+        deadline: Option<u64>,
+        #[arg(long, default_value = "0.00001")]
+        fee: String,
+    },
     /// Developer tool: run EVM bytecode locally in a gas-metered sandbox (revm). Offline: nothing is
     /// sent to any network. Exit code 0 = success, 3 = revert / exceptional halt.
     EvmSim {
@@ -709,15 +755,18 @@ const AUTO_PER_ROUND: usize = 100;
 static ROUND_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A rough plan for the user: (merge transactions, rounds) to bring `notes` free notes down to `keep`.
-fn merge_plan(notes: usize, keep: usize, per_round: usize) -> (usize, usize) {
+/// `cap` = coins one transaction may spend (4 now, 16 from block 58 000).
+fn merge_plan(notes: usize, keep: usize, per_round: usize, cap: usize) -> (usize, usize) {
+    let cap = cap.max(2);
     let (mut n, mut txs, mut rounds) = (notes, 0usize, 0usize);
     while n > keep.max(1) && rounds < 500 {
-        let groups = (n / 4 + usize::from(n % 4 >= 2)).min(per_round);
+        let wanted = (n - keep.max(1)).div_ceil(cap - 1);
+        let groups = (n / cap + usize::from(n % cap >= 2)).min(per_round).min(wanted.max(1));
         if groups == 0 {
             break;
         }
         txs += groups;
-        n = n.saturating_sub(groups * 3);
+        n = n.saturating_sub(groups * (cap - 1));
         rounds += 1;
     }
     (txs, rounds)
@@ -725,13 +774,13 @@ fn merge_plan(notes: usize, keep: usize, per_round: usize) -> (usize, usize) {
 
 /// One progress line for people and for the desktop app. The app reads the part after `PROGRESS|`:
 /// done|total|left|eta_seconds (-1 = not known yet)|elapsed_seconds|round.
-fn print_progress(total: usize, left: usize, keep: usize, per_round: usize, rounds_done: usize, elapsed: u64, round: usize) {
+fn print_progress(total: usize, left: usize, keep: usize, per_round: usize, cap: usize, rounds_done: usize, elapsed: u64, round: usize) {
     let done = total.saturating_sub(left);
     let eta: i64 = if rounds_done == 0 {
         -1
     } else {
         let per = elapsed as f64 / rounds_done as f64;
-        (merge_plan(left, keep, per_round).1 as f64 * per).round() as i64
+        (merge_plan(left, keep, per_round, cap).1 as f64 * per).round() as i64
     };
     let eta_text = if eta < 0 { "calculating the time".to_string() } else if eta < 90 { format!("about {eta} s left") } else { format!("about {} min left", (eta + 30) / 60) };
     println!("merged {done} of {total} small notes, {left} left, {eta_text}");
@@ -749,14 +798,15 @@ fn consolidate(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<
 
 fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: Option<u64>, keep: usize, per_round: usize) -> Result<(), String> {
     let started = std::time::Instant::now();
-    let (plan_txs, plan_rounds) = merge_plan(w.free_notes(), keep, per_round);
+    let cap = w.input_cap();
+    let (plan_txs, plan_rounds) = merge_plan(w.free_notes(), keep, per_round, cap);
     if plan_txs > 0 {
         println!("plan: {} small notes, about {plan_txs} merge transaction(s) in about {plan_rounds} round(s); network fee about {} in total. Each round waits for the network to confirm.", w.free_notes(), fmt_qvl(fee.saturating_mul(plan_txs as u64)));
     }
     let total_notes = w.free_notes();
     let mut rounds_done = 0usize;
     if plan_txs > 0 {
-        print_progress(total_notes, total_notes, keep, per_round, 0, 0, 0);
+        print_progress(total_notes, total_notes, keep, per_round, cap, 0, 0, 0);
     }
     let mut sent = 0usize;
     let mut best = usize::MAX;
@@ -775,7 +825,9 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
             break;
         }
         let before = w.free_notes();
-        let txs = w.build_merge_round(fee, per_round)?;
+        // Do not merge more than needed to reach `keep` (a tidy-up should not overshoot and waste fees).
+        let this_round = if keep > 0 { per_round.min(before.saturating_sub(keep).div_ceil(cap.max(2) - 1).max(1)) } else { per_round };
+        let txs = w.build_merge_round(fee, this_round)?;
         if txs.is_empty() {
             break;
         }
@@ -787,6 +839,9 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         }
         save(path, w)?;
         sent += txs.len();
+        // The counter moves as soon as the merges are sent, not only after the network confirmed them.
+        let sent_left = before.saturating_sub(txs.len() * (cap.max(2) - 1));
+        print_progress(total_notes, sent_left, keep, per_round, cap, rounds_done, started.elapsed().as_secs(), round);
         for h in &hashes {
             wait_tx(rpc, h)?;
         }
@@ -803,7 +858,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         save(path, w)?;
         println!("round {round}: {} merge transaction(s) confirmed, {} -> {} free notes, one payment can now move {} ({} s)", txs.len(), before, w.free_notes(), fmt_qvl(w.payable()), started.elapsed().as_secs());
         rounds_done += 1;
-        print_progress(total_notes, w.free_notes(), keep, per_round, rounds_done, started.elapsed().as_secs(), round);
+        print_progress(total_notes, w.free_notes(), keep, per_round, cap, rounds_done, started.elapsed().as_secs(), round);
         // A miner paying into this very wallet adds notes while we merge. If the count has not gone
         // down for 3 rounds, stop instead of chasing it forever; what is merged so far stays merged.
         if w.free_notes() < best {
@@ -1510,7 +1565,7 @@ fn run(cli: Cli) -> Result<(), String> {
             save(&cli.wallet, &w)?;
             println!("account migrated to {}; new account id {}", a.info().name, to_hex(&w.current_account_id()));
         }
-        c @ (Cmd::EvmDeploy { .. } | Cmd::EvmCall { .. } | Cmd::HtlcCreate { .. } | Cmd::HtlcClaim { .. } | Cmd::HtlcRefund { .. } | Cmd::BridgeDeposit { .. } | Cmd::BridgeWithdraw { .. }) => {
+        c @ (Cmd::EvmDeploy { .. } | Cmd::EvmCall { .. } | Cmd::HtlcCreate { .. } | Cmd::HtlcClaim { .. } | Cmd::HtlcRefund { .. } | Cmd::BridgeDeposit { .. } | Cmd::BridgeWithdraw { .. } | Cmd::PoolCreate { .. } | Cmd::PoolAdd { .. } | Cmd::PoolSwap { .. }) => {
             let (mut w, _) = load(&cli.wallet)?;
             let g: Genesis = get_json(rpc, "/api/genesis")?;
             if w.data.genesis_hash.is_none() {
@@ -1518,6 +1573,13 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             let a = get_json::<serde_json::Value>(rpc, &format!("/api/account/{}", to_hex(&w.current_account_id())))?;
             let nonce = a["nonce"].as_u64().unwrap_or(0);
+            let mut c = c;
+            if let Cmd::PoolSwap { deadline, .. } = &mut c {
+                if deadline.is_none() {
+                    let st: serde_json::Value = get_json(rpc, "/api/status")?;
+                    *deadline = Some(st["height"].as_u64().ok_or("status: no height")? + 200);
+                }
+            }
             let tx = build_xchain_tx(&w, c, nonce)?;
             let tx = w.sign_account_tx(tx)?;
             let h = submit(rpc, &tx)?;
@@ -1567,6 +1629,14 @@ fn hex_arg(s: &str, what: &str) -> Result<Vec<u8>, String> {
     let s = s.trim();
     hex::decode(s.strip_prefix("0x").unwrap_or(s)).map_err(|_| format!("--{what} must be hex"))
 }
+/// Token argument: a 64-hex token id, or wsol / weth (the bridge's wrapped coins).
+fn token_arg(s: &str) -> Result<veylon_crypto::hash::H256, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "wsol" => Ok(veylon_types::wrapped_token_id(BridgeChain::Solana)),
+        "weth" => Ok(veylon_types::wrapped_token_id(BridgeChain::Ethereum)),
+        _ => h32_arg(s, "token"),
+    }
+}
 fn h32_arg(s: &str, what: &str) -> Result<veylon_crypto::hash::H256, String> {
     hex_arg(s, what)?.try_into().map_err(|_| format!("--{what} must be 32 bytes"))
 }
@@ -1606,6 +1676,12 @@ fn build_xchain_tx(w: &Wallet, c: Cmd, nonce: u64) -> Result<Tx, String> {
         Cmd::BridgeWithdraw { chain, amount, dest, fee } => {
             let ch = BridgeChain::parse(&chain).ok_or("--chain: ethereum | solana")?;
             Tx::BridgeWithdraw { from_pk: pk, chain: ch, amount, dest: hex_arg(&dest, "dest")?, fee: parse_qvl(&fee)?, nonce, sig: vec![] }
+        }
+        Cmd::PoolCreate { token, vey, tokens, fee } => Tx::PoolCreate { from_pk: pk, token: token_arg(&token)?, vey_amount: parse_qvl(&vey)?, token_amount: tokens, fee: parse_qvl(&fee)?, nonce, sig: vec![] },
+        Cmd::PoolAdd { token, vey, token_max, min_shares, fee } => Tx::PoolAdd { from_pk: pk, token: token_arg(&token)?, vey_amount: parse_qvl(&vey)?, token_max, min_shares, fee: parse_qvl(&fee)?, nonce, sig: vec![] },
+        Cmd::PoolSwap { token, vey_in, amount, min_out, deadline, fee } => {
+            let amount_in = if vey_in { parse_qvl(&amount)? } else { amount.trim().parse::<u64>().map_err(|_| "--amount: token base units (whole number) when --vey-in false")? };
+            Tx::PoolSwap { from_pk: pk, token: token_arg(&token)?, vey_in, amount_in, min_out, deadline: deadline.ok_or("deadline missing")?, fee: parse_qvl(&fee)?, nonce, sig: vec![] }
         }
         _ => return Err("not a cross-chain command".into()),
     })
@@ -1663,6 +1739,18 @@ mod tests {
         d
     }
     const PW: &str = "correct horse battery staple";
+
+    #[test]
+    fn merge_plan_uses_the_input_limit_and_does_not_overshoot() {
+        // 126 coins -> ~32 with 4 inputs: 94 coins to remove, 3 per merge => 32 merges
+        let (txs4, _) = merge_plan(126, 32, 100, 4);
+        assert!((31..=34).contains(&txs4), "{txs4}");
+        // with 16 inputs one merge removes 15 coins => 7 merges
+        let (txs16, _) = merge_plan(126, 32, 100, 16);
+        assert!((6..=8).contains(&txs16), "{txs16}");
+        // already tidy: nothing to do
+        assert_eq!(merge_plan(32, 32, 100, 4).0, 0);
+    }
 
     #[test]
     fn keystore_roundtrip_default_params_and_wrong_password() {

@@ -51,6 +51,14 @@ pub struct WalletUi {
     to: String,
     amount: String,
     memo: String,
+    /// Label typed for "Save recipient".
+    book_label: String,
+    /// Recipient of the payment that is being confirmed or sent.
+    paying: String,
+    /// A payment is on its way: show the coins animation.
+    sending: bool,
+    /// Short "Sent!" animation after a successful payment.
+    sent_flash: Option<std::time::Instant>,
     unshield: String,
     treasury_amount: String,
     unshield_to: String,
@@ -171,6 +179,7 @@ impl App {
     /// A wallet command whose output is shown. `what` empty = read only, not noted in the history.
     pub fn run_action(&mut self, what: String, detail: String, args: Vec<String>) {
         self.wallet.output.clear();
+        self.wallet.sending = what == "send";
         self.run_wallet(move |e, f, p| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             let r = wallet(&e, &f, &p, &a);
@@ -185,6 +194,7 @@ impl App {
         let Some(rx) = &self.wallet.busy else { return };
         let Ok(msg) = rx.try_recv() else { return };
         self.wallet.busy = None;
+        self.wallet.sending = false;
         match msg {
             Msg::Unlocked(file, pass, Ok((out, address))) => {
                 self.wallet.address = address;
@@ -194,6 +204,11 @@ impl App {
             }
             Msg::Done(what, _, Ok(t)) => {
                 self.wallet.bal.stale();
+                if what == "send" {
+                    self.wallet.sent_flash = Some(std::time::Instant::now());
+                    let to = self.wallet.paying.clone();
+                    self.remember_recipient(&to);
+                }
                 if !what.is_empty() {
                     let last = t.trim().lines().last().unwrap_or("").to_string();
                     self.wallet.message = Some((true, format!("{}\n{last}", self.t("Sent to the network:", "Изпратено към мрежата:"))));
@@ -284,6 +299,78 @@ impl App {
     pub fn wallet_message(&self, ui: &mut egui::Ui) {
         if let Some((ok, m)) = &self.wallet.message {
             ui.add(egui::Label::new(RichText::new(m).color(if *ok { good() } else { bad() })).wrap());
+        }
+    }
+
+    /// Remember who was paid last (five newest, short name or address).
+    fn remember_recipient(&mut self, to: &str) {
+        let to = to.trim().to_string();
+        if to.is_empty() {
+            return;
+        }
+        self.s.recent_to.retain(|x| x != &to);
+        self.s.recent_to.insert(0, to);
+        self.s.recent_to.truncate(5);
+        self.env.save_settings(&self.s);
+    }
+
+    /// Address book above the recipient box: saved contacts, last recipients, "save this recipient".
+    fn book_ui(&mut self, ui: &mut egui::Ui, idle: bool) {
+        let prefix = self.env.address_prefix();
+        let usable = |a: &str| core::is_name(a) || a.starts_with(prefix);
+        let contacts: Vec<(String, String)> = self.s.contacts.iter().filter(|(_, a)| usable(a)).cloned().collect();
+        let recent: Vec<String> = self.s.recent_to.iter().filter(|a| usable(a) && !contacts.iter().any(|(_, c)| c == *a)).cloned().collect();
+        let (mut pick, mut remove, mut copy) = (None::<String>, None::<String>, None::<String>);
+        if !contacts.is_empty() {
+            ui.label(RichText::new(self.t("Contacts", "Контакти")).size(12.0).color(muted()));
+            ui.horizontal_wrapped(|ui| {
+                for (label, a) in &contacts {
+                    if button(ui, label, false, idle) {
+                        pick = Some(a.clone());
+                    }
+                    if ui.small_button("x").on_hover_text(self.t("Remove from contacts", "Махни от контактите")).clicked() {
+                        remove = Some(a.clone());
+                    }
+                }
+            });
+        }
+        if !recent.is_empty() {
+            ui.label(RichText::new(self.t("Recent recipients", "Последни получатели")).size(12.0).color(muted()));
+            ui.horizontal_wrapped(|ui| {
+                for a in &recent {
+                    if button(ui, &short(a), false, idle) {
+                        pick = Some(a.clone());
+                    }
+                    if ui.small_button("+").on_hover_text(self.t("Put it in the box, then give it a name and press Save recipient", "Сложи го в полето, дай му име и натисни Запази получателя")).clicked() {
+                        copy = Some(a.clone());
+                    }
+                }
+            });
+        }
+        let (name_hint, save_text) = (self.t("Name for this contact (like Anna)", "Име на контакта (например Ани)"), self.t("Save recipient", "Запази получателя"));
+        ui.horizontal(|ui| {
+            input(ui, &mut self.wallet.book_label, name_hint, 220.0);
+            let to = self.wallet.to.trim().to_string();
+            let valid = core::is_name(&to) || (to.starts_with(prefix) && to.len() > 100 && to.chars().all(|c| c.is_ascii_alphanumeric()));
+            if button(ui, save_text, false, !self.wallet.book_label.trim().is_empty() && valid) {
+                let label: String = self.wallet.book_label.trim().chars().take(24).collect();
+                self.s.contacts.retain(|(l, a)| a != &to && !l.eq_ignore_ascii_case(&label));
+                self.s.contacts.push((label, to));
+                self.s.contacts.sort_by_key(|(l, _)| l.to_lowercase());
+                self.s.contacts.truncate(40);
+                self.wallet.book_label.clear();
+                self.env.save_settings(&self.s);
+            }
+        });
+        if let Some(a) = pick {
+            self.wallet.to = a;
+        }
+        if let Some(a) = copy {
+            self.wallet.to = a;
+        }
+        if let Some(a) = remove {
+            self.s.contacts.retain(|(_, c)| c != &a);
+            self.env.save_settings(&self.s);
         }
     }
 
@@ -680,6 +767,7 @@ impl App {
         card(ui, |ui| {
             title(ui, self.t("Send privately (shielded)", "Изпрати скрито (shielded)"));
             let (a, b, c) = (self.t("Recipient address or short name (vey1@...)", "Адрес или кратко име на получателя (vey1@...)"), self.t("Amount in VEY", "Сума във VEY"), self.t("Note for the recipient (optional)", "Бележка до получателя (по желание)"));
+            self.book_ui(ui, idle);
             input(ui, &mut self.wallet.to, a, f32::INFINITY);
             ui.horizontal(|ui| {
                 input(ui, &mut self.wallet.amount, b, 200.0);
@@ -695,6 +783,7 @@ impl App {
             let ok = idle && (valid_amount(&self.wallet.amount) || self.wallet.amount.trim().eq_ignore_ascii_case("max")) && (named || full || account_id);
             if button(ui, self.t("Review and send", "Провери и изпрати"), true, ok) {
                 let (to, amount, memo) = (self.wallet.to.trim().to_string(), self.wallet.amount.trim().to_string(), self.wallet.memo.trim().to_string());
+                self.wallet.paying = to.clone();
                 if named {
                     // check the name against the chain first; the confirmation shows its safety code
                     self.run_wallet(move |e, f, _| {
@@ -705,6 +794,15 @@ impl App {
                     let detail = format!("{amount} VEY -> {}", short(&to));
                     let lines = vec![format!("{}: {amount} VEY", self.t("Amount", "Сума")), format!("{}: {}", self.t("To", "До"), short(&to)), format!("{}: 0.0001 VEY", self.t("Network fee", "Такса"))];
                     self.confirm_send(detail, lines, to, amount, memo);
+                }
+            }
+            if self.wallet.sending {
+                send_fx(ui, self.t("Sending your coins...", "Изпращам монетите..."), false);
+            } else if let Some(at) = self.wallet.sent_flash {
+                if at.elapsed().as_secs_f32() < 3.0 {
+                    send_fx(ui, self.t("Sent!", "Изпратено!"), true);
+                } else {
+                    self.wallet.sent_flash = None;
                 }
             }
         });
@@ -760,6 +858,50 @@ impl App {
     }
 }
 
+
+/// Small "coins fly from your wallet to the person" animation, drawn with the painter so it looks
+/// the same on every desktop system. `done` = the payment was accepted: the person hops and gets a check mark.
+fn send_fx(ui: &mut egui::Ui, text: &str, done: bool) {
+    use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Stroke};
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 76.0), egui::Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 14.0, Color32::from_rgba_unmultiplied(110, 100, 255, 28));
+    let t = ui.input(|i| i.time) as f32;
+    let wc = pos2(r.left() + 36.0, r.bottom() - 22.0);
+    let pulse = if done { 1.0 } else { 1.0 + 0.07 * (t * 8.0).sin().abs() };
+    p.rect_filled(Rect::from_center_size(wc, vec2(38.0, 28.0) * pulse), 7.0, Color32::from_rgb(122, 92, 255));
+    p.rect_filled(Rect::from_center_size(wc + vec2(11.0, 2.0), vec2(14.0, 10.0)), 3.0, Color32::from_rgb(201, 191, 255));
+    p.circle_filled(wc + vec2(13.0, 2.0), 2.0, Color32::from_rgb(91, 63, 214));
+    let hop = if done { (t * 9.0).sin().abs() * 10.0 } else { 0.0 };
+    let pc = pos2(r.right() - 36.0, r.bottom() - 8.0 - hop);
+    let blue = Color32::from_rgb(76, 141, 255);
+    p.rect_filled(Rect::from_min_max(pc + vec2(-16.0, -22.0), pc + vec2(16.0, 0.0)), egui::CornerRadius { nw: 16, ne: 16, sw: 2, se: 2 }, blue);
+    p.circle_filled(pc + vec2(0.0, -32.0), 9.0, blue);
+    p.circle_filled(pc + vec2(-3.5, -34.0), 1.4, Color32::WHITE);
+    p.circle_filled(pc + vec2(3.5, -34.0), 1.4, Color32::WHITE);
+    p.line_segment([pc + vec2(-4.0, -29.0), pc + vec2(0.0, -27.0)], Stroke::new(1.8_f32, Color32::WHITE));
+    p.line_segment([pc + vec2(0.0, -27.0), pc + vec2(4.0, -29.0)], Stroke::new(1.8_f32, Color32::WHITE));
+    if done {
+        let c = pc + vec2(16.0, -48.0);
+        p.circle_filled(c, 9.0, good());
+        p.line_segment([c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.5)], Stroke::new(2.0_f32, Color32::WHITE));
+        p.line_segment([c + vec2(-1.0, 3.5), c + vec2(4.5, -3.0)], Stroke::new(2.0_f32, Color32::WHITE));
+    } else {
+        let (from, to) = (wc.x + 30.0, pc.x - 28.0);
+        for k in 0..3 {
+            let ph = (t / 1.5 + k as f32 / 3.0).fract();
+            let x = from + (to - from) * ph;
+            let y = r.bottom() - 30.0 - 24.0 * (std::f32::consts::PI * ph).sin();
+            let a = (ph.min(1.0 - ph) * 8.0).min(1.0);
+            let gold = Color32::from_rgba_unmultiplied(245, 179, 1, (255.0 * a) as u8);
+            p.circle_filled(pos2(x, y), 9.0, gold);
+            p.circle_stroke(pos2(x, y), 9.0, Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(185, 122, 0, (255.0 * a) as u8)));
+            p.text(pos2(x, y), Align2::CENTER_CENTER, "V", FontId::proportional(11.0), Color32::from_rgba_unmultiplied(138, 90, 0, (255.0 * a) as u8));
+        }
+    }
+    p.text(pos2(r.center().x, r.top() + 11.0), Align2::CENTER_CENTER, text, FontId::proportional(12.5), muted());
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+}
 
 #[cfg(test)]
 mod wallet_ux_tests {
