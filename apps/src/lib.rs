@@ -1040,6 +1040,70 @@ pub fn wallet_rpc(env: &Env) -> (String, bool) {
 /// One wallet program at a time: the background balance refresh and a payment both write the wallet file.
 static WALLET_BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Process id of the quiet background tidying (0 = none runs). A payment the user starts must not
+/// wait minutes behind it (a tidy-up round can take 10+ minutes): it asks it to stop, and ends it
+/// if it does not stop in time. Everything merged so far stays merged (the wallet file is written
+/// piece by piece, each time through a temporary file).
+static BG_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Payments of the user that wait for the wallet right now.
+static URGENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How long a payment waits for the tidy-up to stop by itself before it is ended.
+const BG_GRACE: Duration = Duration::from_secs(20);
+
+fn bg_stop_file() -> PathBuf {
+    std::env::temp_dir().join(format!("veylon-merge-stop-{}", std::process::id()))
+}
+
+/// True while a payment of the user waits for the background tidy-up to stop.
+pub fn waiting_for_background() -> bool {
+    URGENT.load(std::sync::atomic::Ordering::Relaxed) > 0 && BG_PID.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
+fn end_background() {
+    let pid = BG_PID.load(std::sync::atomic::Ordering::Relaxed);
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = quiet("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// The wallet lock. A payment of the user (`urgent`) first asks the quiet tidy-up to stop and takes
+/// its place; every other command waits its turn behind such a payment.
+fn lock_wallet(urgent: bool) -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !urgent {
+        while URGENT.load(Relaxed) > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return WALLET_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    URGENT.fetch_add(1, Relaxed);
+    let started = Instant::now();
+    let mut asked = false;
+    let guard = loop {
+        match WALLET_BUSY.try_lock() {
+            Ok(g) => break g,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if !asked {
+                    asked = true;
+                    let _ = fs::write(bg_stop_file(), "stop");
+                }
+                if started.elapsed() > BG_GRACE {
+                    end_background();
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    };
+    let _ = fs::remove_file(bg_stop_file());
+    URGENT.fetch_sub(1, Relaxed);
+    guard
+}
+
 /// The wallet's amounts in the smallest unit (1 VEY = 1,000,000,000).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Funds {
@@ -1114,6 +1178,33 @@ mod funds_tests {
         assert!(Funds::parse("error: wrong password").is_none());
     }
 
+    /// The bug of 3.0.24: a payment waited behind the quiet background tidy-up (one round takes
+    /// minutes) and showed 0:00. Now the payment asks it to stop and goes first.
+    #[test]
+    fn a_payment_does_not_wait_for_the_background_tidy_up() {
+        let stop = bg_stop_file();
+        let _ = fs::remove_file(&stop);
+        // a "tidy-up" that holds the wallet for 60 s but ends as soon as it is asked to stop
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let bg = std::thread::spawn(move || {
+            let _g = lock_wallet(false);
+            held_tx.send(()).unwrap();
+            let t = Instant::now();
+            while !bg_stop_file().exists() && t.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        held_rx.recv().unwrap();
+        let t = Instant::now();
+        let g = lock_wallet(true);
+        assert!(t.elapsed() < Duration::from_secs(5), "the payment waited {:?}", t.elapsed());
+        assert!(!stop.exists(), "the stop request is cleared once the payment has the wallet");
+        // a refresh that comes later waits for the payment, not the other way round
+        drop(g);
+        bg.join().unwrap();
+        assert!(!waiting_for_background());
+    }
+
     #[test]
     fn reads_the_merge_counter_line() {
         let m = parse_merge("PROGRESS|120|1000|880|540|60|2").unwrap();
@@ -1137,7 +1228,16 @@ pub fn wallet_quiet(env: &Env, keystore: &Path, password: &str, args: &[&str]) -
 }
 
 fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], background: bool) -> Result<String, String> {
-    let _one = WALLET_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // The time shown to the user runs from the click, also while the payment waits for the wallet.
+    if !background {
+        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), String::new()));
+        *MERGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    let urgent = !background && !matches!(args.first(), Some(&"balance") | Some(&"address") | Some(&"account-id"));
+    let _one = lock_wallet(urgent);
+    if !background {
+        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), String::new()));
+    }
     if matches!(args.first(), Some(&"new") | Some(&"import")) {
         protect(env);
     }
@@ -1151,6 +1251,7 @@ fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], backgr
     // there is nobody to answer a prompt behind a window
     c.env("VEYLON_WALLET_NOPROMPT", "1");
     if background {
+        c.env("VEYLON_STOP_FILE", bg_stop_file());
         // all cores but one: quiet tidying must not freeze the computer, but it must not crawl either
         // (one thread made 150 merges take 20 minutes)
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
@@ -1158,11 +1259,18 @@ fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], backgr
     }
     // The output is read line by line while the program runs, so that a long payment (merging many
     // small coins takes many rounds) can show how far it is.
-    if !background {
-        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), String::new()));
-        *MERGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut child = match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if !background {
+                *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            return Err(format!("cannot run veylon-wallet: {e}"));
+        }
+    };
+    if background {
+        BG_PID.store(child.id(), std::sync::atomic::Ordering::Relaxed);
     }
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run veylon-wallet: {e}"))?;
     let reader = |r: Option<Box<dyn std::io::Read + Send>>, live: bool| {
         std::thread::spawn(move || {
             let mut text = String::new();
@@ -1189,6 +1297,9 @@ fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], backgr
     let out_t = reader(child.stdout.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>), !background);
     let err_t = reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>), false);
     let status = child.wait().map_err(|e| format!("cannot run veylon-wallet: {e}"));
+    if background {
+        BG_PID.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     let (so, se) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
     if !background {
         *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;

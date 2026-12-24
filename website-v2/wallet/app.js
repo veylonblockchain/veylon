@@ -554,6 +554,9 @@ async function send() {
   if (outboxBusy('s-err')) return;
   $('s-go').disabled = true; sendBar(5, 'Checking the network');
   try {
+    // The quiet background tidying stops by itself once Send is pressed (it checks the button between merges).
+    // Wait for the one merge that may still be signing, so that it cannot overwrite this payment's coin state.
+    for (let w = 0; tidyBusy && w < 300; w++) { sendBar(5, 'Finishing a background coin merge'); await new Promise(r => setTimeout(r, 200)); }
     await sync(); sendBar(15, 'Checking the recipient');
     const who = await recipient(typed); // a name is shown first and needs a second press
     if (!who) { sendBar(null); return; }

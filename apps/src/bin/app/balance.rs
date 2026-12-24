@@ -201,7 +201,8 @@ impl App {
         std::thread::spawn(move || {
             let keep = MERGE_TO.to_string();
             let done = wallet_quiet(&env, &file, &pass, &["consolidate", "--per-round", MERGE_ROUND, "--keep", &keep, "--rounds", "1"]);
-            let out = if done.is_ok() { wallet(&env, &file, &pass, &["balance"]).ok() } else { None };
+            // a payment of the user may be waiting: it goes first, the next refresh shows the new amount
+            let out = if done.is_ok() && !veylon_desktop::waiting_for_background() { wallet(&env, &file, &pass, &["balance"]).ok() } else { None };
             let _ = tx.send(out);
         });
         self.wallet.bal.merging = Some(rx);

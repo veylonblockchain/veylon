@@ -266,10 +266,23 @@ impl App {
                 ui.add(egui::Spinner::new());
                 title(ui, self.t("Working, please do not close the app", "Работя, не затваряй приложението"));
             });
-            hint(ui, self.t(
-                "A payment of many small coins first merges them in rounds, and each round waits for the network to confirm. This can take many minutes. Nothing is lost if you wait.",
-                "Плащане от много дребни монети първо ги слива на кръгове, а всеки кръг чака мрежата да потвърди. Може да отнеме много минути. Нищо не се губи, ако изчакаш.",
-            ));
+            let merging = veylon_desktop::merge_progress().is_some() || line.starts_with("plan:") || line.starts_with("round ");
+            if veylon_desktop::waiting_for_background() {
+                hint(ui, self.t(
+                    "Stopping the quiet coin tidy-up first, this takes a few seconds. Your payment starts right after. Nothing is lost.",
+                    "Първо спирам тихото сливане на дребни монети, това отнема няколко секунди. Плащането ти тръгва веднага след това. Нищо не се губи.",
+                ));
+            } else if merging {
+                hint(ui, self.t(
+                    "A payment of many small coins first merges them in rounds, and each round waits for the network to confirm. This can take many minutes. Nothing is lost if you wait.",
+                    "Плащане от много дребни монети първо ги слива на кръгове, а всеки кръг чака мрежата да потвърди. Може да отнеме много минути. Нищо не се губи, ако изчакаш.",
+                ));
+            } else {
+                hint(ui, self.t(
+                    "Making the private proof of your payment on this computer. It usually takes under a minute. Nothing is lost if you wait.",
+                    "Правя личното доказателство за плащането ти на този компютър. Обикновено отнема под минута. Нищо не се губи, ако изчакаш.",
+                ));
+            }
             if let Some(m) = veylon_desktop::merge_progress() {
                 let frac = if m.total == 0 { 0.0 } else { (m.done as f32 / m.total as f32).clamp(0.0, 1.0) };
                 ui.add(egui::ProgressBar::new(frac).show_percentage());
