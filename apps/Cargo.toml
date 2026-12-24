@@ -1,6 +1,6 @@
 [package]
 name = "veylon-desktop"
-version = "3.0.26"
+version = "3.0.27"
 edition = "2021"
 description = "Veylon desktop and console apps (Node, Miner, Node+Miner, Wallet)"
 
