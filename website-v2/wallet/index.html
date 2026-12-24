@@ -99,12 +99,13 @@
    <div class="bal-parts hidden" id="m-parts"><span title="Hidden coins: nobody can see the amount or who holds them. Normal sending uses these.">Private (hidden) <b id="m-priv"></b></span><span title="Open coins: anyone can see them on the explorer. Tokens, names and pools are paid from these; normal sending uses the private coins.">Public (visible) <b id="m-pub"></b></span></div>
    <div class="bal-foot"><span class="bal-gain" id="m-gain" role="status"></span><button type="button" class="bal-eye" id="m-hide">Hide amount</button></div>
    <div class="small mut" id="m-pend"></div>
+   <div class="small" id="m-coins" role="status" title="Your money is kept as separate coins. One payment can spend up to 16 of them (4 on old networks): this is the most you can send at once without waiting for coins to be merged. The wallet merges small coins by itself while it is open."></div>
    <div class="prog"><i id="m-prog"></i></div>
    <div class="row"><a class="btn" href="mine.html">Mine</a><button class="btn sec" id="m-refresh">Refresh</button><button class="btn sec" id="m-lock">Lock</button></div>
    <p class="small mut" id="m-idle" style="margin:8px 0 0"></p>
    <p class="notice err hidden" id="m-err" style="margin-top:12px"></p>
   </div>
-  <div class="tabs"><button data-t="receive" class="on">Receive</button><button data-t="send">Send</button><button data-t="dex">DEX</button><button data-t="launch">Launch</button><button data-t="files">Files</button><button data-t="purse">Offline</button><button data-t="l2">L2</button><button data-t="tokens">Tokens</button><button data-t="domains">.vey Domains</button><button data-t="coins">Get coins</button><button data-t="settings">Settings</button></div>
+  <div class="tabs"><button data-t="receive" class="on">Receive</button><button data-t="send">Send</button><button data-t="dex">DEX</button><button data-t="files">Files</button><button data-t="purse">Offline</button><button data-t="l2">L2</button><button data-t="tokens">Tokens</button><button data-t="domains">.vey Domains</button><button data-t="coins">Get coins</button><button data-t="settings">Settings</button></div>
   <div class="pane on" id="t-receive">
    <div class="card" id="h-box" style="padding:14px;margin-bottom:14px">
     <b>Your short name</b>
@@ -226,10 +227,10 @@
     <div class="card dx-card"><b>1. Where does the token live?</b>
      <select id="ln-where" style="margin-top:8px"><option value="l1">L1 native token (VRC-1), works today</option><option value="l2" disabled>L2 token: design, not available</option></select>
      <table class="small" style="margin-top:10px"><tr><th></th><th>L1 (VRC-1)</th><th>L2 (design)</th></tr>
-      <tr><td>Trading on the DEX</td><td>direct, pool on L1</td><td>must exit to L1 first, or an L2 pool (not designed)</td></tr>
+      <tr><td>Trading on the DEX</td><td>direct, pool on L1</td><td>must exit to L1 first, or an L2 pool (designed in QIP-0040, not live)</td></tr>
       <tr><td>Cost of a transfer</td><td>the network fee</td><td>near zero (shared anchor)</td></tr>
       <tr><td>Trust</td><td>L1 rules only</td><td>operators must publish data</td></tr>
-      <tr><td>Status</td><td>live on the testnet</td><td>no L2 token code yet (QIP-0031 D8)</td></tr></table>
+      <tr><td>Status</td><td>live on the testnet</td><td>designed and tested as a module (QIP-0040), not live on any network</td></tr></table>
      <p class="small mut" style="margin:8px 0 0">A token created on L1 stays on L1. L2 tokens cannot be created yet, so this choice is shown but locked.</p></div>
     <div class="card dx-card" style="margin-top:12px"><b>2. Create the token</b>
      <div class="row"><div style="flex:1;min-width:110px"><label>Symbol</label><input id="ln-sym" maxlength="12" placeholder="MYT" autocomplete="off"></div><div style="flex:2;min-width:150px"><label>Name</label><input id="ln-name" maxlength="40" placeholder="My Token" autocomplete="off"></div></div>

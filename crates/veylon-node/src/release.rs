@@ -1,6 +1,7 @@
 //! Signed releases + update check. Release artefacts are listed in SHA256SUMS, which is signed
 //! with the project's ML-DSA-65 release key (post-quantum). The node only *checks* for updates
-//! and tells the operator; it never downloads or installs anything by itself (no remote control).
+//! and tells the operator. Installing is `selfupdate.rs` (mainnet, on by default, `auto_update = false` or
+//! QV_NO_AUTO_UPDATE=1 turns it off): only a release signed by this key, with the signed SHA-256, ever installs.
 use veylon_crypto::agility::{verify_any, AlgId};
 use veylon_crypto::hash::to_hex;
 use veylon_crypto::mldsa::SigningKey;
@@ -117,7 +118,7 @@ pub fn verify_manifest(m: &Manifest, pk_hex: &str) -> bool {
 
 /// Comparable version key: numeric core, then pre-release rank (alpha 1 < beta 2 < rc 3 < final 9)
 /// and its number, so 2.0.0-beta.1 < 2.0.0-rc.1 < 2.0.0 < 2.0.1.
-fn parse_ver(v: &str) -> Vec<u64> {
+pub(crate) fn parse_ver(v: &str) -> Vec<u64> {
     let v = v.trim_start_matches('v');
     let (core, pre) = v.split_once('-').unwrap_or((v, ""));
     let mut k: Vec<u64> = core.split('.').map(|x| x.parse().unwrap_or(0)).collect();
@@ -147,7 +148,7 @@ pub fn update_check(urls: &[String]) -> Result<String, String> {
                     continue;
                 }
                 return Ok(if parse_ver(&m.version) > parse_ver(current) {
-                    format!("UPDATE AVAILABLE: {} (you run {current}). Signed manifest from {u}. Download from the website and verify SHA256SUMS; nothing is installed automatically.", m.version)
+                    format!("UPDATE AVAILABLE: {} (you run {current}). Signed manifest from {u}. A mainnet node installs it by itself (auto_update); otherwise download it from the website and verify SHA256SUMS.", m.version)
                 } else {
                     format!("up to date ({current}; latest signed release {})", m.version)
                 });

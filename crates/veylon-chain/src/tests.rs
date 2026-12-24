@@ -1443,3 +1443,19 @@ fn reorg_guard_depth_sweep_and_late_joiner() {
     assert_eq!(late.c.tip(), a.c.tip());
     assert_eq!(late.c.guard_held, 0);
 }
+
+#[test]
+fn a_block_template_never_outgrows_one_peer_message() {
+    // a shielded transaction is ~165 KB on the wire: the 23rd fits, the 24th does not
+    let tx = 165_500usize;
+    let mut used = 0usize;
+    let mut n = 0;
+    while fits_peer_message(used, tx) {
+        used += tx;
+        n += 1;
+    }
+    assert_eq!(n, 23);
+    assert!(used + 256 * 1024 <= 4 * 1024 * 1024, "keeps room for the envelope and the coinbase");
+    assert!(!fits_peer_message(usize::MAX, 1));
+    assert!(fits_peer_message(0, 1_000));
+}

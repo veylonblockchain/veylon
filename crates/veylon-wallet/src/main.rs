@@ -751,6 +751,14 @@ fn sync_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
 /// to wait for (a node accepts 1 500 requests per 10 seconds from one source).
 const AUTO_PER_ROUND: usize = 100;
 
+/// Merge transactions proved and sent as one piece. A merge is ~165 KB on the wire and a block can
+/// carry about 4 MiB, i.e. ~23 of them: a piece of 24 fills one block.
+const PIECE: usize = 24;
+
+/// The most merge transactions one round may hold (`--per-round`). 200 merges are ~33 MB for the
+/// waiting list of every node and ~9 blocks: more would only queue behind the block size.
+const MAX_PER_ROUND: usize = 200;
+
 /// 0 = merge until done; otherwise stop after this many rounds (`consolidate --rounds`).
 static ROUND_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -827,21 +835,30 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         let before = w.free_notes();
         // Do not merge more than needed to reach `keep` (a tidy-up should not overshoot and waste fees).
         let this_round = if keep > 0 { per_round.min(before.saturating_sub(keep).div_ceil(cap.max(2) - 1).max(1)) } else { per_round };
-        let txs = w.build_merge_round(fee, this_round)?;
+        // Proofs are made in pieces of about one block (a block carries ~23 merges); each piece is sent
+        // the moment it is ready, so the network confirms it while the next piece is still being proved.
+        let mut txs: Vec<veylon_types::Tx> = vec![];
+        let mut hashes = vec![];
+        while txs.len() < this_round {
+            let part = w.build_merge_round(fee, PIECE.min(this_round - txs.len()))?;
+            if part.is_empty() {
+                break;
+            }
+            for tx in &part {
+                hashes.push(submit(rpc, tx)?);
+                w.mark_pending(tx);
+            }
+            save(path, w)?;
+            txs.extend(part);
+            // The counter moves as soon as the merges are sent, not only after the network confirmed them.
+            let sent_left = before.saturating_sub(txs.len() * (cap.max(2) - 1));
+            print_progress(total_notes, sent_left, keep, per_round, cap, rounds_done, started.elapsed().as_secs(), round);
+        }
         if txs.is_empty() {
             break;
         }
-        println!("round {round}: sending {} merge transaction(s), waiting for the network ({} free notes now, {} s so far)", txs.len(), before, started.elapsed().as_secs());
-        let mut hashes = vec![];
-        for tx in &txs {
-            hashes.push(submit(rpc, tx)?);
-            w.mark_pending(tx);
-        }
-        save(path, w)?;
+        println!("round {round}: sent {} merge transaction(s), waiting for the network ({} free notes now, {} s so far)", txs.len(), before, started.elapsed().as_secs());
         sent += txs.len();
-        // The counter moves as soon as the merges are sent, not only after the network confirmed them.
-        let sent_left = before.saturating_sub(txs.len() * (cap.max(2) - 1));
-        print_progress(total_notes, sent_left, keep, per_round, cap, rounds_done, started.elapsed().as_secs(), round);
         for h in &hashes {
             wait_tx(rpc, h)?;
         }
@@ -1183,6 +1200,9 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("shielded spendable : {}", fmt_qvl(b.spendable));
             println!("shielded pending   : {}", fmt_qvl(b.pending));
             println!("unspent notes      : {}", b.unspent_notes);
+            // what one payment can move right now (the largest coins it may spend, minus the usual fee): no merging needed
+            println!("instant send max   : {}", fmt_qvl(w.payable().saturating_sub(100_000)));
+            println!("coins per payment  : {}", w.input_cap());
             let a = account(rpc, &w)?;
             println!("transparent balance: {} (public balance: mining rewards taken with --public-payout, or any network where shielded txs are disabled; send it with `send --public`)", fmt_qvl(a["available"].as_u64().unwrap_or(0)));
             if a["exists"].as_bool().unwrap_or(false) {
@@ -1211,7 +1231,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 Some(t) => Some(parse_qvl(&t)?),
                 None => None,
             };
-            consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, need, keep.max(1), per_round.clamp(1, 100))?;
+            consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, need, keep.max(1), per_round.clamp(1, MAX_PER_ROUND))?;
             let b = w.balance();
             println!("done: {} free note(s), spendable {}, one payment can move {}", w.free_notes(), fmt_qvl(b.spendable), fmt_qvl(w.payable()));
         }

@@ -17,6 +17,7 @@ define_windows_service!(ffi_service_main, service_main);
 
 pub fn run(dir: Option<PathBuf>) -> Result<(), String> {
     let _ = DIR.set(dir);
+    crate::selfupdate::AS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
     service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| format!("not started by the Windows service manager: {e}"))
 }
 

@@ -510,5 +510,9 @@ fn merkle_root(leaves: &[H256]) -> H256 {
     level[0]
 }
 
+pub mod engine;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod engine_tests;

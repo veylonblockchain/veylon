@@ -268,6 +268,7 @@ pub fn init(network: &str, dir: Option<PathBuf>, name: Option<String>, genesis: 
         pool: None,
         checkpoints: vec![],
         update_check: true,
+        auto_update: true,
         storage: Some(crate::holo::HoloConfig::default()),
         storage_mode: None,
         prune_keep_blocks: None,

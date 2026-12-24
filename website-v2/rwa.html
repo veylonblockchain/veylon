@@ -2,7 +2,7 @@
 <title>RWA (preview): Veylon Blockchain</title><meta name="description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="RWA (preview): Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.23"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<link rel="stylesheet" href="./assets/site.css?v=3.0.24"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
 <main class="wrap">
 
 <div class="hero"><h1>RWA tokenization <span class="pill prev">PREVIEW</span></h1><p>Tokenise a real-world asset with issuer data, a document hash, transfer restrictions, freeze and redemption: VRC-4. This is a <b>testnet preview</b>: the form produces the VRC-4 descriptor and its BLAKE3 commitment; the on-chain VRC-4 module is specified but <b>not activated</b> yet (it will go live through a QIP and 90% miner signalling).</p></div>
@@ -22,7 +22,7 @@
 <h3 style="margin-top:12px">VRC-4 descriptor</h3><pre id="out"></pre></div></div></section>
 
 </main>
-<script src="./assets/site.js?v=3.0.23" data-root="./" data-net="mainnet"></script>
+<script src="./assets/site.js?v=3.0.24" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('rwa.html'); veyFooter();</script>
 <script>const q = id => document.getElementById(id);
 function upd() { q('out').textContent = JSON.stringify({standard: 'VRC-4', version: 1, network: 'testnet-v3', name: q('a-name').value, symbol: q('a-sym').value.toUpperCase(), units: +q('a-units').value, issuer: q('a-iss').value, jurisdiction: q('a-jur').value, document_sha256: q('a-hash').value || null,

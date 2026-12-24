@@ -1048,6 +1048,10 @@ pub struct Funds {
     pub public: u64,
     /// How many separate coins the shielded amount is made of (one payment can spend 4).
     pub notes: u64,
+    /// The most one payment can move right now without merging (0 = not reported by an older wallet program).
+    pub instant: u64,
+    /// How many coins one payment can spend (4 or 16; 0 = not reported).
+    pub per_payment: u64,
 }
 
 impl Funds {
@@ -1060,7 +1064,9 @@ impl Funds {
     pub fn parse(output: &str) -> Option<Funds> {
         let get = |k: &str| field(output, k).and_then(|v| parse_vey(v.split('(').next()?));
         let notes = field(output, "unspent notes").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        Some(Funds { spendable: get("shielded spendable")?, pending: get("shielded pending")?, public: get("transparent balance")?, notes })
+        let instant = get("instant send max").unwrap_or(0);
+        let per_payment = field(output, "coins per payment").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        Some(Funds { spendable: get("shielded spendable")?, pending: get("shielded pending")?, public: get("transparent balance")?, notes, instant, per_payment })
     }
 }
 
@@ -1096,7 +1102,10 @@ mod funds_tests {
     fn reads_wallet_output() {
         let out = "synced to height 7\nshielded spendable : 7,971.359711495 VEY\nshielded pending   : 20 VEY\nunspent notes      : 3\ntransparent balance: 0.5 VEY (mining rewards on networks where shielded txs are disabled)\n";
         let f = Funds::parse(out).unwrap();
-        assert_eq!(f, Funds { spendable: 7_971_359_711_495, pending: 20_000_000_000, public: 500_000_000, notes: 3 });
+        assert_eq!(f, Funds { spendable: 7_971_359_711_495, pending: 20_000_000_000, public: 500_000_000, notes: 3, instant: 0, per_payment: 0 });
+        let live = format!("{out}instant send max   : 47.5 VEY\ncoins per payment  : 16\n");
+        let g = Funds::parse(&live).unwrap();
+        assert_eq!((g.instant, g.per_payment), (47_500_000_000, 16));
         assert_eq!(Funds::parse("shielded spendable : 1 VEY\nshielded pending   : 0 VEY\ntransparent balance: 0 VEY\n").map(|f| f.notes), Some(0));
         assert_eq!(f.total(), 7_971_859_711_495);
         assert_eq!(split_vey(f.total()), ("7,971".into(), ".859711495".into()));
@@ -1121,7 +1130,7 @@ pub fn wallet(env: &Env, keystore: &Path, password: &str, args: &[&str]) -> Resu
     wallet_with(env, keystore, password, args, false)
 }
 
-/// Same, but for work that must stay out of the way: one proving thread only, and it does not
+/// Same, but for work that must stay out of the way: all cores but one for proving, and it does not
 /// touch the progress shown for the payment the user started.
 pub fn wallet_quiet(env: &Env, keystore: &Path, password: &str, args: &[&str]) -> Result<String, String> {
     wallet_with(env, keystore, password, args, true)
@@ -1142,7 +1151,10 @@ fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], backgr
     // there is nobody to answer a prompt behind a window
     c.env("VEYLON_WALLET_NOPROMPT", "1");
     if background {
-        c.env("VEYLON_PROVE_THREADS", "1");
+        // all cores but one: quiet tidying must not freeze the computer, but it must not crawl either
+        // (one thread made 150 merges take 20 minutes)
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        c.env("VEYLON_PROVE_THREADS", cores.saturating_sub(1).clamp(1, 16).to_string());
     }
     // The output is read line by line while the program runs, so that a long payment (merging many
     // small coins takes many rounds) can show how far it is.

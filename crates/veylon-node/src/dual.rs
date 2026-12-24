@@ -156,6 +156,7 @@ fn spawn_companion(cfg: &PowConfig, node_dir: &Path) -> Result<Option<Child>, St
     let mut other = PowConfig::load(&toml_path)?;
     other.hold_both_chains = false;
     other.update_check = false;
+    other.auto_update = false;
     other.mining.enabled = false;
     // a test chain lives only if nodes make its blocks: one thread, only while there is work
     if test && cfg.storage_mode.as_deref() != Some("light") && std::env::var("QV_TEST_MINE").map(|v| v != "0").unwrap_or(true) {
