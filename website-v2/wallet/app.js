@@ -228,8 +228,25 @@ async function syncNode() {
       await persist(); // keep the progress if the app is closed during a long sync
     }
     try { if (W.release_stale_pending) W.release_stale_pending(60n); } catch (_) {} // a lost payment must not lock coins for ever
+    await prepareFast();
     await publicBalance();
     render(); await persist();
+}
+// One-time work after the update: the wallet builds a table of the note tree, so that a payment finds the proof path of each coin
+// at once instead of walking over every note on the chain (that walk took minutes on a phone). In small steps with a progress line.
+async function prepareFast() {
+  if (!W || !W.prepare_paths) return;
+  let first = true;
+  for (let i = 0; i < 100000; i++) {
+    if (W.prepare_paths(1000)) break;
+    if (first) { first = false; await persist(); }
+    const [d, nd] = String(W.paths_progress()).split('/').map(Number);
+    const pct = nd ? Math.min(99, Math.round(100 * d / nd)) : 99;
+    $('m-prog').style.width = pct + '%';
+    $('m-sync').textContent = `Preparing fast payments (one time): ${pct}%. Keep this page open.`;
+    await new Promise(r => setTimeout(r, 0));
+  }
+  $('m-sync').textContent = `synced ${W.synced_height()}`;
 }
 // ---------- the balance card ----------
 // The amount is the private coins plus the transparent account. PEAK is the most this session has owned
@@ -375,16 +392,25 @@ function swCall(msg) {
   }
   return new Promise((res, rej) => { const id = ++swId; swWait.set(id, {res, rej}); SW.postMessage({...msg, id}); });
 }
+// Stops a signature that is running in the worker (nothing was sent yet, so nothing is lost): the payment the user just
+// pressed must not wait behind a background merge.
+function swCancel() {
+  if (!SW) return;
+  try { SW.terminate(); } catch (_) {}
+  SW = null;
+  for (const r of swWait.values()) r.rej(new Error('cancelled'));
+  swWait.clear();
+}
 const netName = () => DEV ? 'testnet' : VEY.testchain ? 'devnet' : 'mainnet';
-async function signMerge(to, amount, fee) {
+async function signMerge(to, amount, fee, memo) {
   const h = String(W.synced_height());
   try {
-    const r = await swCall({network: netName(), addr: W.address(), seed: W.seed(), state: W.export_state(), to, amount, fee});
+    const r = await swCall({network: netName(), addr: W.address(), seed: W.seed(), state: W.export_state(), to, amount, fee, memo: memo || ''});
     if (String(W.synced_height()) !== h) throw new Error('wallet changed');
     return r;
   } catch (e) {
-    if (String(W.synced_height()) !== h) throw e;
-    return {tx: W.build_send(to, amount, fee, ''), state: null}; // fallback: sign on the page
+    if (String(W.synced_height()) !== h || (e && e.message === 'cancelled')) throw e;
+    return {tx: W.build_send(to, amount, fee, memo || ''), state: null}; // fallback: sign on the page
   }
 }
 // Merge small coins into bigger ones (self-payments, normal fee each). Stops when one payment can already move
@@ -451,8 +477,8 @@ async function autoTidy() {
     }
     if (!saved) await persist(); // once per round: saving encrypts the whole wallet, which is the slow part on a phone
   } catch (e) {
-    try { W.clear_pending(); } catch (_) {}
-    note('Automatic tidying paused: ' + (e.message || e));
+    if (e && e.message === 'cancelled') { note('Tidying paused for your payment.'); }
+    else { try { W.clear_pending(); } catch (_) {} note('Automatic tidying paused: ' + (e.message || e)); }
   } finally { tidyBusy = false; }
 }
 function startAutoTidy() { setInterval(() => { autoTidy().catch(() => {}); }, TIDY_EVERY_MS); }
@@ -556,7 +582,9 @@ async function send() {
   try {
     // The quiet background tidying stops by itself once Send is pressed (it checks the button between merges).
     // Wait for the one merge that may still be signing, so that it cannot overwrite this payment's coin state.
-    for (let w = 0; tidyBusy && w < 300; w++) { sendBar(5, 'Finishing a background coin merge'); await new Promise(r => setTimeout(r, 200)); }
+    // A merge that is only being signed is stopped at once (nothing was sent); one that is already being sent ends in a moment.
+    if (tidyBusy) { sendBar(5, 'Stopping the background coin merge'); swCancel(); }
+    for (let w = 0; tidyBusy && w < 100; w++) { await new Promise(r => setTimeout(r, 100)); }
     await sync(); sendBar(15, 'Checking the recipient');
     const who = await recipient(typed); // a name is shown first and needs a second press
     if (!who) { sendBar(null); return; }
@@ -582,7 +610,16 @@ async function send() {
       amt = fromBase(most); $('s-amt').value = amt;
     }
     await new Promise(r => setTimeout(r, 30));
-    const tx = W.build_send(to, amt, fee, ($('s-memo').value || '')); sendBar(80, 'Broadcasting');
+    // The proof is computed in the background worker, so the page stays alive; the seconds are counted so it never looks stuck.
+    const t0 = Date.now(), tick = setInterval(() => {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      $('s-go').textContent = `Signing (post-quantum)... ${sec} s`;
+      sendBar(Math.min(75, 30 + sec), `Signing, ${sec} s. Keep this page open.`);
+    }, 1000);
+    let signed;
+    try { signed = await signMerge(to, amt, fee, ($('s-memo').value || '')); } finally { clearInterval(tick); }
+    const tx = signed.tx; if (signed.state) W.import_state(signed.state);
+    sendBar(80, 'Broadcasting');
     $('s-go').textContent = 'Broadcasting...';
     let r;
     try { r = await veyPost('/api/submit', tx); }

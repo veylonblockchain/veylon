@@ -8,7 +8,10 @@
   "use strict";
 
   const VAULT_KEY_STORAGE = "veilos.vault.passphrase.v1";
-  const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MiB decoded limit enforced by veylon-node
+  // The node takes at most 8 MiB per request on the nodes that run today, and a file grows by one third when it is
+  // packed for sending, so a file above about 5.5 MiB is refused by the node and the phone only says "Load failed".
+  // The page says it before it starts. (A node of the newest version takes up to 25 MiB; the limit moves when those run.)
+  const MAX_FILE_BYTES = 5.5 * 1024 * 1024;
 
   const $ = (id) => document.getElementById(id);
 
@@ -214,7 +217,7 @@
     if (!file) return null;
     const quiet = !!(opts && opts.silent);
     if (file.size > MAX_FILE_BYTES) {
-      showToast(file.name + " exceeds 25 MiB per-file holographic cap.", "err");
+      showToast(file.name + " is " + formatBytes(file.size) + ". The nodes accept up to about 5.5 MB per file for now, so photos and short clips fit, long videos do not yet.", "err");
       return null;
     }
     const net = getNet();
@@ -314,7 +317,8 @@
         await encryptAndUploadFile(arr[i]);
       } catch (err) {
         setProgress(false);
-        showToast("Upload failed for " + arr[i].name + ": " + (err.message || err), "err");
+        const why = String(err && err.message || err);
+        showToast("Upload failed for " + arr[i].name + ": " + (/load failed|failed to fetch|network|abort/i.test(why) ? "the node did not answer (the file may be too big for it, or the connection dropped). Try again, or a smaller file." : why), "err");
       }
     }
   }
@@ -423,6 +427,13 @@
       if (!res || !res.ok) {
         throw new Error((res && res.error) || "Delete failed");
       }
+      try { // a file that is deleted must not stay open through an old share link
+        const sh = sharesLoad();
+        if (sh[meta.id]) {
+          await meshApi("/api/veilos/blob/" + encodeURIComponent(sh[meta.id].id) + "?owner=" + encodeURIComponent(hstate.ownerId), { timeoutMs: 15000, init: { method: "DELETE" } });
+          delete sh[meta.id]; sharesSave(sh);
+        }
+      } catch (_) {}
       const cached = hstate.ramUrls.get(meta.id);
       if (cached && cached.url) {
         try { URL.revokeObjectURL(cached.url); } catch (_) {}
@@ -439,16 +450,91 @@
     }
   }
 
-  function shareBlobItem(meta) {
-    const net = getNet();
-    const summary = ["Veylon VeilOS Holographic File (" + net + ")", "File: " + meta.filename, "Size: " + formatBytes(meta.size_bytes), "Blob ID: " + meta.id, "80B L1 Anchor: 0x" + meta.anchor_hash].join("\n");
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(summary).then(
-        () => showToast("Copied holographic anchor & share details for " + meta.filename, "ok"),
-        () => showToast("Anchor: 0x" + String(meta.anchor_hash || "").slice(0, 20) + "...", "ok")
-      );
-    } else {
-      showToast("Anchor: 0x" + String(meta.anchor_hash || "").slice(0, 20) + "...", "ok");
+  // ---- Share: a private link. The file is copied once, encrypted with a fresh random key that lives only in the link
+  // (after the # sign, which is never sent to a server). Your own vault key is never shared, so your other files stay private.
+  const SHARE_PREFIX = ".veilos-share-";
+  function sharesLoad() { try { return JSON.parse(localStorage.getItem("veilos-shares:" + getNet()) || "{}") || {}; } catch (_) { return {}; } }
+  function sharesSave(m) { try { localStorage.setItem("veilos-shares:" + getNet(), JSON.stringify(m)); } catch (_) {} }
+  function shareLink(blobId, keyHex) {
+    const u = new URL("share.html", location.href);
+    u.search = "?n=" + getNet() + "&b=" + encodeURIComponent(blobId);
+    u.hash = "k=" + keyHex;
+    return u.href;
+  }
+  function closeShareBox() { const o = document.getElementById("veilos-share-box"); if (o) o.remove(); }
+  function showShareBox(meta, link, rec) {
+    closeShareBox();
+    const o = document.createElement("div");
+    o.id = "veilos-share-box";
+    o.style.cssText = "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px";
+    const c = document.createElement("div");
+    c.style.cssText = "background:#10201b;border:1px solid #2e5a4a;border-radius:16px;padding:18px;max-width:520px;width:100%;color:#e8f3ee;font:15px system-ui,sans-serif";
+    const h = document.createElement("div"); h.style.cssText = "font-weight:700;font-size:17px;margin-bottom:6px"; h.textContent = "Link for " + meta.filename;
+    const p = document.createElement("div"); p.style.cssText = "color:#9bb5aa;font-size:13px;margin-bottom:10px"; p.textContent = "Anyone with this whole link can open the file. It is encrypted; the key is inside the link.";
+    const inp = document.createElement("input"); inp.readOnly = true; inp.value = link; inp.style.cssText = "width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #2e5a4a;background:#0b1512;color:#e8f3ee;font:13px monospace";
+    inp.addEventListener("focus", () => inp.select());
+    const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:12px";
+    const mk = (t, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm"; b.textContent = t; b.addEventListener("click", fn); row.appendChild(b); return b; };
+    mk("Copy link", async () => {
+      try { await navigator.clipboard.writeText(link); showToast("Link copied", "ok"); }
+      catch (_) { inp.focus(); inp.select(); showToast("Press and hold the link, then Copy", ""); }
+    });
+    if (navigator.share) mk("Send...", () => { navigator.share({ title: meta.filename, url: link }).catch(() => {}); });
+    mk("Stop sharing", async () => {
+      try {
+        await meshApi("/api/veilos/blob/" + encodeURIComponent(rec.id) + "?owner=" + encodeURIComponent(hstate.ownerId), { timeoutMs: 15000, init: { method: "DELETE" } });
+        const m = sharesLoad(); delete m[meta.id]; sharesSave(m);
+        hstate.blobs = hstate.blobs.filter((x) => x.id !== rec.id);
+        showToast("Sharing stopped. The old link no longer works.", "ok"); closeShareBox();
+      } catch (err) { showToast("Could not stop sharing: " + (err.message || err), "err"); }
+    });
+    mk("Close", closeShareBox);
+    c.appendChild(h); c.appendChild(p); c.appendChild(inp); c.appendChild(row); o.appendChild(c);
+    o.addEventListener("click", (e) => { if (e.target === o) closeShareBox(); });
+    document.body.appendChild(o);
+    inp.focus(); inp.select();
+  }
+
+  async function shareBlobItem(meta) {
+    const shares = sharesLoad();
+    if (shares[meta.id] && shares[meta.id].link) { showShareBox(meta, shares[meta.id].link, shares[meta.id]); return; }
+    try {
+      setProgress(true, "Making a private link for " + meta.filename + "...", 30);
+      const entry = await fetchAndDecryptBlob(meta);
+      const plainBuf = await entry.blob.arrayBuffer();
+      const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+      const keyHex = toHex(await crypto.subtle.exportKey("raw", key));
+      const iv = new Uint8Array(12); crypto.getRandomValues(iv);
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, plainBuf);
+      setProgress(true, "Uploading the shared copy...", 70);
+      const res = await meshApi("/api/veilos/blob", {
+        timeoutMs: 60000,
+        init: {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            owner_id: hstate.ownerId,
+            filename: SHARE_PREFIX + meta.filename,
+            mime_type: meta.mime_type || "application/octet-stream",
+            size_bytes: meta.size_bytes,
+            kind: meta.kind || "document",
+            anchor_hash: meta.anchor_hash,
+            iv_hex: toHex(iv),
+            ciphertext_b64: bytesToBase64(new Uint8Array(cipherBuf)),
+            shard_count: meta.shard_count || 4
+          })
+        }
+      });
+      if (!res || !res.ok || !res.id) throw new Error((res && res.error) || "the node refused the shared copy");
+      const link = shareLink(res.id, keyHex);
+      const rec = { id: res.id, link: link, at: Date.now() };
+      const m = sharesLoad(); m[meta.id] = rec; sharesSave(m);
+      setProgress(false);
+      showShareBox(meta, link, rec);
+    } catch (err) {
+      setProgress(false);
+      const why = String(err && err.message || err);
+      showToast("Could not make a link: " + (/load failed|failed to fetch|network|abort/i.test(why) ? "the node did not answer. Try again." : why), "err");
     }
   }
 

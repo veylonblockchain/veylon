@@ -206,6 +206,16 @@ impl Wallet {
         }
     }
 
+    /// Build the fast-path cache of the note tree (`CommitmentTree::prepare`): at most `budget` hashes per call, true when
+    /// complete. Without it a Merkle path costs one hash per note of the whole chain (16 s on mainnet's 62 906 notes).
+    pub fn prepare_paths(&mut self, budget: usize) -> bool {
+        self.data.tree.prepare(budget)
+    }
+    /// (hashes done, hashes needed) of the cache, for a progress bar.
+    pub fn paths_progress(&self) -> (usize, usize) {
+        self.data.tree.cache_progress()
+    }
+
     /// What one transaction can pay right now: the sum of the largest notes it may spend (input_cap), pending ones excluded.
     pub fn payable(&self) -> u64 {
         let mut v: Vec<u64> = self.data.notes.iter().filter(|n| !n.spent && !n.pending && n.note.value > 0).map(|n| n.note.value).collect();

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Shared file · Veylon VeilOS</title>
+<style>
+body{margin:0;background:#0b1512;color:#e8f3ee;font:16px system-ui,sans-serif;display:flex;justify-content:center}
+main{width:100%;max-width:720px;padding:20px;box-sizing:border-box}
+h1{font-size:20px;margin:0 0 4px}
+.mut{color:#9bb5aa;font-size:14px}
+.box{margin-top:16px;border:1px solid #28483c;border-radius:14px;padding:14px;background:#10201b}
+img,video{max-width:100%;border-radius:10px;display:block;margin:0 auto}
+audio{width:100%}
+a.btn{display:inline-block;margin-top:12px;padding:12px 18px;border-radius:12px;background:#27c48a;color:#06241a;font-weight:700;text-decoration:none}
+.err{color:#ff9d9d}
+</style></head><body><main>
+<h1 id="t">Shared file</h1>
+<div class="mut" id="m">Opening and decrypting on this device...</div>
+<div class="box" id="v" hidden></div>
+<p class="mut">The file is encrypted. The key is in the part of the link after the # sign, which your browser never sends to any server. Whoever has the full link can open the file.</p>
+<script src="../assets/veylon-mesh.js"></script>
+<script src="share.js"></script>
+</main></body></html>

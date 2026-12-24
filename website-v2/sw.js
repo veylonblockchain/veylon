@@ -2,7 +2,7 @@
 // Images are cache-first. Pages, code and the node list are network-first (cache only as fallback),
 // so a fix reaches you at once. Live chain data comes from other origins or /api/ and is never cached,
 // and nothing outside SHELL is ever stored. Keys and passwords never pass through here.
-const CACHE = 'veylon-v3.0.25';
+const CACHE = 'veylon-v3.0.26';
 const SHELL = ['./', './index.html', './home.html', './download.html', './explorer.html', './market.html', './tools.html', './storage.html', './operators.html', './compare.html', './technology.html', './whitepaper.html', './docs.html', './forge.html', './review.html', './roadmap.html', './roadmap.json', './ai-review.json', './manifest.webmanifest',
   './network.json', './seedlist-mainnet.json', './assets/site.css', './assets/site.js', './assets/veylon-mesh.js', './assets/transparency.js', './assets/market.js', './assets/tools.js', './assets/install.js', './assets/splash.css', './assets/splash.js',
   './assets/explorer.css', './assets/explorer.js', './assets/explorer-net.js', './assets/explorer-viz.js',

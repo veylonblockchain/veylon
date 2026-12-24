@@ -69,6 +69,46 @@ pub struct CommitmentTree {
     /// cache derived from `leaves`, never stored
     #[serde(skip)]
     frontier: Frontier,
+    /// Wallet cache of the inner nodes (see `Up`). Empty on a node; an old wallet file has none until `prepare` ran.
+    #[serde(default, skip_serializing_if = "Up::is_empty")]
+    up: Up,
+}
+
+/// Every COMPLETE inner node of the tree: `up.0[d - 1]` holds the nodes of level `d` (level 0 = the leaves, level 32 = the
+/// root) in order, i.e. the first `n >> d` of them for `n` leaves. A complete node never changes when leaves are appended,
+/// so the cache only grows. With it a Merkle path costs about 60 hashes, not one hash per leaf of the whole chain
+/// (a Rescue-Prime hash is ~100 us; the 62 906 notes of mainnet made ONE path take 16 s, a 16-coin payment minutes).
+#[derive(Clone, Debug, Default)]
+struct Up(Vec<Vec<H256>>);
+
+impl Up {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+struct Level<'a>(&'a [H256]);
+impl Serialize for Level<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        crate::serde_hex::h256_vec::serialize(self.0, s)
+    }
+}
+struct LevelOwned(Vec<H256>);
+impl<'de> Deserialize<'de> for LevelOwned {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(LevelOwned(crate::serde_hex::h256_vec::deserialize(d)?))
+    }
+}
+impl Serialize for Up {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.iter().map(|l| Level(l)))
+    }
+}
+impl<'de> Deserialize<'de> for Up {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v: Vec<LevelOwned> = Vec::deserialize(d)?;
+        Ok(Up(v.into_iter().map(|l| l.0).collect()))
+    }
 }
 
 /// Left siblings still waiting for a right neighbour, and the root over `n` leaves.
@@ -132,8 +172,86 @@ impl CommitmentTree {
     /// Append without keeping the root up to date, for wallets: they need it only to spend, and
     /// rebuilding it after every load costs seconds on a long chain. `root` still answers, in full.
     pub fn append_leaf(&mut self, cm: H256) -> u64 {
+        // A cache that is complete stays complete (a leaf completes about one node on average); one that is missing or still
+        // being built is left to `prepare`, so a long first sync never stops for a full build.
+        let was_ready = self.cache_ready();
         self.leaves.push(cm);
+        if was_ready {
+            self.prepare(usize::MAX);
+        }
         (self.leaves.len() - 1) as u64
+    }
+    /// Does the cache hold every complete inner node? (A tree without leaves is trivially ready.)
+    pub fn cache_ready(&self) -> bool {
+        let n = self.leaves.len();
+        let mut d = 1;
+        while (n >> d) > 0 {
+            if self.up.0.get(d - 1).map(|l| l.len()) != Some(n >> d) {
+                return false;
+            }
+            d += 1;
+        }
+        self.up.0.len() == d - 1
+    }
+    /// (nodes done, nodes needed) of the cache, for a progress bar.
+    pub fn cache_progress(&self) -> (usize, usize) {
+        let n = self.leaves.len();
+        let (mut done, mut need, mut d) = (0, 0, 1);
+        while (n >> d) > 0 {
+            need += n >> d;
+            done += self.up.0.get(d - 1).map_or(0, |l| l.len().min(n >> d));
+            d += 1;
+        }
+        (done, need)
+    }
+    /// Build (or finish) the cache, at most `budget` hashes in this call. Returns true once it is complete, so a caller
+    /// with a screen can call it again and again and show `cache_progress`. Existing entries are final (complete nodes
+    /// never change), so it can stop and continue at any point.
+    pub fn prepare(&mut self, mut budget: usize) -> bool {
+        let n = self.leaves.len();
+        let mut d = 1;
+        while (n >> d) > 0 {
+            let want = n >> d;
+            if self.up.0.len() < d {
+                self.up.0.push(Vec::new());
+            }
+            while self.up.0[d - 1].len() < want {
+                if budget == 0 {
+                    return false;
+                }
+                let i = self.up.0[d - 1].len();
+                let (l, r) = (self.level_node(d - 1, 2 * i), self.level_node(d - 1, 2 * i + 1));
+                let h = node(&l, &r);
+                self.up.0[d - 1].push(h);
+                budget -= 1;
+            }
+            d += 1;
+        }
+        self.up.0.truncate(d - 1);
+        true
+    }
+    /// A stored node of level `d` (0 = leaf); the caller guarantees it exists.
+    fn level_node(&self, d: usize, i: usize) -> H256 {
+        if d == 0 {
+            self.leaves.get(i).copied().unwrap_or_default()
+        } else {
+            self.up.0[d - 1][i]
+        }
+    }
+    /// Node `i` of level `d` in a tree of `n` leaves, from the cache; only the one unfinished node per level on the
+    /// right edge is hashed (at most about 2 x 32 hashes).
+    fn cached_node(&self, d: usize, i: usize, n: usize) -> H256 {
+        let e = empty_roots();
+        if (i << d) >= n {
+            return e[d];
+        }
+        if d == 0 {
+            return self.leaves.get(i).copied().unwrap_or(e[0]);
+        }
+        if let Some(h) = self.up.0.get(d - 1).and_then(|l| l.get(i)) {
+            return *h;
+        }
+        node(&self.cached_node(d - 1, 2 * i, n), &self.cached_node(d - 1, 2 * i + 1, n))
     }
     pub fn len(&self) -> u64 {
         self.leaves.len() as u64
@@ -158,6 +276,9 @@ impl CommitmentTree {
         if self.frontier.n == self.leaves.len() {
             return self.frontier.root;
         }
+        if self.cache_ready() {
+            return self.cached_node(TREE_DEPTH, 0, self.leaves.len());
+        }
         let mut layer = self.leaves.to_vec();
         for d in 0..TREE_DEPTH {
             layer = Self::next_layer(&layer, d);
@@ -166,6 +287,19 @@ impl CommitmentTree {
     }
     #[allow(clippy::needless_range_loop)] // index loops mirror the spec layout; kept as-is for auditability
     pub fn path(&self, pos: u64) -> Option<MerklePath> {
+        if pos >= self.len() {
+            return None;
+        }
+        if self.cache_ready() {
+            let n = self.leaves.len();
+            let siblings = (0..TREE_DEPTH).map(|d| self.cached_node(d, ((pos >> d) ^ 1) as usize, n)).collect();
+            return Some(MerklePath { position: pos, siblings });
+        }
+        self.path_slow(pos)
+    }
+    /// The original way, one hash per leaf of the whole tree: used when the cache is not built yet.
+    #[allow(clippy::needless_range_loop)]
+    fn path_slow(&self, pos: u64) -> Option<MerklePath> {
         if pos >= self.len() {
             return None;
         }
@@ -217,7 +351,7 @@ mod tests {
     /// a clone and after loading from disk.
     #[test]
     fn incremental_root_equals_full_recompute() {
-        let full = |t: &CommitmentTree| CommitmentTree { leaves: t.leaves.clone(), frontier: Frontier::default() }.root();
+        let full = |t: &CommitmentTree| CommitmentTree { leaves: t.leaves.clone(), frontier: Frontier::default(), up: Up::default() }.root();
         let leaf = |i: u32| hash("test", &[&i.to_le_bytes()]);
         let mut t = CommitmentTree::new();
         for i in 0..130u32 {
@@ -250,6 +384,105 @@ mod tests {
         node.append(leaf(70));
         wallet.append(leaf(70));
         assert_eq!(wallet.root(), node.root());
+    }
+
+    /// The cached path and root are bit-for-bit the slow ones, for every size around the powers of two, also after a
+    /// round trip through JSON, after resuming a half-built cache, and when leaves are appended to a ready cache.
+    #[test]
+    fn cached_paths_equal_slow_paths() {
+        let leaf = |i: u32| hash("test", &[&i.to_le_bytes()]);
+        for n in [0u32, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 129] {
+            let mut slow = CommitmentTree::new();
+            for i in 0..n {
+                slow.append(leaf(i));
+            }
+            let mut fast = CommitmentTree::new();
+            for i in 0..n {
+                fast.append_leaf(leaf(i)); // a new tree keeps the cache from the first leaf
+            }
+            assert!(fast.cache_ready(), "n={n}");
+            assert_eq!(fast.root(), slow.root(), "root n={n}");
+            for p in 0..n as u64 {
+                assert_eq!(fast.path(p), slow.path_slow(p), "path {p} of {n}");
+            }
+            // old wallet file: no cache, then prepare in small steps
+            let mut old = CommitmentTree::new();
+            for i in 0..n {
+                old.leaves.push(leaf(i));
+            }
+            assert_eq!(old.cache_ready(), n < 2);
+            let mut steps = 0;
+            while !old.prepare(3) {
+                steps += 1;
+                assert!(steps < 1000);
+            }
+            assert!(old.cache_ready());
+            assert_eq!(old.root(), slow.root());
+            if n > 0 {
+                let p = (n as u64) / 2;
+                assert_eq!(old.path(p), slow.path_slow(p));
+            }
+            // JSON round trip keeps the cache
+            let back: CommitmentTree = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+            assert_eq!(back.cache_ready(), true);
+            assert_eq!(back.root(), slow.root());
+            // growing a ready cache
+            let mut grown = back.clone();
+            let mut slow2 = slow.clone();
+            for k in 0..9u32 {
+                grown.append_leaf(leaf(5000 + k));
+                slow2.append(leaf(5000 + k));
+                assert!(grown.cache_ready());
+                assert_eq!(grown.root(), slow2.root(), "grown n={n} k={k}");
+            }
+            for p in [0u64, (n as u64) / 3, n as u64 + 4] {
+                assert_eq!(grown.path(p), slow2.path_slow(p), "grown path {p} n={n}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wallet_file_without_cache_still_loads_and_a_wrong_size_cache_is_not_trusted() {
+        let leaf = |i: u32| hash("test", &[&i.to_le_bytes()]);
+        let mut t = CommitmentTree::new();
+        for i in 0..40u32 {
+            t.append_leaf(leaf(i));
+        }
+        let mut v: serde_json::Value = serde_json::to_value(&t).unwrap();
+        v.as_object_mut().unwrap().remove("up");
+        let mut bare: CommitmentTree = serde_json::from_value(v).unwrap();
+        assert!(!bare.cache_ready());
+        assert_eq!(bare.path(7), t.path_slow(7)); // slow way still answers
+        // a cache with a missing level is "not ready", so it can never give a wrong path by being short
+        bare.up.0 = vec![t.up.0[0].clone()];
+        assert!(!bare.cache_ready());
+        assert_eq!(bare.path(7), t.path_slow(7));
+    }
+
+    /// Run by hand: `cargo test --release -p veylon-crypto bench_mainnet_size -- --ignored --nocapture`.
+    /// Mainnet had 62 906 notes on 2026-12-24; a path used to cost one hash per leaf.
+    #[test]
+    #[ignore]
+    fn bench_mainnet_size() {
+        let mut t = CommitmentTree::new();
+        for i in 0u32..62_906 {
+            t.leaves.push(hash("bench", &[&i.to_le_bytes()]));
+        }
+        let t0 = std::time::Instant::now();
+        while !t.prepare(5000) {}
+        println!("BUILD CACHE ONCE: {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
+        let ps: Vec<_> = (0..16u64).map(|p| t.path(p * 3000).unwrap()).collect();
+        println!("16 PATHS: {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
+        let root = t.root();
+        println!("ROOT: {:?}", t0.elapsed());
+        assert_eq!(ps[3].compute_root(&t.leaf(9000).unwrap()), Some(root));
+        let t0 = std::time::Instant::now();
+        for i in 0..1000u32 {
+            t.append_leaf(hash("more", &[&i.to_le_bytes()]));
+        }
+        println!("1000 APPENDS with cache: {:?}", t0.elapsed());
     }
 
     #[test]
