@@ -90,6 +90,10 @@ body:not(.mode-adv) .advi{display:none!important}
 .long{word-break:break-all;font-family:var(--mono);font-size:.78rem;color:var(--t2);max-height:5.2em;overflow:hidden}
 footer{border-top:1px solid var(--line);margin-top:32px;padding:22px 0 34px;color:var(--mut);font-size:.82rem}
 footer .row{justify-content:space-between}
+footer .bspot{margin:14px 0 0}
+footer .bspot a{display:inline-flex;align-items:center;gap:10px;min-height:32px;color:var(--mut);text-decoration:none}
+footer .bspot a:hover,footer .bspot a:focus-visible{color:var(--t)}
+footer .bspot img{height:20px;width:auto;display:block}
 canvas#veylon-net{position:absolute;inset:0;z-index:-1;opacity:.45;pointer-events:none}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1b1140;border:1px solid var(--line2);padding:9px 15px;border-radius:10px;z-index:50;font-size:.88rem}
 dialog{background:#120A2E;color:var(--t);border:1px solid var(--line2);border-radius:14px;max-width:520px}dialog::backdrop{background:rgba(0,0,0,.6)}

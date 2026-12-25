@@ -8,6 +8,7 @@ import {initSession, sessionOpened, lockNow, openTab} from './session.js';
 import {initDex, dexEnter, dexAfterSync} from './dex.js';
 import {initL2, l2Enter, l2AfterSync} from './l2.js';
 import {initLaunch, launchEnter, launchAfterSync} from './launch.js';
+import {receivedCard} from './received.js';
 import {initFiles, filesEnter, filesAfterSync} from './files.js';
 import {initPurse, purseEnter, purseAfterSync} from './purse.js';
 import './testunit.js'; // the test wallet writes tVEY, never VEY
@@ -382,7 +383,7 @@ async function prepareFast() {
 // The amount is the private coins plus the transparent account. PEAK is the most this session has owned
 // (spendable and waiting), so change coming back from a payment is not shown as money received.
 const HIDE = 'vey.hide_balance';
-let PUB = null, PEAK = null, SHOWN = null, gainOff = 0, anim = 0;
+let PUB = null, PEAK = null, SHOWN = null, gainOff = 0, anim = 0, late = 0n;
 const amountParts = v => { const [w, f = ''] = fromBase(v).split('.'); return [w.replace(/\B(?=(\d{3})+$)/g, ','), '.' + f.padEnd(2, '0')]; };
 const amountText = v => amountParts(v).join('');
 function paintAmount(v) { const [w, f] = amountParts(v); $('m-bal').innerHTML = `<b>${w}</b><small>${f}</small><em>VEY</em>`; }
@@ -409,6 +410,7 @@ function balanceUi() {
     if (PEAK !== null && total > PEAK) {
       $('m-gain').textContent = '+' + amountText(total - PEAK) + ' VEY'; $('m-gain').style.opacity = 1;
       clearTimeout(gainOff); gainOff = setTimeout(() => { $('m-gain').style.opacity = 0; }, 8000);
+      if (!document.hidden) receivedCard(amountText(total - PEAK), hidden); else late += total - PEAK; // shown when the page comes back
     }
     if (PEAK === null || owned > PEAK) PEAK = owned;
   }
@@ -421,6 +423,8 @@ async function publicBalance() {
   try { const acc = await veyApi('/api/account/' + w.account_id()); if (W === w) PUB = BigInt(acc.available || 0); } catch (_) {} // the last known value stays
 }
 function balanceInit() {
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && late > 0n) { const v = late; late = 0n; receivedCard(amountText(v), localStorage.getItem(HIDE) === '1'); } });
+  if (/[?&]preview=received/.test(location.search)) setTimeout(() => receivedCard('1,234.50', false), 900); // look at the card without receiving coins
   $('m-hide').onclick = () => { localStorage.setItem(HIDE, localStorage.getItem(HIDE) === '1' ? '0' : '1'); render(); };
   $('m-bal').onclick = () => {
     if (!W || localStorage.getItem(HIDE) === '1' || SHOWN === null) return;
@@ -428,7 +432,7 @@ function balanceInit() {
   };
 }
 function balanceClear() {
-  cancelAnimationFrame(anim); clearTimeout(gainOff); PUB = PEAK = SHOWN = null;
+  cancelAnimationFrame(anim); clearTimeout(gainOff); PUB = PEAK = SHOWN = null; late = 0n;
   for (const id of ['m-bal', 'm-priv', 'm-pub', 'm-gain', 'm-pend']) $(id).textContent = '';
 }
 function render() {
