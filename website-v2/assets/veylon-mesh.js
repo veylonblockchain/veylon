@@ -6,7 +6,7 @@
 (function (root) {
   "use strict";
 
-  const MESH_VERSION = "3.0.28";
+  const MESH_VERSION = "3.0.29";
   const CACHE_PREFIX = "veylon.mesh.peers.v1.";
   const CUSTOM_PREFIX = "veylon.mesh.custom.v1.";
   const MAX_CACHED_PEERS = 24;
@@ -18,6 +18,9 @@
 
   const DEFAULT_SEEDS = {
     mainnet: [
+      "https://veylon-eu1.fthelper.app",
+      "https://veylon-eu2.fthelper.app",
+      "https://veylon-eu3.fthelper.app",
       "https://veylon-gcp.fthelper.app"
     ],
     testnet: [

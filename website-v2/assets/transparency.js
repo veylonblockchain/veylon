@@ -9,7 +9,7 @@
   const SCRIPT_SRC = (document.currentScript && document.currentScript.src) || "";
   const STORAGE_NET_KEY = "veylon.transparency.net.v1";
   const DEFAULT_ENDPOINTS = {
-    mainnet: ["https://veylon-gcp.fthelper.app"],
+    mainnet: ["https://veylon-eu1.fthelper.app", "https://veylon-eu2.fthelper.app", "https://veylon-eu3.fthelper.app", "https://veylon-gcp.fthelper.app"],
     testnet: ["https://veylon-gcp.fthelper.app/testnet"]
   };
 
@@ -294,7 +294,7 @@
 
         q("genesis-full").textContent = data.genesis_hash || "--";
         q("treasury-addr").textContent = tr.address || "--";
-        q("node-meta").textContent = (activeNet === "testnet" ? "Veylon Testnet · Global Mesh" : "Veylon Mainnet · Global Mesh") + " · v" + (data.node_version || "3.0.28") + " · " + (tr.reward_mode || "public_protocol_treasury");
+        q("node-meta").textContent = (activeNet === "testnet" ? "Veylon Testnet · Global Mesh" : "Veylon Mainnet · Global Mesh") + " · v" + (data.node_version || "3.0.29") + " · " + (tr.reward_mode || "public_protocol_treasury");
 
         const chips = q("pool-chips");
         chips.innerHTML = "";
