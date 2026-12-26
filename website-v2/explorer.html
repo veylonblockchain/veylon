@@ -3,7 +3,7 @@
 <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="Explorer: Veylon Blockchain Mainnet"><meta property="og:description" content="Search blocks, transactions, accounts and .vey names on Veylon Blockchain Mainnet, live."><meta property="og:image" content="./assets/logo-512.png">
 <link rel="stylesheet" href="./assets/site.css?v=3.0.29">
-  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.29"><link rel="stylesheet" href="./assets/explorer.css?v=rd1"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body class="has-bigsearch">
+  <link rel="stylesheet" href="./assets/transparency.css?v=3.0.29"><link rel="stylesheet" href="./assets/explorer.css?v=rd2"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body class="has-bigsearch">
 <main class="wrap">
 <div id="vey-transparency-mount"></div>
 <section class="xhead">
@@ -15,15 +15,20 @@
 <p class="notice err" id="off" hidden></p>
 <div class="xstat y" id="xstat" role="status" aria-live="polite" data-state="waiting"><span class="lamp" aria-hidden="true"></span><div><div class="tt" id="xs-title">Connecting&hellip;</div><div class="dd" id="xs-detail">Looking for Veylon nodes.</div></div><div class="chips" id="xs-chips"></div></div>
 <div class="seeds" id="seeds"></div>
-<div class="kpi xkpi" id="kpis">
- <div><b id="k-h">&ndash;</b><span>Block height</span></div>
- <div title="Time since the newest block"><b id="k-age">&ndash;</b><span>Last block</span></div>
- <div title="Average over the last 30 blocks"><b id="k-avg">&ndash;</b><span id="k-avg-l">Block time</span></div>
- <div title="Nodes this node talks to directly"><b id="k-peers">&ndash;</b><span>Peers</span></div>
- <div title="Total computing power of all miners"><b id="k-hr">&ndash;</b><span>Mining speed</span></div>
- <div title="Transactions waiting to be mined"><b id="k-mp">&ndash;</b><span>Waiting (mempool)</span></div>
- <div title="Every VEY is created by mining: no premine, no dev fee"><b id="k-mined">&ndash;</b><span>Mined so far</span></div>
- <div title="VEY held in private (shielded) notes"><b id="k-sh">&ndash;</b><span>Shielded pool</span></div>
+<div class="xnet" id="kpis">
+ <div class="xmain">
+  <div title="Number of the newest block"><span>Block height</span><b id="k-h">&ndash;</b></div>
+  <div title="Time since the newest block"><span>Last block</span><b id="k-age">&ndash;</b></div>
+  <div title="How hard it is to find a block right now. The network adjusts it by itself so that blocks keep coming at the goal time"><span>Difficulty</span><b id="k-diff">&ndash;</b></div>
+  <div title="Total computing power of all miners"><span>Hashrate</span><b id="k-hr">&ndash;</b></div>
+  <p class="xnote" id="k-note">Block time <b id="k-avg">&ndash;</b> <span id="k-avg-l">(goal 10 s, average of the last 30 blocks)</span></p>
+ </div>
+ <div class="xmore">
+  <span title="Nodes this node talks to directly"><i>Peers</i> <b id="k-peers">&ndash;</b></span>
+  <span title="Transactions waiting to be mined"><i>Waiting</i> <b id="k-mp">&ndash;</b></span>
+  <span title="Every VEY is created by mining: no premine, no dev fee"><i>Mined so far</i> <b id="k-mined">&ndash;</b></span>
+  <span title="VEY held in private (shielded) notes"><i>Shielded pool</i> <b id="k-sh">&ndash;</b></span>
+ </div>
 </div>
 <section id="treasury-s" hidden><div class="sec-h"><h2>Genesis Treasury</h2><span class="mut small" id="treasury-note"></span></div><div class="card" id="treasury"></div></section>
 <section class="xcols">
@@ -51,7 +56,7 @@
 <script src="./assets/explorer-net.js?v=ql39"></script>
 <script>veyHeader('explorer.html'); veyFooter();</script>
 <script src="./assets/explorer-viz.js?v=ql39"></script>
-<script src="./assets/explorer.js?v=rd1"></script>
+<script src="./assets/explorer.js?v=rd2"></script>
 <script>
 (async () => {
   const box = document.getElementById('holo'), e = veyEsc;

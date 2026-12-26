@@ -18,7 +18,7 @@
    "status": "live",
    "launch_date": "2026-12-12T10:12:00Z",
    "genesis_hash": "0bdad840f6befb54224aca819f593ec5482bd8fbdac0d4fef73a1099122d4cc0",
-   "note": "External audit: on the roadmap (see review.html). The chain grows only while miners run. Use the latest apps (3.0.13): versions older than 2.5.0 no longer follow the chain since short names were switched on at block 10,080.",
+   "note": "No outside audit (see review.html). The chain grows only while miners run. Use the latest apps: versions older than 2.5.0 no longer follow the chain since short names were switched on at block 10,080.",
    "seed_list": "seedlist-mainnet.json"
   }
  },

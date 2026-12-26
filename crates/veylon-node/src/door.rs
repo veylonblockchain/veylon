@@ -178,6 +178,7 @@ fn run_door(mut d: Door) {
     let name = d.cfg.name.clone();
     let listening = d.cfg.p2p_listen.as_deref().is_some_and(|l| !l.is_empty());
     if d.consent == Consent::Ask {
+        let app_asks = std::env::var_os("QV_DOOR_FOLLOW").is_some();
         let answer = match std::env::var("QV_DOOR_FOLLOW") {
             Ok(file) => follow(Path::new(&file)),
             Err(_) => native_door_prompt(),
@@ -194,6 +195,15 @@ fn run_door(mut d: Door) {
                 remember(&d.cfg, d.cfg_path.as_deref(), false);
                 log(&name, "operator declined the inbound door; this node works normally and stays outbound-only");
                 return;
+            }
+            // A node with no screen (a Linux server, a service) has nobody to ask. The network rule is
+            // that every node is a public door, so it opens by default; `VEYLON_PUBLIC_DOOR=0` or an
+            // earlier "no" keeps it outbound-only. Nothing is written to the config: it is not an answer.
+            None if !app_asks => {
+                d.cfg.public_door = true;
+                d.node.lock().unwrap().cfg.public_door = true;
+                set_label("Checking reachability");
+                log(&name, "no one to ask here, so the public door opens by default (set VEYLON_PUBLIC_DOOR=0 to stay outbound-only)");
             }
             None => {
                 log(&name, "no one to ask here, so no port is opened; use --public-door to open one");

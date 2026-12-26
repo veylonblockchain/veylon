@@ -1176,8 +1176,29 @@ pub(crate) fn pull(node: &Shared, stats: &Arc<MinerStats>, p: &str, low: u64) ->
     let floor = low.saturating_sub(max_reorg * 2).max(1);
     let mut back = 20;
     let mut from = low.saturating_sub(back).max(floor);
+    // Page size and patience adapt to the line: a page that cannot be read in time is asked again
+    // smaller and with more time (a few heavy blocks are several MB each, so 200 of them are tens of
+    // MB), and it grows back once pages arrive fast. The server side is unchanged, so old peers work.
+    let mut limit: usize = 200;
+    let mut wait = Duration::from_secs(10);
+    let mut failures = 0;
     for _ in 0..2_000 {
-        let Ok(blocks) = get_json::<Vec<PowBlock>>(p, &format!("/p2p/pow/blocks?from={from}&limit=200")) else { return Pulled::NoAnswer };
+        let asked = Instant::now();
+        let got = veylon_net::request(p, "GET", &format!("/p2p/pow/blocks?from={from}&limit={limit}"), None, wait)
+            .and_then(|(st, body)| if st == 200 { serde_json::from_slice::<Vec<PowBlock>>(&body).map_err(|e| e.to_string()) } else { Err(format!("HTTP {st}")) });
+        let blocks = match got {
+            Ok(b) => {
+                failures = 0;
+                b
+            }
+            Err(_) if failures < 5 && (limit > 1 || wait < Duration::from_secs(90)) => {
+                failures += 1;
+                limit = (limit / 4).max(1);
+                wait = (wait * 2).min(Duration::from_secs(90));
+                continue;
+            }
+            Err(_) => return Pulled::NoAnswer,
+        };
         let Some(first) = blocks.first() else { break };
         if !node.lock().unwrap().chain.known(&first.header.parent) {
             if from <= floor {
@@ -1202,8 +1223,12 @@ pub(crate) fn pull(node: &Shared, stats: &Arc<MinerStats>, p: &str, low: u64) ->
         }
         node.lock().unwrap().guard.contact(p, Instant::now());
         stats.template_gen.fetch_add(1, Ordering::SeqCst);
-        if k < 200 {
+        if k < limit {
             break;
+        }
+        if asked.elapsed() < wait / 4 {
+            limit = (limit * 2).min(200);
+            wait = (wait / 2).max(Duration::from_secs(10));
         }
     }
     Pulled::Done

@@ -87,7 +87,7 @@ const CMP_ROWS = [
     ['Specialized storage/GPU rigs (Filecoin) or large disks (Arweave)', 'y']
   ]],
   ['External security audit', [
-    ['Not done yet (29 Rust crates pass internal tests; start small)', 'r', 'EARLY'],
+    ['None yet: own weekly checks only (start small)', 'r', 'EARLY'],
     ['Quarkslab audit (2025) + 17 years public review', 'g'],
     ['Many independent audits', 'g'],
     ['Many independent audits', 'g'],

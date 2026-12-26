@@ -2,10 +2,10 @@
 <title>Security: Veylon Blockchain</title><meta name="description" content="How Veylon Blockchain is checked: the weekly AI-assisted review, its findings and their status, and what is still ahead."><meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="Security: Veylon Blockchain"><meta property="og:description" content="How Veylon Blockchain is checked: the weekly AI-assisted review, its findings and their status, and what is still ahead."><meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.29">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.30">
 <link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
 <main class="wrap">
-<div class="hero sec-hero"><h1>Security</h1><p class="lead">Checked every week, findings published, and an external audit ahead on the roadmap.</p>
+<div class="hero sec-hero"><h1>Security</h1><p class="lead">Checked every week, with the findings published.</p>
 <p><a class="aibadge" href="#review"><i>&#10003;</i>Weekly AI self-check, not an external audit</a></p></div>
 
 <section><div class="grid how">
@@ -13,14 +13,14 @@
  <div class="card"><div class="ico" aria-hidden="true">2</div><h3>Verify</h3><p class="mut">Each finding is checked again before it is listed, with its severity.</p></div>
  <div class="card"><div class="ico" aria-hidden="true">3</div><h3>Fix and publish</h3><p class="mut">Fixes go out, and what is still open stays listed here.</p></div>
 </div>
-<p class="mut small">This is an internal, AI-assisted check. It is not an audit by an outside firm. That is a separate <a href="roadmap.html">roadmap milestone</a>, still ahead.</p></section>
+<p class="mut small">This is an internal, AI-assisted check. It is not an audit by an outside firm.</p></section>
 
 <section id="review"><div class="sec-h"><h2>Latest review</h2><span class="mut small" id="when"></span></div>
 <div class="card tscroll" id="rev">Loading&hellip;</div></section>
 
 <section id="know"><h2>Good to know</h2><div class="card"><ul class="know">
  <li><b>Young network</b><span>Mainnet started on 12 December 2026. Start with small amounts and keep your recovery phrase safe.</span></li>
- <li><b>External audit</b><span>Not done yet.</span></li>
+ <li><b>Outside audit</b><span>None. Only the project's own weekly checks.</span></li>
  <li><b>Shielded payments</b><span>Experimental. The proof system is not zero-knowledge yet, so do not rely on it for secrecy.</span></li>
  <li><b>Contracts, tokens, swaps</b><span>Switched on, and new: treat them as high risk. Bridges are not operating.</span></li>
  <li><b>Downloads</b><span>Programs are not signed with a Windows or Apple certificate, so check the SHA-256 shown on the download page. App updates are verified with a post-quantum signature.</span></li>
@@ -28,7 +28,7 @@
  <li><b>Money</b><span>No premine, no token sale, no admin keys. No price or return is promised.</span></li>
 </ul></div></section>
 </main>
-<script src="assets/site.js?v=3.0.29" data-root="./" data-net="mainnet"></script>
+<script src="assets/site.js?v=3.0.30" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('review.html'); veyFooter();</script>
 <script>
 fetch('ai-review.json', {cache: 'no-store'}).then(r => r.json()).then(d => {

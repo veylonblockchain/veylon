@@ -2,14 +2,14 @@
 <title>Forge: tokens and L2 on Veylon Blockchain</title><meta name="description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="Forge: tokens and L2 on Veylon Blockchain"><meta property="og:description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.29"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<link rel="stylesheet" href="./assets/site.css?v=3.0.30"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
 <main class="wrap">
 
-<div class="hero" style="padding-bottom:16px"><h1>Forge</h1><p class="lead">Create native tokens and anchor Layer 2 / Layer 3 rollups on Veylon. Real transactions on mainnet or testnet, signed with post-quantum keys in your own wallet.</p>
+<div class="hero" style="padding-bottom:16px"><h1>Forge</h1><p class="lead">Create your own token in your wallet. Real transactions, signed with post-quantum keys.</p>
 <div class="row"><a class="btn big" href="wallet/#forge">Create a token in my wallet</a><a class="btn sec big" href="explorer.html">See tokens in the Explorer</a></div></div>
 <section><div class="grid">
  <div class="card"><div class="ico">1</div><h3>Open your wallet</h3><p class="mut">Create or unlock your Veylon wallet (web or phone).</p></div>
- <div class="card"><div class="ico">2</div><h3>Have a little VEY</h3><p class="mut">Creating a token costs 0.1 VEY on mainnet (the same on the public testnet, with test coins); half goes to the Genesis Treasury, half to the miner. Get <span class="coin">VEY</span> by mining.</p></div>
+ <div class="card"><div class="ico">2</div><h3>Have a little VEY</h3><p class="mut">Creating a token costs 0.1 VEY: half goes to the Genesis Treasury, half to the miner. Get <span class="coin">VEY</span> by mining.</p></div>
  <div class="card"><div class="ico">3</div><h3>Tokens tab &rarr; Create</h3><p class="mut">Pick a symbol, name and supply. The full supply lands in your wallet after the next block.</p></div>
 </div></section>
 <section><div class="grid two">
@@ -18,12 +18,11 @@
 </div></section>
 <section><h2>What is live, what is next</h2><div class="card tscroll"><table>
  <tr><th>Feature</th><th>Status</th></tr>
- <tr><td>VRC-1 fixed-supply tokens (create, send)</td><td><span class="pill live">Enabled on mainnet and public testnet</span></td></tr>
- <tr><td>L2 / L3 state-root anchoring with data blobs (<code>l2-commit</code>)</td><td><span class="pill live">Enabled on mainnet and public testnet</span></td></tr>
- <tr><td>Token key migration to SLH-DSA / hybrid (crypto-agility)</td><td><span class="pill live">Live, needs miner activation</span></td></tr>
- <tr><td>VRC-2..VRC-7 (NFT, RWA, mintable, ...)</td><td><span class="pill prev">Specification</span></td></tr>
- <tr><td>WASM smart contracts</td><td><span class="pill prev">Specification</span></td></tr>
- <tr><td>Mainnet</td><td><span class="pill warn">genesis 2026-12-12 12:12 EET (10:12 UTC)</span></td></tr>
+ <tr><td>Tokens with a fixed supply: create and send</td><td><span class="pill live">Live on mainnet</span></td></tr>
+ <tr><td>Listing a token in a swap pool and locking its liquidity</td><td><span class="pill live">Live on mainnet since block 58,000</span></td></tr>
+ <tr><td>Smart contracts (EVM)</td><td><span class="pill live">Live on mainnet, new</span></td></tr>
+ <tr><td>Other token types (collectibles and more)</td><td><span class="pill prev">Design only</span></td></tr>
+ <tr><td>Tokens on a second layer (L2)</td><td><span class="pill prev">In development, test networks only</span></td></tr>
 </table></div></section>
 <section class="adv"><h2>CLI builder</h2><div class="grid two">
  <div class="card"><h3>token-create</h3><div class="row"><div style="flex:1"><label>Symbol</label><input id="t-sym" value="MYT"></div><div style="flex:2"><label>Name</label><input id="t-name" value="My Token"></div></div>
@@ -35,7 +34,7 @@
 </div><p class="small mut">REST: <code>GET /api/tokens</code>, <code>GET /api/tokens/&lt;account-id&gt;</code>, <code>GET /api/rollups</code>. JSON-RPC: <code>veylon_getTokens</code>, <code>veylon_getTokenBalances</code>, <code>veylon_getRollups</code>.</p></section>
 
 </main>
-<script src="./assets/site.js?v=3.0.29" data-root="./"></script>
+<script src="./assets/site.js?v=3.0.30" data-root="./"></script>
 <script>veyHeader('forge.html'); veyFooter();</script>
 <script>
 const q = id => document.getElementById(id);
