@@ -760,8 +760,60 @@ fn account_send_to_unshield(rpc: &str, cmd: Cmd) -> Cmd {
     Cmd::Unshield { amount: amount.clone(), max: *max, to: Some(dest), fee: fee.clone(), wait: *wait }
 }
 
+/// A pruned node keeps only the last blocks (2048 by default) and its compact scan simply skips the
+/// older ones, while still saying "scanned up to the tip". A wallet restored from its recovery key
+/// starts at block 1, so on such a node it would mark all old history as scanned and show 0.00 for
+/// good. This finds a node that really has the blocks the wallet still needs.
+/// Order: the node itself (when it holds the next block), then `VEYLON_HISTORY_RPC` (comma list),
+/// then the doors file `VEYLON_DOORS_FILE` (JSON list of urls, written by the desktop app).
+fn history_source(w: &Wallet, rpc: &str) -> Result<String, String> {
+    let from = w.data.synced_height + 1;
+    let Ok(st) = get_json_once::<serde_json::Value>(rpc, "/api/status") else { return Ok(rpc.to_string()) };
+    let tip = st["height"].as_u64().unwrap_or(0);
+    let pruned = st["pruned"].as_bool() == Some(true) || st["full_history"].as_bool() == Some(false) || matches!(st["storage_mode"].as_str(), Some("pruned" | "light"));
+    if !pruned || from > tip {
+        return Ok(rpc.to_string());
+    }
+    let has = |host: &str| get_json_once::<serde_json::Value>(host, &format!("/api/block/{from}")).is_ok();
+    if has(rpc) {
+        return Ok(rpc.to_string());
+    }
+    let chain = st["chain_id"].as_str().unwrap_or("").to_string();
+    let mut cands: Vec<String> = std::env::var("VEYLON_HISTORY_RPC").unwrap_or_default().split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if let Some(f) = std::env::var_os("VEYLON_DOORS_FILE") {
+        if let Ok(raw) = std::fs::read_to_string(f) {
+            if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                cands.extend(list);
+            }
+        }
+    }
+    cands.dedup();
+    say!("this node keeps only recent blocks (pruned); looking for a node with the full history ...");
+    for c in cands.iter().take(16) {
+        let Ok(s) = get_json_once::<serde_json::Value>(c, "/api/status") else { continue };
+        let full = s["pruned"].as_bool() != Some(true) && s["full_history"].as_bool() != Some(false) && !matches!(s["storage_mode"].as_str(), Some("pruned" | "light"));
+        if full && s["chain_id"].as_str() == Some(chain.as_str()) && has(c) {
+            say!("reading the old blocks from a full-history node");
+            return Ok(c.clone());
+        }
+    }
+    Err("HISTORY-MISSING: this node keeps only recent blocks (pruned), but the wallet needs older ones to find its funds, and no full-history node answered. Your funds are safe. Use a node with full history (archive) or try again later.".into())
+}
+
 fn sync_chain(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     follow_chain(w, rpc)?;
+    // the old part may come from a full-history node, the rest from the node the wallet talks to
+    for _ in 0..3 {
+        let source = history_source(w, rpc)?;
+        scan_from(w, &source)?;
+        if source == rpc {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn scan_from(w: &mut Wallet, rpc: &str) -> Result<(), String> {
     // fast path: compact scan (v0.1.2+ nodes) — only blocks that touch the shielded pool
     #[derive(serde::Deserialize)]
     struct Scan {

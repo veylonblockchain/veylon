@@ -29,6 +29,8 @@ pub struct Balance {
     tried: Option<Instant>,
     updated: Option<Instant>,
     failed: bool,
+    /// Why the last reading failed, when the reason is one the user can act on.
+    reason: Option<String>,
     height: u64,
     from: u64,
     changed: Option<Instant>,
@@ -81,6 +83,7 @@ impl Balance {
         self.updated = Some(Instant::now());
         self.tried = self.updated;
         self.failed = false;
+        self.reason = None;
     }
 
     /// Something was just sent: ask again soon.
@@ -136,7 +139,12 @@ impl App {
                     }
                     self.wallet.bal.show(&out);
                 }
-                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Ok(Err(e)) => {
+                    self.wallet.bal.running = None;
+                    self.wallet.bal.failed = true;
+                    self.wallet.bal.reason = e.contains("HISTORY-MISSING").then_some(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.wallet.bal.running = None;
                     self.wallet.bal.failed = true;
                 }
@@ -366,6 +374,16 @@ impl App {
         };
         if let Some(m) = note {
             ui.label(RichText::new(m).size(11.0).color(muted()));
+        }
+        if self.wallet.bal.reason.is_some() {
+            ui.label(
+                RichText::new(self.t(
+                    "This node keeps only recent blocks, so it cannot find older funds of a restored wallet, and no full-history node answered. Your funds are safe. Try again in a minute, or stop the node, choose \"Full archive\" (Network, Node, How much blockchain to keep) and start it again.",
+                    "Този нод пази само последните блокове и не може да намери по-старите средства на възстановен портфейл, а нод с пълна история не отговори. Средствата ти са в безопасност. Опитай пак след минута или спри нода, избери \"Пълен архив\" (Мрежа, Нод, Колко от веригата да се пази) и го пусни пак.",
+                ))
+                .size(12.0)
+                .color(warn()),
+            );
         }
     }
 }

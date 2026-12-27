@@ -53,7 +53,7 @@ async function loadCfg() { if (!X.cfg) X.cfg = await veyCfg(); return X.cfg; }
 // probe the public mainnet seeds (liveness + height), checking chain id and genesis hash
 async function probeSeeds() {
   const cfg = await loadCfg(), want = cfg.mainnet.mainnet_genesis_hash;
-  X.seeds = await Promise.all((cfg.mainnet.endpoints || []).map(async u => {
+  X.seeds = await Promise.all([...new Set([...(cfg.mainnet.endpoints || []), ...VEY_EXTRA_DOORS])].map(async u => {
     try { const r = await fetch(u + '/api/status', {signal: AbortSignal.timeout(6000), cache: 'no-store'}); if (!r.ok) throw new Error('HTTP ' + r.status); const j = await r.json();
       if (j.chain_id !== 'veylon-mainnet' || (want && j.genesis_hash !== want)) throw new Error('wrong network');
       return {url: u, name: u, up: true, height: j.height};
@@ -95,7 +95,7 @@ function evalState() {
     chips.push(['Best peer', '#' + num(h.best_peer_height)], ['Last peer contact', h.seconds_since_peer == null ? 'never' : h.seconds_since_peer + ' s ago']);
     if (h.state === 'isolated') {
       // The node answered, so the network is running; it just sees no other node right now.
-      return {cls: 'y', title: 'Network is running, but unstable', detail: 'This node is up and accepting transactions, but it sees no other node at the moment (last contact ' + (h.seconds_since_peer == null ? 'never' : h.seconds_since_peer + ' s ago') + '). Mining may be paused and blocks can come slowly. Transactions you send are accepted and are confirmed when a miner finds the next block. Confirmations shown by this node may be unreliable until more nodes connect. Reconnecting automatically.', chips, pill: 'unstable'};
+      return {cls: 'y', title: 'Network is running, but unstable', detail: 'The only node this page can reach right now is up, but it sees no other node (last contact ' + (h.seconds_since_peer == null ? 'never' : h.seconds_since_peer + ' s ago') + '), so the numbers below can be old. Every other known node was tried and is not answering or is not better. The page looks again every 15 s and switches by itself as soon as a healthy node answers. Do not rely on confirmations shown here until then.', chips, pill: 'unstable'};
     }
     return {cls: h.state === 'syncing' || h.state === 'synced' ? 'y' : 'r', title: titles[h.state] || h.state, detail: (h.warning || '') + ' Confirmations shown by this node may be unreliable.', chips, pill: h.state === 'synced' ? 'stale' : h.state};
   }
@@ -112,14 +112,18 @@ function renderStatus() {
 }
 
 // ---------- live numbers ----------
+function compact(n) { n = Number(n) || 0; const u = ['', ' K', ' M', ' G', ' T']; let i = 0; while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; } return (i ? n.toFixed(n < 10 ? 2 : 1) : String(Math.round(n))) + u[i]; }
 function setK(id, v) { const e = $(id); if (e.textContent !== String(v)) { const first = e.textContent === '–'; e.textContent = v; if (!first) { e.classList.add('tick'); setTimeout(() => e.classList.remove('tick'), 700); } } }
 function avgBlockTime() { const t = X.blocks.map(b => b.timestamp_ms); return t.length > 1 ? (Math.max(...t) - Math.min(...t)) / (t.length - 1) / 1000 : 0; }
 function renderKpis() {
-  const s = X.s; if (!s) { ['k-h', 'k-age', 'k-avg', 'k-peers', 'k-hr', 'k-mp', 'k-mined', 'k-sh'].forEach(id => $(id).textContent = '–'); return; }
+  const s = X.s; if (!s) { ['k-h', 'k-age', 'k-diff', 'k-avg', 'k-peers', 'k-hr', 'k-mp', 'k-mined', 'k-sh'].forEach(id => $(id).textContent = '–'); return; }
   const avg = avgBlockTime();
   setK('k-h', '#' + num(s.height));
-  setK('k-avg', avg ? avg.toFixed(1) + ' s' : '–'); $('k-avg-l').textContent = 'Block time (goal ' + target() + ' s)';
-  setK('k-peers', num(X.pc));
+  setK('k-avg', avg ? avg.toFixed(1) + ' s' : '–'); $('k-avg-l').textContent = '(goal ' + target() + ' s, average of the last ' + Math.max(X.blocks.length, 1) + ' blocks)';
+  const dd = Number((s.difficulty || {}).cpu) || 0;
+  setK('k-diff', dd ? compact(dd) : '–'); $('k-diff').title = dd ? num(dd) : '';
+  // "Peers" is what this node itself reports as answering; the older peer list may come from another node.
+  setK('k-peers', num(s.health && s.health.peers_answering != null ? s.health.peers_answering : X.pc));
   setK('k-hr', rate((s.network_hashrate || {}).cpu || 0));
   setK('k-mp', num(s.mempool));
   setK('k-mined', amt(s.mined_total, 2));
@@ -127,7 +131,12 @@ function renderKpis() {
   tickAges();
 }
 function tickAges() {
-  if (X.blocks.length) $('k-age').textContent = ago(X.blocks[0].timestamp_ms);
+  if (X.blocks.length) {
+    const sc = secs(X.blocks[0].timestamp_ms);
+    $('k-age').textContent = ago(X.blocks[0].timestamp_ms);
+    // amber when no miner has produced a block for a long time
+    $('k-age').classList.toggle('late', sc > Math.max(300, target() * 20));
+  }
   document.querySelectorAll('[data-ts]').forEach(td => { td.textContent = ago(Number(td.dataset.ts)); });
 }
 
@@ -199,19 +208,29 @@ async function refresh() {
     if (Date.now() - X.seedsAt > HEAVY_MS) { X.seedsAt = Date.now(); probeSeeds().then(() => X.s && renderStatus()).catch(() => {}); }
     const s = await veyApi('/api/status'); X.ep = VEY.endpoint;
     const tipChanged = s.tip !== X.tipSeen, due = Date.now() - X.heavyAt > HEAVY_MS;
-    if (tipChanged || due || (!X.blocks.length && s.height > 0)) {
-      const [bl, peers, tok, rol, sup, orph] = await Promise.all([veyApi('/api/blocks/latest?limit=30'), veyApi('/api/peers').catch(() => null), veyApi('/api/tokens').catch(() => []),
-        veyApi('/api/rollups').catch(() => []), veyApi('/api/supply').catch(() => null), veyApi('/api/orphans?limit=10').catch(() => null)]);
-      X.blocks = bl; X.peers = peers; X.tok = tok; X.rol = rol; X.sup = sup; X.orph = orph; X.heavyAt = Date.now();
-    }
     X.newTip = tipChanged && X.tipSeen !== null; X.tipSeen = s.tip; X.s = s; X.pc = X.peers ? (X.peers.outbound || 0) + (X.peers.inbound || 0) : (s.peers || 0);
     X.lastOk = Date.now(); X.errCount = 0; X.lastErr = null; $('off').hidden = true;
-    renderStatus(); renderKpis(); if (tipChanged || due) { renderBlocks(); renderNetwork(); renderTreasury().catch(() => {}); } feedViz();
+    // The headline numbers are drawn at once; the heavier lists follow. One slow or failed list never wipes the page.
+    renderStatus(); renderKpis(); feedViz();
+    if (tipChanged || due || (!X.blocks.length && s.height > 0)) {
+      const soft = (p, d) => veyApi(p).catch(() => d);
+      const [bl, peers, tok, rol, sup, orph] = await Promise.all([soft('/api/blocks/latest?limit=30', null), soft('/api/peers', null), soft('/api/tokens', null),
+        soft('/api/rollups', null), soft('/api/supply', null), soft('/api/orphans?limit=10', null)]);
+      if (bl) X.blocks = bl; if (peers) X.peers = peers; if (tok) X.tok = tok; if (rol) X.rol = rol; if (sup) X.sup = sup; if (orph) X.orph = orph;
+      if (bl) X.heavyAt = Date.now();  // a failed block list is asked again on the next round
+      X.pc = X.peers ? (X.peers.outbound || 0) + (X.peers.inbound || 0) : (s.peers || 0);
+      renderStatus(); renderKpis(); renderBlocks(); renderNetwork(); renderTreasury().catch(() => {}); feedViz();
+    }
     loadTxs().catch(() => {});
     if (X.newTip) followView();
   } catch (e) {
-    X.errCount++; X.lastErr = String(e.message || e).slice(0, 140); VEY.endpoint = null; X.ep = null; X.s = null; X.tipSeen = null;
-    renderStatus(); renderKpis(); $('off').hidden = false; $('off').textContent = 'Not connected to a Veylon Mainnet node: ' + X.lastErr + '. This page only reads Mainnet and never falls back to testnet. You can choose a node under "Node connection" at the bottom.';
+    X.errCount++; X.lastErr = String(e.message || e).slice(0, 140); VEY.endpoint = null; X.ep = null;
+    // A short hiccup keeps the last numbers on screen (they are only a few seconds old); the red state comes after 3 failed rounds in a row.
+    if (X.s && X.errCount < 3 && Date.now() - X.lastOk < 60000) { renderStatus(); }
+    else {
+      X.s = null; X.tipSeen = null;
+      renderStatus(); renderKpis(); $('off').hidden = false; $('off').textContent = 'Not connected to a Veylon Mainnet node: ' + X.lastErr + '. This page only reads Mainnet and never falls back to testnet. You can choose a node under "Node connection" at the bottom.';
+    }
   } finally { X.busy = false; }
 }
 

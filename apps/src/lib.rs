@@ -1250,6 +1250,10 @@ fn wallet_with(env: &Env, keystore: &Path, password: &str, args: &[&str], backgr
     }
     // there is nobody to answer a prompt behind a window
     c.env("VEYLON_WALLET_NOPROMPT", "1");
+    // a pruned node keeps only the last blocks and cannot find old funds: the wallet then reads the
+    // old blocks from a node with the full history (known doors, then the bootstrap seeds)
+    c.env("VEYLON_HISTORY_RPC", env.seeds().join(","));
+    c.env("VEYLON_DOORS_FILE", env.data.join("discovered-doors.json"));
     if background {
         c.env("VEYLON_STOP_FILE", bg_stop_file());
         // all cores but one: quiet tidying must not freeze the computer, but it must not crawl either
