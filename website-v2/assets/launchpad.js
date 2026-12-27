@@ -3,7 +3,7 @@
 
 (function () {
   const NODES = {
-    mainnet: ['https://veylon-eu1.fthelper.app', 'https://veylon-eu2.fthelper.app', 'https://veylon-eu3.fthelper.app', 'https://veylon-gcp.fthelper.app'],
+    mainnet: [],
     testnet: ['https://veylon-gcp.fthelper.app/testnet']
   };
 
@@ -26,6 +26,10 @@
 
   function apiBases() {
     const net = document.documentElement.getAttribute('data-network') || state.network;
+    if (net !== 'testnet' && window.VeylonMesh && typeof window.VeylonMesh.getCandidates === 'function') {
+      const c = window.VeylonMesh.getCandidates('mainnet').filter((u) => !/^http:/.test(u)).slice(0, 6);
+      if (c.length) return c;
+    }
     return net === 'testnet' ? NODES.testnet : NODES.mainnet;
   }
 

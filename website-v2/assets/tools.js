@@ -49,7 +49,11 @@
       const b = window.VeylonMesh.getActiveEndpoint(net);
       if (b && typeof b === "string") return b.replace(/\/+$/, "");
     }
-    return net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "https://veylon-gcp.fthelper.app";
+    if (net !== "testnet" && window.VeylonMesh && typeof window.VeylonMesh.getCandidates === "function") {
+      const c = window.VeylonMesh.getCandidates(net)[0];
+      if (c) return c.replace(/\/+$/, "");
+    }
+    return net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "";
   }
   async function apiFetch(path, opts) {
     const base = apiBase(activeNet());

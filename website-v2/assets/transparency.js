@@ -9,7 +9,7 @@
   const SCRIPT_SRC = (document.currentScript && document.currentScript.src) || "";
   const STORAGE_NET_KEY = "veylon.transparency.net.v1";
   const DEFAULT_ENDPOINTS = {
-    mainnet: ["https://veylon-eu1.fthelper.app", "https://veylon-eu2.fthelper.app", "https://veylon-eu3.fthelper.app", "https://veylon-gcp.fthelper.app"],
+    mainnet: [],
     testnet: ["https://veylon-gcp.fthelper.app/testnet"]
   };
 
@@ -101,18 +101,21 @@
   }
 
   async function fetchTransparency(net) {
-    if (window.VeylonMesh && typeof window.VeylonMesh.fetchJson === "function") {
+    if (window.VeylonMesh && typeof window.VeylonMesh.fetchWithFailover === "function") {
       try {
-        const res = await window.VeylonMesh.fetchJson("/api/protocol/transparency", { network: net, timeoutMs: 6500 });
+        const res = await window.VeylonMesh.fetchWithFailover("/api/protocol/transparency", { net: net, timeoutMs: 6500 });
         if (res && res.ok) {
           return {
             data: res,
-            base: window.VeylonMesh.getActiveBase ? window.VeylonMesh.getActiveBase(net) : DEFAULT_ENDPOINTS[net][0]
+            base: window.VeylonMesh.getActiveBase ? window.VeylonMesh.getActiveBase(net) : null
           };
         }
       } catch (_) {}
     }
-    const bases = DEFAULT_ENDPOINTS[net] || DEFAULT_ENDPOINTS.mainnet;
+    let bases = DEFAULT_ENDPOINTS[net] || [];
+    if (net !== "testnet" && window.VeylonMesh && typeof window.VeylonMesh.getCandidates === "function") {
+      bases = window.VeylonMesh.getCandidates(net).slice(0, 6);
+    }
     for (const base of bases) {
       try {
         const ctrl = new AbortController();

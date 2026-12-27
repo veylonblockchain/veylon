@@ -201,7 +201,10 @@
         init: (opts && opts.init) || {}
       });
     }
-    const base = net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "https://veylon-gcp.fthelper.app";
+    let base = net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "";
+    if (net !== "testnet" && window.VeylonMesh && typeof window.VeylonMesh.getCandidates === "function") {
+      base = (window.VeylonMesh.getCandidates(net)[0] || "").replace(/\/+$/, "");
+    }
     const r = await fetch(base + path, (opts && opts.init) || {});
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || "HTTP " + r.status);

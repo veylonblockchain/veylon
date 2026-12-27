@@ -16,17 +16,17 @@
     (/^(127\.|localhost$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/.test(location.hostname) ||
       location.protocol === "file:");
 
+  // No fixed "main" nodes for Mainnet: every door is equal. The list of known doors is read at
+  // run time from the published seed list, then grows from /api/mesh/peers and the local cache.
+  // Testnet (developer only) keeps its single door.
   const DEFAULT_SEEDS = {
-    mainnet: [
-      "https://veylon-eu1.fthelper.app",
-      "https://veylon-eu2.fthelper.app",
-      "https://veylon-eu3.fthelper.app",
-      "https://veylon-gcp.fthelper.app"
-    ],
+    mainnet: [],
     testnet: [
       "https://veylon-gcp.fthelper.app/testnet"
     ]
   };
+  const PUBLISHED_FALLBACK = "https://aegisai-sol.github.io/veylon-site/seeds-mainnet.json";
+  const SCRIPT_SRC = (typeof document !== "undefined" && document.currentScript && document.currentScript.src) || "";
 
   const LOCAL_SEEDS = {
     mainnet: ["http://127.0.0.1:9545", "http://127.0.0.1:18545"],
@@ -36,8 +36,19 @@
   const state = {
     activeEndpoint: { mainnet: null, testnet: null },
     lastRace: { mainnet: null, testnet: null },
+    published: { mainnet: [], testnet: [] },
+    healthy: { mainnet: [], testnet: [] },
     webrtcPeers: new Map()
   };
+
+  function shuffle(arr) {
+    const b = arr.slice();
+    for (let i = b.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = b[i]; b[i] = b[j]; b[j] = t;
+    }
+    return b;
+  }
 
   function normalizeOrigin(url) {
     if (!url || typeof url !== "string") return null;
@@ -108,8 +119,9 @@
     if (state.activeEndpoint[n]) list.push(state.activeEndpoint[n]);
     list.push(...readList(CUSTOM_PREFIX + n));
     if (IS_LOCAL_HOST) list.push(...(LOCAL_SEEDS[n] || []));
+    list.push(...shuffle(state.published[n] || []));
     list.push(...(DEFAULT_SEEDS[n] || []));
-    list.push(...getCachedPeers(n));
+    list.push(...shuffle(getCachedPeers(n)));
     if (Array.isArray(extraSeeds)) list.push(...extraSeeds);
     return Array.from(new Set(list.map(normalizeOrigin).filter(Boolean)));
   }
@@ -125,6 +137,33 @@
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  let publishedPromise = null;
+  // Reads the published list of doors (same site first, then the public copy) once per page.
+  function loadPublished() {
+    if (publishedPromise) return publishedPromise;
+    const urls = [];
+    if (SCRIPT_SRC) {
+      try { urls.push(new URL("../seeds-mainnet.json", SCRIPT_SRC).href); } catch (_) {}
+    }
+    urls.push(PUBLISHED_FALLBACK);
+    publishedPromise = (async () => {
+      for (const u of Array.from(new Set(urls))) {
+        try {
+          const j = await fetchJson(u, 4000);
+          const raw = [].concat(Array.isArray(j && j.endpoints) ? j.endpoints : [], Array.isArray(j && j.peers) ? j.peers : []);
+          const list = Array.from(new Set(raw.map(normalizeOrigin).filter(Boolean)));
+          if (list.length) {
+            state.published.mainnet = list;
+            saveCachedPeers("mainnet", list);
+            return list;
+          }
+        } catch (_) {}
+      }
+      return [];
+    })();
+    return publishedPromise;
   }
 
   async function discoverPeers(net, origin) {
@@ -160,13 +199,16 @@
   async function raceNodes(opts) {
     const o = opts || {};
     const net = o.net === "testnet" ? "testnet" : "mainnet";
-    const timeoutMs = typeof o.timeoutMs === "number" ? o.timeoutMs : 2800;
+    const timeoutMs = typeof o.timeoutMs === "number" ? o.timeoutMs : 4500;
+    if (net === "mainnet") {
+      await Promise.race([loadPublished().catch(() => []), new Promise((r) => setTimeout(r, 3500))]);
+    }
     const candidates = getCandidates(net, o.extraSeeds);
     const wantChain = net === "testnet" ? "veylon-testnet-v3" : "veylon-mainnet";
     const wantGenesis = o.requireGenesis || null;
     const started = Date.now();
 
-    const probes = candidates.slice(0, 12).map(async (ep) => {
+    const probes = candidates.slice(0, 16).map(async (ep) => {
       const t0 = Date.now();
       try {
         const data = await fetchJson(ep + "/api/status", timeoutMs);
@@ -211,6 +253,7 @@
 
     const best = settled[0];
     state.activeEndpoint[net] = best.endpoint;
+    state.healthy[net] = settled.map((s) => s.endpoint);
     saveCachedPeers(net, settled.map((s) => s.endpoint));
 
     // Opportunistically refresh peers from /api/mesh/peers in the background
@@ -248,7 +291,19 @@
     if (!raced.ok || !raced.endpoint) {
       throw new Error("No healthy Veylon mesh nodes reachable");
     }
-    return await fetchJson(raced.endpoint + path, timeoutMs, init);
+    // try the best door first, then the next healthy ones, so one slow door never blocks the page
+    const order = [raced.endpoint].concat((state.healthy[net] || []).filter((e) => e !== raced.endpoint)).slice(0, 3);
+    let lastErr = null;
+    for (const ep of order) {
+      try {
+        const out = await fetchJson(ep + path, timeoutMs, init);
+        state.activeEndpoint[net] = ep;
+        return out;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error("No healthy Veylon mesh nodes reachable");
   }
 
   /**
@@ -387,7 +442,10 @@
     raceNodes: raceNodes,
     fetchWithFailover: fetchWithFailover,
     connectPeer: connectPeer,
+    loadPublished: loadPublished,
     getActiveEndpoint: (net) => state.activeEndpoint[net === "testnet" ? "testnet" : "mainnet"],
+    getActiveBase: (net) => state.activeEndpoint[net === "testnet" ? "testnet" : "mainnet"],
     getLastRace: (net) => state.lastRace[net === "testnet" ? "testnet" : "mainnet"]
   };
+  if (typeof fetch === "function") loadPublished().catch(() => {});
 })(typeof window !== "undefined" ? window : globalThis);
