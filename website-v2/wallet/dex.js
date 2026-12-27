@@ -92,9 +92,10 @@ function renderStatus() {
 
 function fillTokens() {
   const sel = $('dx-token'), old = sel.value;
-  const opts = poolsList().map(x => `<option value="${esc(x.token)}" title="${esc(x.name)}">${esc(x.symbol)}</option>`).join('');
-  sel.innerHTML = opts || '<option value="">No pool yet</option>';
-  if (old && poolsList().some(x => x.token === old)) sel.value = old;
+  const all = DEX.tokens.slice().sort((a, b) => (b.pool ? 1 : 0) - (a.pool ? 1 : 0));
+  const opts = all.map(x => `<option value="${esc(x.token)}" title="${esc(x.name)}">${esc(x.symbol)}${x.pool ? '' : ' (no pool yet)'}</option>`).join('');
+  sel.innerHTML = opts || '<option value="">No tokens yet</option>';
+  if (old && all.some(x => x.token === old)) sel.value = old;
 }
 
 const plain = (v, dec) => fmtUnits(v, dec, dec).replace(/,/g, '');
@@ -134,10 +135,16 @@ function renderSwap() {
   $('dx-out-label').textContent = DIR ? 'You receive (' + (t ? t.symbol : 'token') + ')' : 'You receive (VEY)';
   $('dx-amt').placeholder = '0';
   placeChips(t, sel);
+  const op = $('dx-open-pool');
+  if (op) {
+    const need = netOn() && t && !pool;
+    op.classList.toggle('hidden', !need);
+    if (need) op.textContent = `No ${t.symbol} / VEY pool yet. Open it and set the first price`;
+  }
   if (!netOn() || !pool || !q) {
     $('dx-out').textContent = '-';
     $('dx-rate').textContent = '-'; $('dx-fee').textContent = '-'; $('dx-impact').textContent = '-'; $('dx-min').textContent = '-';
-    $('dx-pool-info').textContent = pool ? `Pool: ${fmtVey(pool.reserve_vey)} + ${fmtUnits(pool.reserve_tok, t.decimals)} ${t.symbol}` : '';
+    $('dx-pool-info').textContent = pool ? `Pool: ${fmtVey(pool.reserve_vey)} + ${fmtUnits(pool.reserve_tok, t.decimals)} ${t.symbol}` : (t && netOn() ? 'There is nothing to trade against yet: the first deposit opens the pool and sets the price.' : '');
     $('dx-swap-go').disabled = true;
     $('dx-bal-line').textContent = 'Public balance: ' + fmtVey(availVey());
     return;
@@ -266,7 +273,7 @@ function formPreview() {
     if (v < BigInt(DEX.min_pool_vey)) { prev.textContent = `Put at least ${fmtVey(DEX.min_pool_vey)} on the VEY side.`; return; }
     const shares = isqrt(v * tk);
     const my = shares > BigInt(DEX.min_liquidity) ? shares - BigInt(DEX.min_liquidity) : 0n;
-    prev.textContent = `Initial price: 1 VEY = ${fmtUnits(tk * 10n ** 9n / v, t.decimals, 8)} ${t.symbol}. You get ${my} pool shares (1000 locked for ever).`;
+    prev.textContent = `First price: 1 ${t.symbol} = ${fmtUnits(v * 10n ** BigInt(t.decimals) / tk, 9, 8)} VEY (1 VEY = ${fmtUnits(tk * 10n ** 9n / v, t.decimals, 8)} ${t.symbol}). You get ${my} pool shares (1000 locked for ever).`;
   } else if (FORM.mode === 'add') {
     const v = parseUnits($('dx-f-vey').value, 9);
     if (!p) return;
@@ -311,6 +318,22 @@ async function submitDex(build, label) {
   }
 }
 
+// Another wallet may open the same pool a moment before us. Re-read the chain first: if the pool now
+// exists we do NOT overwrite its price; we show the real price and switch to "Add liquidity".
+async function createPoolChecked(tok, v, tk, label) {
+  if (busy) return;
+  const W = H.getWallet(); if (!W) return;
+  fail(''); ok('');
+  await refresh(true);
+  const now = poolOf(tok);
+  if (now) {
+    const t = tokOf(tok);
+    openForm('add', tok);
+    return fail(`The ${t.symbol} / VEY pool was just opened by someone else. Its price is 1 ${t.symbol} = ${(now.price_vey_per_token || 0).toPrecision(6)} VEY. Add liquidity at that price instead.`);
+  }
+  submitDex(n => W.build_pool_create(tok, v, tk, feeStr(), BigInt(n)), label);
+}
+
 function formGo() {
   if (busy || !FORM || !netOn()) return;
   const t = tokOf(FORM.token), p = poolOf(FORM.token), W = H.getWallet();
@@ -330,7 +353,8 @@ function formGo() {
     if (v < BigInt(DEX.min_pool_vey)) return fail(`Put at least ${fmtVey(DEX.min_pool_vey)} on the VEY side.`);
     if (v + feeVey() > availVey()) return fail('Not enough public VEY for the deposit and the network fee.');
     if (tk > tokBal(FORM.token)) return fail(`Not enough ${t.symbol} in this public account.`);
-    submitDex(n => W.build_pool_create(FORM.token, f(v), f(tk), feeStr(), BigInt(n)), `Pool ${t.symbol}/VEY opened`);
+    const tok = FORM.token, price = fmtUnits(v * 10n ** BigInt(t.decimals) / tk, 9, 8);
+    return createPoolChecked(tok, f(v), f(tk), `Pool ${t.symbol}/VEY at 1 ${t.symbol} = ${price} VEY`);
   } else if (FORM.mode === 'add') {
     const v = parseUnits($('dx-f-vey').value, 9);
     if (v === null || v <= 0n) return fail('Enter a VEY amount.');
@@ -408,6 +432,7 @@ export function initDex(hooks) {
     const dir = DIR;
     submitDex(n => W.build_pool_swap(tok, dir, q.amt.toString(), q.minOut.toString(), deadline, feeStr(), BigInt(n)), dir ? `Swap VEY -> ${q.t.symbol}` : `Swap ${q.t.symbol} -> VEY`);
   };
+  if ($('dx-open-pool')) $('dx-open-pool').onclick = () => { const sel = $('dx-token').value; if (sel && tokOf(sel) && !poolOf(sel)) { setView('pools'); openForm('create', sel); } };
   $('dx-f-close').onclick = () => { FORM = null; $('dx-form').classList.add('hidden'); };
   $('dx-pools-list').onclick = ev => { const b = ev.target.closest('[data-dx-form]'); if (b && !b.disabled) openForm(b.dataset.dxForm, b.dataset.token, b.dataset.shares); };
   $('dx-pos-list').onclick = ev => { const b = ev.target.closest('[data-dx-form]'); if (b && !b.disabled) openForm(b.dataset.dxForm, b.dataset.token, b.dataset.shares); };

@@ -11,6 +11,35 @@ export async function checkUpdate(list, sig, current, verify) {
   return m.versionCode > current ? m : null;   // never go back to an older version
 }
 
+// Newer page files than the ones inside the APK: the list must carry a valid ML-DSA-65 signature of the
+// pinned release key; the app then checks every file against the SHA-256 in that list.
+export async function checkContentList(list, sig, current, verify) {
+  if (!verify(list, sig, PK)) throw new Error('Rejected: the content list has a bad signature.');
+  const m = JSON.parse(new TextDecoder().decode(list));
+  if (m.product !== 'veylon-android-content' || !Number.isInteger(m.seq) || typeof m.files !== 'object') throw new Error('Rejected: this is not the content list.');
+  return m.seq > current ? m : null;   // never go back to an older bundle
+}
+
+async function runContent() {
+  try {
+    await init({module_or_path: new URL('./pkg/veylon_wasm_bg.wasm', import.meta.url)});
+    const get = async f => { const r = await fetch(BASE + f, {cache: 'no-store'}); if (!r.ok) throw new Error('HTTP ' + r.status); return r; };
+    const list = new Uint8Array(await (await get('content.json')).arrayBuffer()), sig = await (await get('content.json.mldsa65.sig')).text();
+    const m = await checkContentList(list, sig, Number(VeyAndroid.contentSeq()), release_verify);
+    if (m) VeyAndroid.applyContent(new TextDecoder().decode(list));
+  } catch (e) { /* offline or not published yet: keep what runs now */ }
+}
+
+function contentBanner(text) {
+  if (!/^ready/.test(text) || document.getElementById('vey-content-banner')) return;
+  const b = document.createElement('div');
+  b.id = 'vey-content-banner';
+  b.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#2a1a5e;color:#fff;border:1px solid #8b5cf6;border-radius:10px;padding:10px 12px;font:14px system-ui;display:flex;gap:10px;align-items:center;justify-content:space-between';
+  b.innerHTML = '<span>New app pages are ready.</span><button type="button" style="background:#8b5cf6;color:#fff;border:0;border-radius:8px;padding:8px 12px">Reload</button>';
+  b.querySelector('button').onclick = () => VeyAndroid.reloadNow();
+  document.body.append(b);
+}
+
 async function run(say, quiet) {
   const get = async f => { const r = await fetch(BASE + f, {cache: 'no-store'}); if (!r.ok) throw new Error('Cannot reach the update list (HTTP ' + r.status + ').'); return r; };
   if (!quiet) say('Checking...');
@@ -35,7 +64,12 @@ if (typeof window !== 'undefined' && window.VeyAndroid && window.VeyAndroid.vers
   // asked once when the app opens, and again when it comes back after 30 minutes or more
   let asked = Date.now();
   setTimeout(() => run(say, true), 1500);
+  if (window.VeyAndroid.applyContent) {
+    window.veyContentStatus = contentBanner;
+    setTimeout(runContent, 2500);
+    setTimeout(() => window.VeyAndroid.liveOk && VeyAndroid.liveOk(), 15000);   // it started and ran: keep this bundle
+  }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && Date.now() - asked > 1800000) { asked = Date.now(); run(say, true); }
+    if (!document.hidden && Date.now() - asked > 1800000) { asked = Date.now(); run(say, true); if (window.VeyAndroid.applyContent) runContent(); }
   });
 }
