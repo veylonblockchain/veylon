@@ -110,9 +110,16 @@ async function veyEndpoints() {
     // browser "local network" prompt. A page served from this computer uses the local node first.
     // Anyone who wants their own node picks it under "Node connection".
     const local = 'http://127.0.0.1:' + c.mainnet.rpc_port, pub = c.mainnet.endpoints || [];
-    const listed = await veyListedNodes();
-    if (['localhost', '127.0.0.1', ''].includes(location.hostname)) out.push(local, ...pub, ...listed);
-    else out.push(...pub, ...listed, local);
+    // Never wait for the live-door lookup here: a slow door would hold up every page. Doors this device already
+    // knows (kept from earlier visits and from the last lookup) are used at once; the lookup runs in the background.
+    const listed = veyKnownDoors();
+    veyLiveDoors().catch(() => {});
+    // network.json is rewritten by a bot that only keeps doors that answered in time, so one slow door must not
+    // make the page lose the others: these two are always tried as well.
+    const pubAll = [...pub, ...VEY_EXTRA_DOORS];
+    const last = veyLastGood();
+    if (['localhost', '127.0.0.1', ''].includes(location.hostname)) out.push(local, ...(last ? [last] : []), ...pubAll, ...listed);
+    else out.push(...(last ? [last] : []), ...pubAll, ...listed, local);
     return [...new Set(out)];
   }
   const near = c.testnet.local_endpoints || [], seeds = c.testnet.endpoints_live ? c.testnet.endpoints || [] : [];  // planned public seeds are skipped until they are online
@@ -141,6 +148,17 @@ function veyKeptDoors() {
     return Array.isArray(l) ? l.filter(u => typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u)).slice(0, 24) : [];
   } catch (_) { return []; }
 }
+// Public doors the page always tries next to network.json (see veyEndpoints). Every door is still checked for the
+// right chain and genesis hash before it is used, so a wrong or dead entry here can only cost one quick probe.
+const VEY_EXTRA_DOORS = ['https://veylon-gcp.fthelper.app', 'https://veylon-laptop.fthelper.app'];
+// Doors known right now without any network call: kept from earlier visits plus the last live lookup.
+function veyKnownDoors() {
+  const live = VEY._liveDoors ? VEY._liveDoors.list.map(d => d.https).filter(h => /^https:\/\//.test(h) && !h.includes('.trycloudflare.com')) : [];
+  return [...new Set([...live, ...veyKeptDoors()])];
+}
+// The door that answered best last time is tried first and is checked again every time (never trusted blindly).
+const veyLastKey = () => 'vey.lastgood.' + VEY.net;
+function veyLastGood() { try { const u = localStorage.getItem(veyLastKey()); return u && /^https?:\/\/[^\s"'<>]+$/.test(u) ? u : null; } catch (_) { return null; } }
 function veyKeepDoors(found) {
   const l = [...new Set([...found, ...veyKeptDoors()])].filter(u => /^https:\/\//.test(u) && !u.includes('.trycloudflare.com')).slice(0, 24);
   try { if (l.length) localStorage.setItem(veyDoorKey(), JSON.stringify(l)); } catch (_) {}
@@ -209,25 +227,35 @@ async function veyListedNodes() {
   return [...new Set(doors.map(d => d.https).filter(h => /^https:\/\//.test(h) && !h.includes('.trycloudflare.com')))];
 }
 // A node that stopped answering is tried last from now on.
-function veyFail() { if (VEY.endpoint) VEY.bad.add(VEY.endpoint); VEY.endpoint = null; }
+function veyFail() { if (VEY.endpoint) VEY.bad.add(VEY.endpoint); VEY.endpoint = null; VEY.sick = false; }
 async function veyProbe(e) {
-  const r = await fetch(e + '/api/status', {signal: AbortSignal.timeout(3500), cache: 'no-store'});
+  const t0 = performance.now();
+  const res = await veyProbe1(e);
+  res.ms = Math.round(performance.now() - t0);
+  return res;
+}
+async function veyProbe1(e) {
+  const r = await fetch(e + '/api/status', {signal: AbortSignal.timeout(VEY.slow ? 14000 : 9000), cache: 'no-store'});
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = await r.json();
   if (j && j.loading === true) throw new Error('node is still loading');
   const isPruned = j.pruned === true || j.storage_mode === 'pruned' || j.storage_mode === 'light';
   if (isPruned) VEY.pruned.add(e); else VEY.pruned.delete(e);
-  if (VEY.testchain) { if (!/devnet|testnet|local/.test(String(j.chain_id))) throw new Error('not a test chain'); return {e, height: j.height || 0, pruned: isPruned}; }
+  // A node that answers but cannot see the network (isolated, still syncing, forked or with an old tip) is "sick": its numbers are old.
+  // It is used only when no healthy node answers. A local test chain has no peers by design, so it is never judged this way.
+  const sick = !VEY.testchain && veySick(j);
+  if (VEY.testchain) { if (!/devnet|testnet|local/.test(String(j.chain_id))) throw new Error('not a test chain'); return {e, height: j.height || 0, pruned: isPruned, sick: false}; }
   if (VEY.net === 'mainnet') {
     const want = (await veyCfg()).mainnet.mainnet_genesis_hash;
     if (j.chain_id !== 'veylon-mainnet') throw new Error('not a Veylon mainnet node');
     if (want && j.genesis_hash !== want) throw new Error('mainnet genesis hash mismatch (expected ' + want.slice(0, 8) + '...)');
-    return {e, height: j.height || 0, pruned: isPruned};
+    return {e, height: j.height || 0, pruned: isPruned, sick};
   }
   const id = (await veyCfg()).testnet.chain_id;
   if (j.chain_id !== id) throw new Error('not a node of ' + id);
-  return {e, height: j.height || 0, pruned: isPruned};
+  return {e, height: j.height || 0, pruned: isPruned, sick};
 }
+function veySick(j) { const h = j && j.health; return !!h && (h.state !== 'synced' || h.stale_tip === true); }
 async function veyEndpoint() {
   if (VEY.endpoint) return VEY.endpoint;
   if (!VEY._ep) VEY._ep = veyEndpoint2().finally(() => { VEY._ep = null; });
@@ -241,19 +269,35 @@ async function veyEndpoint2() {
     ...all.filter(e => !VEY.bad.has(e) && VEY.pruned.has(e)),
     ...all.filter(e => VEY.bad.has(e))
   ];
-  let bestArchive = null, bestPruned = null;
-  await Promise.all(eps.slice(0, 12).map(async e => {
+  // Ask every door at the same time. The page does not wait for slow doors: it takes the first good answer, gives the
+  // others a short moment (so a door that is a few blocks ahead is not skipped), then uses the quickest of the doors
+  // that are within 3 blocks of the best height seen. A full-history door is preferred over a pruned one.
+  const good = [], list = eps.slice(0, 12);
+  let pending = list.length, timer = null, sickTimer = null, finish;
+  const done = new Promise(r => { finish = r; });
+  list.forEach(async e => {
     try {
       const res = await veyProbe(e);
-      VEY.bad.delete(e);
-      if (!res.pruned) { if (!bestArchive || res.height > bestArchive.height) bestArchive = res; }
-      else { if (!bestPruned || res.height > bestPruned.height) bestPruned = res; }
+      VEY.bad.delete(e); good.push(res);
+      // A healthy answer ends the round after a short moment. A sick (isolated or old) answer does not: a healthy door that is a bit slower
+      // (a loaded server, a phone on mobile data) gets up to 5 s, otherwise the page would keep the fast sick door.
+      if (document.hidden) finish();
+      else if (!res.sick) { if (!timer) timer = setTimeout(finish, 900); }
+      else if (!sickTimer) sickTimer = setTimeout(finish, 5000);
     } catch (x) {
       errs.push([veyShort(e), /fetch|network|abort|time/i.test(x.name + ' ' + x.message) ? 'not answering' : x.message]);
-    }
-  }));
-  const chosen = bestArchive || bestPruned;
+    } finally { if (--pending <= 0) finish(); }
+  });
+  if (pending > 0) await done;
+  clearTimeout(timer); clearTimeout(sickTimer);
+  const pick = l => { if (!l.length) return null; const top = Math.max(...l.map(r => r.height)); return l.filter(r => r.height >= top - 3).sort((x, y) => x.ms - y.ms)[0]; };
+  // Healthy nodes first (full history before pruned); a sick node is taken only when nothing healthy answered.
+  const fine = good.filter(r => !r.sick);
+  const chosen = pick(fine.filter(r => !r.pruned)) || pick(fine) || pick(good.filter(r => !r.pruned)) || pick(good);
   VEY.endpoint = chosen ? chosen.e : null;
+  VEY.sick = !!(chosen && chosen.sick); VEY.pickedAt = Date.now();
+  VEY.slow = !chosen;  // after a round where nobody answered in time, the next round waits longer
+  if (chosen) { VEY.ms = chosen.ms; if (!chosen.sick) try { localStorage.setItem(veyLastKey(), chosen.e); } catch (_) {} }
   VEY.tried = errs;
   if (!VEY.endpoint) throw new Error('No Veylon node reachable (tried ' + errs.length + ')');
   // Opportunistically refresh dynamic community public doors from /api/mesh/peers & /api/peers in background
@@ -266,15 +310,27 @@ async function veyEndpoint2() {
 async function veyApi(path) {
   const callOnce = async () => {
     const ep = await veyEndpoint();
-    const r = await fetch(ep + path, {signal: AbortSignal.timeout(15000), cache: 'no-store'});
+    const r = await fetch(ep + path, {signal: AbortSignal.timeout(9000), cache: 'no-store'});
     if (r.ok) return {ok: true, data: await r.json()};
     let m = 'HTTP ' + r.status;
     try { m = (await r.json()).error || m; } catch (_) {}
     return {ok: false, status: r.status, error: m, ep};
   };
+  // The door chosen once must not stay chosen forever: while the status is polled, look again every 90 s (every 15 s while the chosen
+  // door is sick), so a door that fell behind or lost the network is left for a healthy one. If nobody answers, the old door stays.
+  if (path === '/api/status' && VEY.endpoint && Date.now() - (VEY.pickedAt || 0) > (VEY.sick ? 15000 : 90000)) {
+    const old = VEY.endpoint, oldSick = VEY.sick; VEY.endpoint = null;
+    try { await veyEndpoint(); } catch (_) { VEY.endpoint = old; VEY.sick = oldSick; VEY.pickedAt = Date.now(); }
+  }
   let res;
   try { res = await callOnce(); }
   catch (_) { veyFail(); res = await callOnce(); }
+  // A door that now says "isolated" or "stale tip" is replaced at once, if a healthier one exists.
+  if (res.ok && path === '/api/status' && veySick(res.data) && !VEY.sick) {
+    const old = VEY.endpoint; VEY.endpoint = null; VEY.bad.add(old);
+    try { const again = await callOnce(); if (again.ok && !VEY.sick) return again.data; } catch (_) {}
+    VEY.bad.delete(old); VEY.endpoint = old; VEY.sick = true; VEY.pickedAt = Date.now();
+  }
   if (!res.ok) {
     const prunedErr = /old blocks|pruned|block not found|full storage/i.test(res.error);
     if (res.status >= 500 || prunedErr) {

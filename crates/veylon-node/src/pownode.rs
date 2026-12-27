@@ -347,7 +347,7 @@ impl PowNode {
             chain.add_checkpoint(c.clone()).map_err(|e| format!("checkpoint {}: {e}", c.height))?;
         }
         if cfg.pool.is_some() && !chain.pp.shielded_enabled {
-            return Err("pool mining is OFF on this network (needs shielded payouts, disabled at genesis); mine solo with veylon-node mine / veylon-miner".into());
+            return Err("pool mining is OFF on this network (needs shielded payouts; shielded transactions are switched off on this network); mine solo with veylon-node mine / veylon-miner".into());
         }
         let pool = cfg.pool.as_ref().map(|p| ShareChain::new(PoolParams { pool_id: p.pool_id.clone(), ratio: p.ratio, window: p.window, fee_bps: 0 }));
         if let Some(ps) = &cfg.pool_server {

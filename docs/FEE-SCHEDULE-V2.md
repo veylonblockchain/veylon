@@ -11,7 +11,7 @@ Base unit: `UNIT = 1_000_000_000` (1 VEY = 10^9 base units, 9 decimals).
 | `.vey` name, 5+ characters, per term | 1 VEY | 5 VEY |
 | L2/L3 `L2Commit` data | min fee + 1,000 base units per byte (0.000001 VEY/byte) | same |
 
-Domain prices: 50% burned, 50% returned to the mining reward reserve.
+Domain prices: before block 29,900 on mainnet (and on chains without a Genesis Treasury) 50% burned, 50% returned to the mining reward reserve; from block 29,900 on mainnet 100% goes to the Genesis Treasury and nothing is burned (QIP-0028, QIP-0034).
 
 From block 29,500 on mainnet (testnet-v3: block 139), QIP-0023: flex names of 1 to 100
 characters for 1 day to forever. Entry 500 / 100 / 20 / 5 / 1 VEY for 1 / 2 / 3 / 4 / 5+ characters, rent per

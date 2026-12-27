@@ -554,7 +554,8 @@ impl Wallet {
         let s = self.account_signer()?;
         tx.sign_account(&self.data.chain_id, |m| s.sign(m))
     }
-    /// Transparent VEY transfer (mainnet at genesis: shielded transactions are disabled).
+    /// Transparent (public account) VEY transfer: the only kind while shielded transactions are off
+    /// (mainnet at genesis); afterwards used for `send --public` and exchange deposit accounts (amount is public).
     pub fn build_transfer(&self, to_account: H256, amount: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
         let s = self.account_signer()?;
         let pk = s.public_key();

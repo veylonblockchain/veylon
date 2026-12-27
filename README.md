@@ -1,8 +1,8 @@
 # Veylon (VEY) — experimental post-quantum private L1
 
-> **Status: research prototype, v0.1.2 — public testnet `quantaveil-public-testnet-1` live (5 validators, 3 hosts, one operator).**
-> Not audited. Not secure. Not production-ready.
-> The zero-knowledge proof for private transfers is a **placeholder** (unsound). Testnet tokens have no value.
+> **Status (2026-12): Veylon mainnet `veylon-mainnet` is a proof-of-work chain (PowNode, ML-DSA-65 + ML-KEM-768); shielded payments are on by default, transparent accounts also exist.**
+> Private transfers use the Winterfell STARK proof `veylon-stark-v2-rp128`: sound, but **not zero-knowledge**. Not externally audited. Testnet coins have no value.
+> The text below is the original design write-up; the HotStuff proof-of-stake parts describe the old testnet-1 only. Exchange integration: `docs/EXCHANGE-INTEGRATION.md`.
 
 Veylon is an original layer-1 design that combines:
 - **Shielded notes** (UTXO-style private balances; amounts, sender and receiver hidden) — consensus today uses the Winterfell STARK v2 proof system (hash-based, no trusted setup), which is **NOT zero-knowledge** and not externally audited; a zero-knowledge v3 prover exists in code but is not in consensus yet (needs a QIP / coordinated upgrade). Not private by default.

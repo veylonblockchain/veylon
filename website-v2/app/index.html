@@ -381,7 +381,7 @@ details.card summary{cursor:pointer}
     <p class="notice err hidden" id="f-err"></p><p class="notice ok hidden" id="f-ok"></p>
     <div class="card" style="margin-top:12px;padding:14px"><b>Before you pay</b>
      <ul class="small" style="margin:8px 0 0;padding-left:18px">
-      <li>One payment of 0.1 VEY plus the network fee: 0.05 is destroyed, 0.05 and the fee go to the miner.</li>
+      <li>One payment of 0.1 VEY plus the network fee: 0.05 VEY goes to the Genesis Treasury (nothing is destroyed), 0.05 VEY and the network fee go to the miner.</li>
       <li>The token does not expire. Its name, symbol, supply and creator are <b>public forever</b>.</li>
       <li>It cannot be edited or deleted, and no more can be minted later. Every full node keeps the record.</li>
       <li>A new token has no price or value by itself. No refunds.</li>
@@ -406,7 +406,8 @@ details.card summary{cursor:pointer}
     <div class="dom-res"><span class="dom-name" id="d-label"></span><span class="pill" id="d-state"></span></div>
     <div id="d-owner" class="small mut hidden" style="margin-top:8px"></div>
     <div class="dom-res" style="margin-top:10px"><span class="small mut">Price</span><span class="dom-price" id="d-price"></span></div>
-    <div class="dom-res small" id="d-netfee-row"><span class="mut">Network fee</span><span id="d-netfee"></span></div>
+    <div class="dom-res small" id="d-netfee-row"><span class="mut">Network fee (paid to the miner)</span><span id="d-netfee"></span></div>
+    <div class="dom-res small" id="d-total-row"><span class="mut">You pay altogether</span><span id="d-total-top"></span></div>
     <div class="small mut" id="d-split"></div>
     <div class="adv small mut" id="d-adv" style="margin-top:6px"></div>
    </div>
@@ -418,11 +419,11 @@ details.card summary{cursor:pointer}
    <div class="card hidden" id="d-before" style="margin-top:12px;padding:14px">
     <b>Before you pay</b>
     <ul class="small" style="margin:8px 0 0;padding-left:18px">
-     <li>You pay <b id="d-b-total"></b> in total.</li>
+     <li>You pay <b id="d-b-name"></b> for the name + <b id="d-b-fee"></b> network fee = <b id="d-b-total"></b> in total.</li>
      <li>The name is yours for <b id="d-b-days"></b><span id="d-b-untilw">, until about <b id="d-b-until"></b></span>. <span id="d-b-perm">It is not permanent, and a permanent name cannot be bought today.</span></li>
      <li id="d-b-grace">After that date there is <b>no grace period</b>: anyone can register it. Only you can renew it, and only before it expires.</li>
      <li>The name and your account are <b>public forever</b>. Every full node keeps the record.</li>
-     <li>Money: <b id="d-b-burn"></b> is destroyed, <b id="d-b-res"></b> goes to the miners' reward reserve, the network fee goes to the miner. Nobody else receives it.</li>
+     <li>Money: <span id="d-b-money"></span> The network fee goes to the miner who puts the transaction in a block. Nobody else receives it.</li>
      <li>No refunds. A confirmed payment cannot be undone.</li>
     </ul>
    </div>

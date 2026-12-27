@@ -200,7 +200,7 @@ pub enum Tx {
         #[serde(default, skip_serializing_if = "Vec::is_empty", with = "bytes")]
         extra: Vec<u8>,
         /// TRANSPARENT payouts (account id, amount): used instead of `outputs` on chains with
-        /// shielded transactions disabled (mainnet at genesis, until real STARK proofs ship).
+        /// shielded transactions disabled (mainnet at genesis; mainnet has shielded transactions on now).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         payouts: Vec<Payout>,
     },
@@ -275,8 +275,10 @@ pub enum Tx {
     },
     /// T7: register or renew a ".vey" name, paid from the transparent account of 'owner_pk'.
     /// 'name' is the canonical label (no ".vey" suffix, see normalize_domain); 'price' must equal
-    /// domain_price(name, terms) exactly (no surprise charges). Half the price is burned, half goes
-    /// to the reward reserve (paid back to miners over time); 'fee' goes to the block's miner.
+    /// domain_price(name, terms) exactly (no surprise charges). Once the Genesis Treasury is active
+    /// (mainnet, height 29 900) 100% of the price goes to the treasury and nothing is burned (see
+    /// domain_split). Older blocks keep the legacy split (half burned, half to the reward reserve) so
+    /// they still validate. 'fee' goes to the block's miner.
     DomainRegister {
         #[serde(with = "bytes")]
         owner_pk: Vec<u8>,
@@ -696,8 +698,9 @@ pub struct CoinbaseOutput {
 }
 
 /// Minimum VEY fee to create a token (spam protection): 0.1 VEY (fee schedule v2, used by mainnet and
-/// every new chain). TOKEN_CREATE_BURN of it (half) is burned (removed from the reward reserve forever);
-/// the rest goes to the miner like any fee. The public testnet-v2 chain keeps FEES_LEGACY (see fee_schedule).
+/// every new chain). TOKEN_CREATE_BURN of it (half) is the "burn share": with an active Genesis Treasury (mainnet) it goes to
+/// the treasury and nothing is destroyed (State::burn_or_keep); only chains without a treasury destroy it.
+/// The rest goes to the miner like any fee. The public testnet-v2 chain keeps FEES_LEGACY (see fee_schedule).
 pub const TOKEN_CREATE_FEE: u64 = UNIT / 10;
 pub const TOKEN_CREATE_BURN: u64 = UNIT / 20;
 /// Launch (token + pool in one transaction): 0.2 VEY, half to the Genesis Treasury, half for the miner (owner: "raise the fee a little", 2026-12-22).
@@ -721,7 +724,8 @@ pub const DOMAIN_MAX_TERMS: u32 = 10;
 pub const DOMAIN_PRICE_3: u64 = 20 * UNIT;
 pub const DOMAIN_PRICE_4: u64 = 5 * UNIT;
 pub const DOMAIN_PRICE_5_PLUS: u64 = UNIT;
-/// Share of the price that is burned (basis points); the rest goes to the reward reserve.
+/// LEGACY split only (before the Genesis Treasury is active): share of the price that is burned (basis
+/// points); the rest goes to the reward reserve. With an active treasury see domain_split: 100% to the treasury.
 pub const DOMAIN_BURN_BPS: u64 = 5_000;
 
 /// Protocol fees that are consensus rules (base units). They are NOT fixed in genesis: a later
@@ -986,7 +990,7 @@ pub fn domain_price(label: &str, terms: u32) -> Option<u64> {
     domain_price_per_term(label).checked_mul(terms as u64)
 }
 
-/// Burned part of a domain price (the rest goes to the reward reserve).
+/// Legacy burned part of a domain price (only used by domain_split before the Genesis Treasury is active).
 pub fn domain_burn(price: u64) -> u64 {
     (price as u128 * DOMAIN_BURN_BPS as u128 / 10_000) as u64
 }

@@ -73,7 +73,7 @@ Non-interactive use: `--password-file <file>` or `VEYLON_WALLET_PASS`. Back up w
 On testnet-v2, mining rewards arrive as **shielded notes**, while `.vey` names are paid from the **transparent account**. Move funds first:
 ```bash
 ./veylon-wallet unshield --amount 30 --wait          # shielded notes -> your transparent account (amount becomes public)
-./veylon-wallet domain-register --name myname --wait # 5+ chars: 1 VEY/term on new chains (5 VEY on testnet-v2 legacy fees), 50% burned
+./veylon-wallet domain-register --name myname --wait # 5+ chars: 1 VEY/term on new chains (5 VEY on testnet-v2 legacy fees); on chains with a Genesis Treasury (mainnet since block 29,900) all of it goes to the Treasury, nothing is burned
 ./veylon-wallet domain-resolve --name myname
 ```
 `unshield` needs nodes that run the release containing it (after `v2.0.0-rc.3`); older nodes reject the transaction.

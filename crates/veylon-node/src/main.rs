@@ -245,7 +245,7 @@ enum Cmd {
         small_ram: bool,
         #[arg(long)]
         initial_difficulty: Option<u64>,
-        /// mainnet = the final mainnet parameters (10 s, 6-month ramp, 4-year half-life, shielded OFF)
+        /// mainnet = the final mainnet parameters (10 s, 6-month ramp, 4-year half-life; shielded txs start OFF at genesis and are enabled by the on-chain gate)
         #[arg(long)]
         profile: Option<String>,
     },

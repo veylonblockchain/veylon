@@ -174,7 +174,7 @@ impl App {
         }
         card(ui, |ui| {
             title(ui, self.t("A .vey name", ".vey име"));
-            hint(ui, self.t("A short name for your account. Shorter names cost more. Half of the price is burned (destroyed). Paid from public coins (unshield first).", "Кратко име за сметката ти. По-кратките са по-скъпи. Половината от цената се изгаря (унищожава). Плаща се от публичните монети (първо unshield)."));
+            hint(ui, self.t("A short name for your account. Shorter names cost more. The whole price goes to the Genesis Treasury; nothing is burned. Paid from public coins (unshield first).", "Кратко име за сметката ти. По-кратките са по-скъпи. Цялата цена отива в Genesis Treasury, нищо не се изгаря. Плаща се от публичните монети (първо unshield)."));
             let typed = self.create.domain.trim().to_lowercase();
             ui.horizontal(|ui| {
                 input(ui, &mut self.create.domain, "name.vey", 220.0);
@@ -194,7 +194,11 @@ impl App {
                     let name = format!("{}.vey", n.trim_end_matches(".vey"));
                     let (price, burned, flex) = (*price, *burned, *flex);
                     let span = if flex { self.t("for 1 year", "за 1 година") } else { self.t("for about 61 days", "за около 61 дни") };
-                    ui.label(format!("{name}: {} {span} · {}: {}", vey(price), self.t("burned", "изгарят се"), vey(burned)));
+                    if burned == 0 {
+                        ui.label(format!("{name}: {} {span} · {}", vey(price), self.t("all to the Genesis Treasury, nothing burned", "всичко в Genesis Treasury, нищо не се изгаря")));
+                    } else {
+                        ui.label(format!("{name}: {} {span} · {}: {}", vey(price), self.t("burned", "изгарят се"), vey(burned)));
+                    }
                     ui.label(format!("{}: 0.0001 VEY · {}: {}", self.t("Network fee", "Такса на мрежата"), self.t("Total", "Общо"), vey(price + 100_000)));
                     if flex {
                         hint(ui, self.t("The web wallet also offers any period from 1 day to forever.", "В уеб портфейла можеш да избереш и друг срок, от 1 ден до завинаги."));

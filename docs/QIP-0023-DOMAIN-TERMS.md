@@ -12,8 +12,8 @@
 ## 1. Mainnet before block 29,500
 
 A term is 525,600 blocks (about 61 days at 10 s). A user buys 1 to 10 whole terms. Names are 3 to 32
-characters. Price per term: 20 / 5 / 1 VEY for 3 / 4 / 5+ characters. Half is burned, half goes to the
-reward reserve. No grace period. No permanent option.
+characters. Price per term: 20 / 5 / 1 VEY for 3 / 4 / 5+ characters. At that time half was burned and half went to the
+reward reserve (no name was ever registered under that rule on mainnet; the money rule changed at block 29,900, see QIP-0034). No grace period. No permanent option.
 
 ## 2. Flex rules (testnet from 139, mainnet from 29,500)
 
@@ -24,7 +24,7 @@ reward reserve. No grace period. No permanent option.
 | Price | `entry(length) + entry(length) * min(days, 7,300) / 60`, rounded **up** to the base unit, so no period costs more than forever |
 | Forever | `entry + 20 years of rent` = `entry * (60 + 7,300) / 60`; the record never expires |
 | Renewal | owner only, while active; pays the same formula; the remaining lifetime may not pass 36,500 days; a name can be upgraded to forever; a forever name cannot be renewed again |
-| Split | unchanged: half burned, half to the reward reserve |
+| Split | as written 2026-12: half burned, half to the reward reserve. **Superseded:** from block 29,900 on mainnet 100 % goes to the Genesis Treasury and nothing is burned (QIP-0028, QIP-0034) |
 | Day length | `86,400,000 / block_time_ms` blocks (testnet-v3: 17,280 blocks of 5 s) |
 | Transaction | the existing `DomainRegister`; on a flex chain its `terms` field counts days, and `u32::MAX` means forever |
 | Switch | per chain and height (`DOMAIN_FLEX_CHAINS`): `veylon-mainnet` from block 29,500; `veylon-testnet-v3` from block 139 (its two older registrations at blocks 80 and 89 keep the term rules, so history still validates). |

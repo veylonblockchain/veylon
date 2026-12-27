@@ -62,23 +62,25 @@ xychart-beta
 | About 173.1 million VEY a year | Year 1: 121.9 million. Highest year (2): 139.7 million |
 | Cap reached in under 6 years without a lower reward | The reward already falls every block; 63 % is mined after 6 years |
 | Halving every 2 years (illustration) | Smooth curve, half-life about 4 years, no steps |
-| Name payments: 50 % burned, 50 % to the miner | 50 % burned, 50 % to the reward reserve, paid out to miners over many years |
+| Name payments: 50 % burned, 50 % to the miner | Old design: 50 % burned, 50 % to the reward reserve. **Since block 29,900 on mainnet: 100 % to the Genesis Treasury, nothing burned** |
 | Transfer fee about 0.001 VEY | Minimum and wallet default is 0.00001 VEY |
 | Domain about 5 VEY a year | 1 VEY per term for 5+ characters, but a term is about **61 days**, so about 6 VEY a year |
 | Storage fees 90 % to storage nodes | No storage payments exist; this is a proposal |
 
 ## 3. Where fees go today (LIVE)
 
-| What you pay for | Price | Burned | Reward reserve | Miner of the block |
+Rules in force on mainnet since block 29,900 (corrected 2026-12-27; the older split of 50 % burned is not applied):
+
+| What you pay for | Price | Burned | Genesis Treasury | Miner of the block |
 |---|---:|---:|---:|---:|
 | Transfer | 0.00001 VEY or more | 0 | 0 | 100 % |
-| Token creation | 0.1 VEY + transfer fee | 0.05 | 0 | 0.05 + transfer fee |
-| `.vey` name, 5+ characters, per term | 1 VEY + transfer fee | 0.5 | 0.5 | transfer fee |
-| `.vey` name, 4 characters | 5 VEY + transfer fee | 2.5 | 2.5 | transfer fee |
-| `.vey` name, 3 characters or fewer | 20 VEY + transfer fee | 10 | 10 | transfer fee |
+| Token creation | 0.1 VEY + transfer fee | 0 | 0.05 | 0.05 + transfer fee |
+| `.vey` name, 5+ characters, per term | 1 VEY + transfer fee | 0 | 1 (100 % of the price) | transfer fee |
+| `.vey` name, 4 characters | 5 VEY + transfer fee | 0 | 5 | transfer fee |
+| `.vey` name, 3 characters or fewer | 20 VEY + transfer fee | 0 | 20 | transfer fee |
 
-Coins are not used up by paying fees. They move to miners, or back to the reserve from which miners
-are paid later. Only the burned part leaves the supply for good.
+Coins are not used up by paying fees. They go to the miner, or to the Genesis Treasury. No L1 VEY is burned
+(measured on mainnet: total burned 0).
 
 **Name terms are shorter than they look.** A term is 525,600 blocks. That is a year at 60-second
 blocks, but mainnet uses 10-second blocks, so it lasts about 61 days. The wallet and Explorer already
@@ -90,6 +92,8 @@ forbidden. Price = entry by length + rent per day (entry / 60); forever = entry 
 period costs more than that. 30-day grace period for the owner. See `docs/QIP-0023-DOMAIN-TERMS.md`.
 
 ## 4. Fee scenarios
+
+> **Superseded (2026-12-27).** The scenario tables in this section and the next two use the first design (name money split 50 % burned and 50 % reward reserve). Mainnet no longer does that: all name money goes to the Genesis Treasury and nothing is burned. Read the "Burned" and "Reward reserve" rows as "Genesis Treasury" (their sum); the miner-income tables are not recomputed and should not be quoted.
 
 These usage levels are **assumptions**, the same every year. They are not forecasts.
 
@@ -174,7 +178,7 @@ active.
 1. **Make a name term last a year** (3,155,760 blocks), keeping the price per term. Names become
    6 times cheaper per year, so this also lowers fee income (table above).
 2. **Add a grace period for names** (for example 30 days) in which only the owner can renew.
-3. **Keep the current fee split.** Burning is small and the reserve already sends money back to miners.
+3. **Keep the current fee split.** Name and token money goes to the Genesis Treasury; nothing is burned.
 4. **Review prices once a year** with real use numbers instead of guessing now.
 5. **No endless emission.** The 1 billion cap is fixed. If fees stay too small, the options are a
    demand-based transfer fee or merged incentives, discussed openly before any change.

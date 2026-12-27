@@ -103,9 +103,10 @@ pub struct PowParams {
     pub launch_tba: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub launch_time_ms: u64,
-    /// SAFETY GATE: shielded (private) transactions are valid only when true. Mainnet starts with
-    /// false (transparent coinbase + transfers only) because the shielded validity proof is still a
-    /// placeholder; a QIP re-enables them once real STARK proofs ship. Testnets: true.
+    /// SAFETY GATE: shielded (private) transactions are valid only when true. Mainnet launched with
+    /// false (transparent coinbase + transfers only) and was switched on by QIP once the real STARK
+    /// proofs shipped (veylon-stark-v2-rp128: sound proofs, not zero-knowledge, so amounts are hidden
+    /// by the commitment scheme but the proof itself is not a ZK proof). Testnets: true.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub shielded_enabled: bool,
     /// T9 SAFETY GATE: on-chain EVM transactions (EvmDeploy / EvmCall) are valid only when true.

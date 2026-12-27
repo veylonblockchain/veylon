@@ -3,6 +3,23 @@
 //! Keystores are encrypted (format "veylon-keystore" v1: Argon2id + AES-256-GCM, see keystore.rs).
 //! Password source: VEYLON_WALLET_PASS env var, --password-file, or an interactive prompt (no echo).
 //! Legacy plaintext keystores and raw node wallet.key files still open; upgrade with migrate.
+/// `--json`: the human text of a command goes to stderr and stdout carries only the JSON result,
+/// so a script can parse stdout (exchange integration, see docs/EXCHANGE-INTEGRATION.md).
+static JSON_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn json_mode() -> bool {
+    JSON_OUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+macro_rules! say {
+    ($($a:tt)*) => {
+        if json_mode() { eprintln!($($a)*) } else { println!($($a)*) }
+    };
+}
+/// One JSON document on stdout (the only thing a `--json` command prints there).
+fn emit_json(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+mod deposits;
 mod keystore;
 mod treasury_cmd;
 
@@ -33,6 +50,10 @@ struct Cli {
     /// Read the keystore password from this file (first line). Alternatives: VEYLON_WALLET_PASS, interactive prompt.
     #[arg(long, global = true)]
     password_file: Option<PathBuf>,
+    /// Machine-readable result: print one JSON document on stdout (human text goes to stderr).
+    /// Supported by: new, import, address, balance, send (also to an account id), unshield, deposits.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -86,6 +107,31 @@ enum Cmd {
         #[arg(long)]
         notes: bool,
     },
+    /// Deposit scan for exchanges and merchants: every incoming payment as JSON (always JSON on stdout):
+    /// amount, transaction id, block height, confirmations, shielded or transparent, memo.
+    /// Shielded deposits are found with the wallet or with a viewing key (which cannot spend);
+    /// transparent deposits are payments to this wallet's account id (`acct:<id>`, shown by `address --json`).
+    Deposits {
+        /// Scan with a viewing key file (from export-viewing-key) instead of the keystore: a watch-only server needs no spend key.
+        #[arg(long)]
+        viewing_key: Option<PathBuf>,
+        /// State file: remembers what was scanned so each run only reads new blocks. It holds amounts and memos but no keys.
+        /// Without it every run scans from the start.
+        #[arg(long)]
+        state: Option<PathBuf>,
+        /// A deposit counts as "confirmed" at this many confirmations (default: the node's recommended_confirmations).
+        #[arg(long)]
+        min_confirmations: Option<u64>,
+        /// First block of the transparent scan when there is no state yet (default 1). Use the height at which the deposit wallet was created.
+        #[arg(long)]
+        from_height: Option<u64>,
+        /// Add the full shielded address (about 2 500 characters) to every shielded deposit.
+        #[arg(long)]
+        with_address: bool,
+        /// Skip the transparent (public account) scan; only shielded deposits.
+        #[arg(long)]
+        no_transparent: bool,
+    },
     /// Merge many small notes into few big ones, so any amount can be sent in one payment.
     /// One payment can spend at most 4 notes; mined rewards arrive as one small note per block.
     /// Merging sends the notes back to your own wallet (only the small network fee is paid).
@@ -133,7 +179,7 @@ enum Cmd {
         public: bool,
     },
     /// Register or renew a ".vey" name (paid from the transparent account balance; tiered price,
-    /// 50% burned). Shows a phishing warning for look-alike names.
+    /// 100% goes to the Genesis Treasury, nothing is burned). Shows a phishing warning for look-alike names.
     DomainRegister {
         #[arg(long)]
         name: String,
@@ -169,7 +215,7 @@ enum Cmd {
         #[arg(long)]
         wait: bool,
     },
-    /// Short names (vey1@; on mainnet after miner activation): show this wallet's handle and the free suggestions.
+    /// Short names (vey1@; switched on on mainnet, check /api/status handles.enabled): show this wallet's handle and the free suggestions.
     Handle,
     /// Claim a free short name such as vey1@klomba4821. Needs no VEY; computes a small proof of work.
     HandleClaim {
@@ -644,7 +690,7 @@ fn retrying<T>(what: &str, mut f: impl FnMut() -> Result<T, String>) -> Result<T
         match f() {
             Ok(v) => return Ok(v),
             Err(e) if attempt < 6 && transient(&e) => {
-                println!("no answer from the node ({what}): {e}; trying again in {wait} s ({attempt}/5)");
+                say!("no answer from the node ({what}): {e}; trying again in {wait} s ({attempt}/5)");
                 std::thread::sleep(std::time::Duration::from_secs(wait));
                 wait = (wait * 2).min(30);
             }
@@ -710,7 +756,7 @@ fn account_send_to_unshield(rpc: &str, cmd: Cmd) -> Cmd {
         return cmd;
     }
     let dest = if hex { t.to_string() } else { to_hex(&veylon_types::treasury::treasury_id(&g.chain_id)) };
-    println!("recipient is an account id: sending from your private balance to that public account (the amount becomes public)");
+    say!("recipient is an account id: sending from your private balance to that public account (the amount becomes public)");
     Cmd::Unshield { amount: amount.clone(), max: *max, to: Some(dest), fee: fee.clone(), wait: *wait }
 }
 
@@ -796,8 +842,8 @@ fn print_progress(total: usize, left: usize, keep: usize, per_round: usize, cap:
         (merge_plan(left, keep, per_round, cap).1 as f64 * per).round() as i64
     };
     let eta_text = if eta < 0 { "calculating the time".to_string() } else if eta < 90 { format!("about {eta} s left") } else { format!("about {} min left", (eta + 30) / 60) };
-    println!("merged {done} of {total} small notes, {left} left, {eta_text}");
-    println!("PROGRESS|{done}|{total}|{left}|{eta}|{elapsed}|{round}");
+    say!("merged {done} of {total} small notes, {left} left, {eta_text}");
+    say!("PROGRESS|{done}|{total}|{left}|{eta}|{elapsed}|{round}");
 }
 
 /// Merge small notes in rounds (each round: groups of 4 notes become 1 note) until one payment of
@@ -820,7 +866,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
     let cap = w.input_cap();
     let (plan_txs, plan_rounds) = merge_plan(w.free_notes(), keep, per_round, cap);
     if plan_txs > 0 {
-        println!("plan: {} small notes, about {plan_txs} merge transaction(s) in about {plan_rounds} round(s); network fee about {} in total. Each round waits for the network to confirm.", w.free_notes(), fmt_qvl(fee.saturating_mul(plan_txs as u64)));
+        say!("plan: {} small notes, about {plan_txs} merge transaction(s) in about {plan_rounds} round(s); network fee about {} in total. Each round waits for the network to confirm.", w.free_notes(), fmt_qvl(fee.saturating_mul(plan_txs as u64)));
     }
     let total_notes = w.free_notes();
     let mut rounds_done = 0usize;
@@ -836,7 +882,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
             break;
         }
         if stop_requested() {
-            println!("stopped on request: a payment is waiting; merges sent so far stay merged");
+            say!("stopped on request: a payment is waiting; merges sent so far stay merged");
             return Ok(());
         }
         if let Some(n) = needed {
@@ -875,10 +921,10 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         if txs.is_empty() {
             break;
         }
-        println!("round {round}: sent {} merge transaction(s), waiting for the network ({} free notes now, {} s so far)", txs.len(), before, started.elapsed().as_secs());
+        say!("round {round}: sent {} merge transaction(s), waiting for the network ({} free notes now, {} s so far)", txs.len(), before, started.elapsed().as_secs());
         sent += txs.len();
         if stop_requested() {
-            println!("stopped on request: a payment is waiting; {sent} merge transaction(s) already sent stay merged");
+            say!("stopped on request: a payment is waiting; {sent} merge transaction(s) already sent stay merged");
             return Ok(());
         }
         for h in &hashes {
@@ -895,7 +941,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
         save(path, w)?;
-        println!("round {round}: {} merge transaction(s) confirmed, {} -> {} free notes, one payment can now move {} ({} s)", txs.len(), before, w.free_notes(), fmt_qvl(w.payable()), started.elapsed().as_secs());
+        say!("round {round}: {} merge transaction(s) confirmed, {} -> {} free notes, one payment can now move {} ({} s)", txs.len(), before, w.free_notes(), fmt_qvl(w.payable()), started.elapsed().as_secs());
         rounds_done += 1;
         print_progress(total_notes, w.free_notes(), keep, per_round, cap, rounds_done, started.elapsed().as_secs(), round);
         // A miner paying into this very wallet adds notes while we merge. If the count has not gone
@@ -906,7 +952,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
         } else {
             stalled += 1;
             if stalled >= 3 {
-                println!("new notes arrive as fast as they are merged (a miner pays into this wallet); stopping here. Run the command again later.");
+                say!("new notes arrive as fast as they are merged (a miner pays into this wallet); stopping here. Run the command again later.");
                 break;
             }
         }
@@ -916,7 +962,7 @@ fn consolidate_rounds(w: &mut Wallet, rpc: &str, path: &Path, fee: u64, needed: 
             return Err(format!("could not merge enough notes: one payment can move {} but {} is needed", fmt_qvl(w.payable()), fmt_qvl(n)));
         }
     }
-    println!("merging finished: {sent} transaction(s), network fee {} in total", fmt_qvl(fee.saturating_mul(sent as u64)));
+    say!("merging finished: {sent} transaction(s), network fee {} in total", fmt_qvl(fee.saturating_mul(sent as u64)));
     Ok(())
 }
 
@@ -955,23 +1001,37 @@ fn fast_receipt(rpc: &str, h: &str) {
     let Ok(st) = get_json_once::<serde_json::Value>(rpc, "/api/status") else { return };
     let Some(chain_id) = st["chain_id"].as_str() else { return };
     match get_json_once::<veylon_types::fastpay::Receipt>(rpc, &format!("/api/tx/{h}/receipt")) {
-        Ok(r) if r.verify(chain_id, &hash) => println!(
+        Ok(r) if r.verify(chain_id, &hash) => say!(
             "fast receipt: node {} signed (ML-DSA-65) that it {} in {} ms. This is not final yet: wait for blocks to confirm.",
             r.node_id,
             if r.committed { format!("has the payment in block {}", r.height) } else { "has the payment and sees no conflict".to_string() },
             t0.elapsed().as_millis()
         ),
-        Ok(_) => println!("fast receipt: the node's signature did NOT verify; do not rely on it"),
+        Ok(_) => say!("fast receipt: the node's signature did NOT verify; do not rely on it"),
         Err(_) => {} // older node: no receipts
     }
 }
 
 fn finish(rpc: &str, h: &str, wait: bool) -> Result<(), String> {
-    println!("submitted tx {h}");
+    say!("submitted tx {h}");
     fast_receipt(rpc, h);
+    let mut height = None;
     if wait {
-        let height = wait_tx(rpc, h)?;
-        println!("committed in block {height}");
+        let hh = wait_tx(rpc, h)?;
+        say!("committed in block {hh}");
+        height = Some(hh);
+    }
+    if json_mode() {
+        let mut v = serde_json::json!({ "txid": h, "status": if height.is_some() { "committed" } else { "submitted" } });
+        if let Some(hh) = height {
+            v["height"] = serde_json::json!(hh);
+            if let Ok(st) = get_json_once::<serde_json::Value>(rpc, "/api/status") {
+                if let Some(tip) = st["height"].as_u64() {
+                    v["confirmations"] = serde_json::json!(tip.saturating_sub(hh) + 1);
+                }
+            }
+        }
+        emit_json(&v);
     }
     Ok(())
 }
@@ -1025,7 +1085,7 @@ fn payee(rpc: &str, chain_id: &str, to: &str) -> Result<(String, Option<veylon_c
     if card.as_ref().is_some_and(|c| c.address != address) {
         return Err(format!("the chain shows a different address for {} than the card: do not pay, ask the recipient", rec.name));
     }
-    println!("{}: recipient code {} (compare it with the recipient before a first payment)", rec.name, handle_fingerprint(&address));
+    say!("{}: recipient code {} (compare it with the recipient before a first payment)", rec.name, handle_fingerprint(&address));
     let a = unpack_address(&address)?;
     Ok((a.encode(), Some(a.account_id)))
 }
@@ -1096,6 +1156,7 @@ fn main() {
         (None, None) => AddrNet::Testnet,
     };
     set_addr_net(net);
+    JSON_OUT.store(cli.json, std::sync::atomic::Ordering::Relaxed);
     banner(net);
     let r = run(cli);
     end_session();
@@ -1133,17 +1194,20 @@ fn run(cli: Cli) -> Result<(), String> {
             let key = create_encrypted(&cli.wallet, &w, &pw)?;
             drop(pw);
             let p = key.params();
-            println!("encrypted wallet created: {}", cli.wallet.display());
-            println!("keystore: Argon2id (m={} MiB, t={}, p={}) + AES-256-GCM, file mode 0600, bound to {}", p.m_cost_kib / 1024, p.t_cost, p.p_cost, keystore::network_name(addr_net()));
-            println!("keys: ML-DSA-65 account key + ML-KEM-768 note-encryption key + shielded spend key (derived from one 32-byte seed)");
+            say!("encrypted wallet created: {}", cli.wallet.display());
+            say!("keystore: Argon2id (m={} MiB, t={}, p={}) + AES-256-GCM, file mode 0600, bound to {}", p.m_cost_kib / 1024, p.t_cost, p.p_cost, keystore::network_name(addr_net()));
+            say!("keys: ML-DSA-65 account key + ML-KEM-768 note-encryption key + shielded spend key (derived from one 32-byte seed)");
             if show_seed {
                 let sh = Zeroizing::new(w.seed_hex().unwrap());
-                println!("SEED (write it down offline, never share it): {}", sh.as_str());
+                say!("SEED (write it down offline, never share it): {}", sh.as_str());
             } else {
-                println!("back up your seed now: veylon-wallet --wallet {} export-seed (password + this file, or the seed, are needed to recover funds)", cli.wallet.display());
+                say!("back up your seed now: veylon-wallet --wallet {} export-seed (password + this file, or the seed, are needed to recover funds)", cli.wallet.display());
             }
-            println!("account id: {}", w.account_id_hex());
-            println!("address: {}", w.address().unwrap());
+            say!("account id: {}", w.account_id_hex());
+            say!("address: {}", w.address().unwrap());
+            if json_mode() {
+                emit_json(&serde_json::json!({ "wallet": cli.wallet.display().to_string(), "network": net_label(addr_net()), "account_id": w.account_id_hex(), "deposit_account": format!("acct:{}", w.account_id_hex()), "address": w.address().unwrap() }));
+            }
         }
         Cmd::Migrate { out } => {
             let src = Zeroizing::new(std::fs::read_to_string(&cli.wallet).map_err(|e| format!("{}: {e}", cli.wallet.display()))?);
@@ -1164,10 +1228,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 let _ = std::fs::remove_file(&out);
                 return Err("verification failed: the encrypted copy does not reproduce the legacy address; nothing changed".into());
             }
-            println!("migrated: {} -> {} (encrypted, verified by re-opening)", cli.wallet.display(), out.display());
-            println!("address preserved: {legacy_addr}");
-            println!("the original {} was NOT modified. Use --wallet {} from now on.", cli.wallet.display(), out.display());
-            println!("If the original is a node wallet.key, the node still reads it for mining payouts; otherwise securely delete it once you have a backup.");
+            say!("migrated: {} -> {} (encrypted, verified by re-opening)", cli.wallet.display(), out.display());
+            say!("address preserved: {legacy_addr}");
+            say!("the original {} was NOT modified. Use --wallet {} from now on.", cli.wallet.display(), out.display());
+            say!("If the original is a node wallet.key, the node still reads it for mining payouts; otherwise securely delete it once you have a backup.");
         }
         Cmd::ChangePassword => {
             let (w, _) = load(&cli.wallet)?;
@@ -1182,27 +1246,30 @@ fn run(cli: Cli) -> Result<(), String> {
             drop(npw);
             set_session(Session::Encrypted { key, net: addr_net() });
             save(&cli.wallet, &w)?;
-            println!("password changed (new salt + key) for {}", cli.wallet.display());
+            say!("password changed (new salt + key) for {}", cli.wallet.display());
         }
         Cmd::ExportSeed => {
             let (w, _) = load(&cli.wallet)?;
             let sh = Zeroizing::new(w.seed_hex().ok_or("view-only wallet")?);
             eprintln!("WARNING: anyone who sees this seed can spend your funds. Write it down offline.");
-            println!("{}", sh.as_str());
+            say!("{}", sh.as_str());
         }
         Cmd::Address { out } => {
             let (w, _) = load(&cli.wallet)?;
             let a = w.address().unwrap();
             if let Some(o) = out {
                 std::fs::write(&o, &a).map_err(|e| e.to_string())?;
-                println!("address written to {}", o.display());
+                say!("address written to {}", o.display());
             }
-            println!("{a}");
+            say!("{a}");
+            if json_mode() {
+                emit_json(&serde_json::json!({ "network": net_label(addr_net()), "account_id": w.account_id_hex(), "deposit_account": format!("acct:{}", w.account_id_hex()), "address": a, "address_chars": a.len() }));
+            }
         }
         Cmd::ExportViewingKey { out } => {
             let (w, _) = load(&cli.wallet)?;
             std::fs::write(&out, serde_json::to_string_pretty(&w.viewing_key().unwrap()).unwrap()).map_err(|e| e.to_string())?;
-            println!("viewing key written to {} (can view, cannot spend)", out.display());
+            say!("viewing key written to {} (can view, cannot spend)", out.display());
         }
         Cmd::Balance { viewing_key, notes } => {
             let mut w = match &viewing_key {
@@ -1218,32 +1285,54 @@ fn run(cli: Cli) -> Result<(), String> {
                 save(&cli.wallet, &w)?;
             }
             let b = w.balance();
-            println!("synced to height {}{}", b.synced_height, if viewing_key.is_some() { " (view-only scan)" } else { "" });
-            println!("shielded spendable : {}", fmt_qvl(b.spendable));
-            println!("shielded pending   : {}", fmt_qvl(b.pending));
-            println!("unspent notes      : {}", b.unspent_notes);
+            say!("synced to height {}{}", b.synced_height, if viewing_key.is_some() { " (view-only scan)" } else { "" });
+            say!("shielded spendable : {}", fmt_qvl(b.spendable));
+            say!("shielded pending   : {}", fmt_qvl(b.pending));
+            say!("unspent notes      : {}", b.unspent_notes);
             // what one payment can move right now (the largest coins it may spend, minus the usual fee): no merging needed
-            println!("instant send max   : {}", fmt_qvl(w.payable().saturating_sub(100_000)));
-            println!("coins per payment  : {}", w.input_cap());
+            say!("instant send max   : {}", fmt_qvl(w.payable().saturating_sub(100_000)));
+            say!("coins per payment  : {}", w.input_cap());
             let a = account(rpc, &w)?;
-            println!("transparent balance: {} (public balance: mining rewards taken with --public-payout, or any network where shielded txs are disabled; send it with `send --public`)", fmt_qvl(a["available"].as_u64().unwrap_or(0)));
+            say!("transparent balance: {} (public balance: mining rewards taken with --public-payout, or any network where shielded txs are disabled; send it with `send --public`)", fmt_qvl(a["available"].as_u64().unwrap_or(0)));
             if a["exists"].as_bool().unwrap_or(false) {
                 let g = |k: &str| fmt_qvl(a[k].as_u64().unwrap_or(0));
-                println!("account (transparent staking/vesting account {}…):", &w.account_id_hex()[..12]);
-                println!("  withdrawable     : {}", g("withdrawable"));
-                println!("  vesting total    : {} (unlocked {}, claimed {})", g("vesting_total"), g("vesting_unlocked"), g("vesting_claimed"));
+                say!("account (transparent staking/vesting account {}…):", &w.account_id_hex()[..12]);
+                say!("  withdrawable     : {}", g("withdrawable"));
+                say!("  vesting total    : {} (unlocked {}, claimed {})", g("vesting_total"), g("vesting_unlocked"), g("vesting_claimed"));
                 for d in a["delegations"].as_array().cloned().unwrap_or_default() {
-                    println!("  staked           : {} with validator #{}", fmt_qvl(d[1].as_u64().unwrap_or(0)), d[0]);
+                    say!("  staked           : {} with validator #{}", fmt_qvl(d[1].as_u64().unwrap_or(0)), d[0]);
                 }
                 for u in a["unbonding"].as_array().cloned().unwrap_or_default() {
-                    println!("  unbonding        : {} from validator #{} (release at height {})", fmt_qvl(u[1].as_u64().unwrap_or(0)), u[0], u[2]);
+                    say!("  unbonding        : {} from validator #{} (release at height {})", fmt_qvl(u[1].as_u64().unwrap_or(0)), u[0], u[2]);
                 }
             }
             if notes {
                 for n in &w.data.notes {
-                    println!("  note {:>12} h={} spent={} pending={} memo={:?}", fmt_qvl(n.note.value), n.height, n.spent, n.pending, n.memo);
+                    say!("  note {:>12} h={} spent={} pending={} memo={:?}", fmt_qvl(n.note.value), n.height, n.spent, n.pending, n.memo);
                 }
             }
+            if json_mode() {
+                let mut v = serde_json::json!({
+                    "network": net_label(addr_net()),
+                    "synced_height": b.synced_height,
+                    "view_only": viewing_key.is_some(),
+                    "shielded_spendable_base_units": b.spendable,
+                    "shielded_pending_base_units": b.pending,
+                    "unspent_notes": b.unspent_notes,
+                    "instant_send_max_base_units": w.payable().saturating_sub(100_000),
+                    "coins_per_payment": w.input_cap(),
+                    "transparent_available_base_units": a["available"].as_u64().unwrap_or(0),
+                    "account_id": w.account_id_hex(),
+                    "base_units_per_vey": UNIT,
+                });
+                if notes {
+                    v["notes"] = serde_json::json!(w.data.notes.iter().map(|n| serde_json::json!({ "value_base_units": n.note.value, "height": n.height, "spent": n.spent, "pending": n.pending, "memo": n.memo })).collect::<Vec<_>>());
+                }
+                emit_json(&v);
+            }
+        }
+        Cmd::Deposits { viewing_key, state, min_confirmations, from_height, with_address, no_transparent } => {
+            deposits::run(rpc, deposits::Opts { wallet: cli.wallet.clone(), viewing_key, state, min_confirmations, from_height, with_address, no_transparent })?;
         }
         Cmd::Consolidate { target, fee, per_round, keep, rounds } => {
             ROUND_LIMIT.store(rounds, std::sync::atomic::Ordering::Relaxed);
@@ -1255,7 +1344,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, need, keep.max(1), per_round.clamp(1, MAX_PER_ROUND))?;
             let b = w.balance();
-            println!("done: {} free note(s), spendable {}, one payment can move {}", w.free_notes(), fmt_qvl(b.spendable), fmt_qvl(w.payable()));
+            say!("done: {} free note(s), spendable {}, one payment can move {}", w.free_notes(), fmt_qvl(b.spendable), fmt_qvl(w.payable()));
         }
         Cmd::Send { to, amount, max, fee, memo, wait, nonce, no_merge, public } => {
             let (mut w, _) = load(&cli.wallet)?;
@@ -1292,9 +1381,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 let h = submit(rpc, &tx)?;
                 save(&cli.wallet, &w)?;
                 if public {
-                    println!("PUBLIC transfer of {} in one transaction (amount and recipient account are visible on the chain)", fmt_qvl(parse_qvl(&amount)?));
+                    say!("PUBLIC transfer of {} in one transaction (amount and recipient account are visible on the chain)", fmt_qvl(parse_qvl(&amount)?));
                 } else {
-                    println!("TRANSPARENT transfer of {} (shielded transactions are disabled on this network until real STARK proofs ship)", fmt_qvl(parse_qvl(&amount)?));
+                    say!("TRANSPARENT transfer of {} (shielded transactions are switched off on this network)", fmt_qvl(parse_qvl(&amount)?));
                 }
                 return finish(rpc, &h, wait);
             }
@@ -1302,7 +1391,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if max {
                 let f = parse_qvl(&fee)?;
                 if !no_merge && w.free_notes() > 4 {
-                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
+                    say!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
                     consolidate(&mut w, rpc, &cli.wallet, f, None, 4, AUTO_PER_ROUND)?;
                 }
                 let total = w.payable();
@@ -1311,11 +1400,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 let a = total - f;
                 amount = format!("{}.{:09}", a / UNIT, a % UNIT);
-                println!("sending everything spendable: {} (fee {})", fmt_qvl(a), fmt_qvl(f));
+                say!("sending everything spendable: {} (fee {})", fmt_qvl(a), fmt_qvl(f));
             } else if !no_merge {
                 let need = parse_qvl(&amount)?.saturating_add(parse_qvl(&fee)?);
                 if w.payable() < need && w.balance().spendable >= need {
-                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
+                    say!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
                     consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, AUTO_PER_ROUND)?;
                 }
             }
@@ -1323,7 +1412,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let h = submit(rpc, &tx)?;
             w.mark_pending(&tx);
             save(&cli.wallet, &w)?;
-            println!("private transfer of {} built: {} nullifier(s), {} output note(s), Winterfell STARK proof, ML-DSA-65 binding sig", fmt_qvl(parse_qvl(&amount)?), tx.nullifiers().len(), tx.output_notes().len());
+            say!("private transfer of {} built: {} nullifier(s), {} output note(s), Winterfell STARK proof, ML-DSA-65 binding sig", fmt_qvl(parse_qvl(&amount)?), tx.nullifiers().len(), tx.output_notes().len());
             finish(rpc, &h, wait)?;
         }
         Cmd::DomainRegister { name, terms, days, forever, fee, wait } => {
@@ -1358,7 +1447,7 @@ fn run(cli: Cli) -> Result<(), String> {
             } else {
                 format!("{} burned, {} to the reward reserve", fmt_qvl(burned), fmt_qvl(to_reserve))
             };
-            println!("domain {label}{DOMAIN_SUFFIX}: {span}, price {} ({goes}) + fee {}", fmt_qvl(price), fee);
+            say!("domain {label}{DOMAIN_SUFFIX}: {span}, price {} ({goes}) + fee {}", fmt_qvl(price), fee);
             return finish(rpc, &h, wait);
         }
         Cmd::DomainSub { parent, label, target, remove, fee, wait } => {
@@ -1381,22 +1470,22 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let h = submit(rpc, &tx)?;
             save(&cli.wallet, &w)?;
-            println!("{full}: {} (network fee {fee})", if remove { "removed" } else { "opened" });
+            say!("{full}: {} (network fee {fee})", if remove { "removed" } else { "opened" });
             return finish(rpc, &h, wait);
         }
         Cmd::Handle => {
             let (w, _) = load(&cli.wallet)?;
             let v: serde_json::Value = get_json(rpc, &format!("/api/handle-params/{}", to_hex(&w.current_account_id())))?;
             if v["enabled"] != true {
-                println!("Short names are not switched on on this network.");
+                say!("Short names are not switched on on this network.");
                 return Ok(());
             }
             match v["current"]["name"].as_str() {
-                Some(n) => println!("your handle: {n}{}", if v["current"]["active"] == true { "" } else { " (switched off)" }),
+                Some(n) => say!("your handle: {n}{}", if v["current"]["active"] == true { "" } else { " (switched off)" }),
                 None => {
-                    println!("no handle yet. Claim one for free with `handle-claim --counter N`:");
+                    say!("no handle yet. Claim one for free with `handle-claim --counter N`:");
                     for c in v["candidates"].as_array().into_iter().flatten() {
-                        println!("  {:>2}  {}", c["counter"].as_u64().unwrap_or(0), c["name"].as_str().unwrap_or(""));
+                        say!("  {:>2}  {}", c["counter"].as_u64().unwrap_or(0), c["name"].as_str().unwrap_or(""));
                     }
                 }
             }
@@ -1418,7 +1507,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let w = bound_to(rpc, w)?;
             let tx = w.build_handle_claim(v["tier"].as_u64().unwrap_or(1) as u8, counter, anchor, v["pow_bits"].as_u64().unwrap_or(20) as u32)?;
             if let Tx::HandleClaim { name, .. } = &tx {
-                println!("claiming {name} (free: no VEY needed). Anyone can see that this name pays your account.");
+                say!("claiming {name} (free: no VEY needed). Anyone can see that this name pays your account.");
             }
             return finish(rpc, &submit(rpc, &tx)?, wait);
         }
@@ -1426,7 +1515,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let g: Genesis = get_json(rpc, "/api/genesis")?;
             let (address, rec) = resolve_checked(rpc, &g.chain_id, &name)?;
             let a = veylon_types::handle::unpack_address(&address)?;
-            println!(
+            say!(
                 "{}{}\ncompare this code with the recipient: {}\nclaimed in block {}, changed {} time(s)\npays: {}",
                 rec.name,
                 if rec.active { "" } else { " (switched off)" },
@@ -1443,7 +1532,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let name = v["current"]["name"].as_str().ok_or("this wallet has no handle")?;
             let card = w.build_contact_card(name)?;
             std::fs::write(&out, serde_json::to_vec_pretty(&card).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            println!("contact card for {name} written to {}", out.display());
+            say!("contact card for {name} written to {}", out.display());
         }
         Cmd::HandleSet { to, off, on, wait } => {
             let (w, _) = load(&cli.wallet)?;
@@ -1458,13 +1547,13 @@ fn run(cli: Cli) -> Result<(), String> {
             let anchor = from_hex32(v["anchor"].as_str().ok_or("node sent no anchor")?).map_err(|e| format!("{e:?}"))?;
             let code = veylon_types::handle::handle_fingerprint(&address);
             let tx = w.build_handle_update(&cur.name, address, active, cur.seq + 1, anchor, v["pow_bits"].as_u64().unwrap_or(20) as u32)?;
-            println!("changing {}: recipient code {code} ({})", cur.name, if active { "on" } else { "switched off" });
+            say!("changing {}: recipient code {code} ({})", cur.name, if active { "on" } else { "switched off" });
             return finish(rpc, &submit(rpc, &tx)?, wait);
         }
         Cmd::DomainResolve { name } => {
             let label = normalize_domain(&name)?;
             let v = get_json::<serde_json::Value>(rpc, &format!("/api/domain/{label}"))?;
-            println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+            say!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
         }
         Cmd::Unshield { amount, max, to, fee, wait } => {
             let (mut w, _) = load(&cli.wallet)?;
@@ -1473,7 +1562,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if max {
                 let f = parse_qvl(&fee)?;
                 if w.free_notes() > 4 {
-                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first ...", w.free_notes());
+                    say!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first ...", w.free_notes());
                     consolidate(&mut w, rpc, &cli.wallet, f, None, 4, AUTO_PER_ROUND)?;
                 }
                 let total = w.payable();
@@ -1482,7 +1571,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 let a = total - f;
                 amount = format!("{}.{:09}", a / UNIT, a % UNIT);
-                println!("moving everything spendable: {} (fee {})", fmt_qvl(a), fmt_qvl(f));
+                say!("moving everything spendable: {} (fee {})", fmt_qvl(a), fmt_qvl(f));
             }
             let dest = match to.as_deref().map(str::trim) {
                 None => None,
@@ -1492,7 +1581,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if !max {
                 let need = parse_qvl(&amount)?.saturating_add(parse_qvl(&fee)?);
                 if w.payable() < need && w.balance().spendable >= need {
-                    println!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
+                    say!("one payment can spend at most 4 notes; your balance is in {} small notes. Merging them first (a few minutes) ...", w.free_notes());
                     consolidate(&mut w, rpc, &cli.wallet, parse_qvl(&fee)?, Some(need), 0, AUTO_PER_ROUND)?;
                 }
             }
@@ -1502,7 +1591,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let h = submit(rpc, &tx)?;
             w.mark_pending(&tx);
             save(&cli.wallet, &w)?;
-            println!("unshield of {} to transparent account {to_acc} built: {} nullifier(s), {} change note(s), Winterfell STARK proof, ML-DSA-65 binding sig (amount is public)", fmt_qvl(amt), tx.nullifiers().len(), tx.output_notes().len());
+            say!("unshield of {} to transparent account {to_acc} built: {} nullifier(s), {} change note(s), Winterfell STARK proof, ML-DSA-65 binding sig (amount is public)", fmt_qvl(amt), tx.nullifiers().len(), tx.output_notes().len());
             finish(rpc, &h, wait)?;
         }
         Cmd::Stake { validator, amount, fee, wait } => {
@@ -1529,19 +1618,19 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Err("nothing to withdraw".into());
             }
             let tx = w.build_withdraw(amt, a["nonce"].as_u64().unwrap_or(0))?;
-            println!("withdrawing {} into a new shielded note", fmt_qvl(amt));
+            say!("withdrawing {} into a new shielded note", fmt_qvl(amt));
             finish(rpc, &submit(rpc, &tx)?, wait)?;
         }
         Cmd::Faucet { wait } => {
             let (w, _) = load(&cli.wallet)?;
             let r: serde_json::Value = post_json(rpc, "/api/faucet", &serde_json::json!({"address": w.address().unwrap()}))?;
-            println!("faucet sent {}", r["amount"]);
+            say!("faucet sent {}", r["amount"]);
             finish(rpc, r["tx_hash"].as_str().unwrap_or(""), wait)?;
         }
         Cmd::TokenCreate { symbol, name, decimals, supply, wait } => {
             let (mut w, _) = load(&cli.wallet)?;
             sync(&mut w, rpc)?;
-            // creation fee (half burned, half to the miner) + a normal tx fee
+            // creation fee (mainnet: the burn share goes to the Genesis Treasury, the rest to the miner) + a normal tx fee
             let creation_fee = fee_schedule(&w.data.chain_id).token_create_fee;
             let tx = w.build_token_create(&symbol, &name, decimals, supply, creation_fee + 100_000)?;
             let id = match &tx {
@@ -1551,7 +1640,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let h = submit(rpc, &tx)?;
             w.mark_pending(&tx);
             save(&cli.wallet, &w)?;
-            println!("token id {id}");
+            say!("token id {id}");
             finish(rpc, &h, wait)?;
         }
         Cmd::L2Commit { rollup_id, l2_height, state_root, data_file, fee, wait } => {
@@ -1562,7 +1651,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let h = submit(rpc, &tx)?;
             w.mark_pending(&tx);
             save(&cli.wallet, &w)?;
-            println!("L2 commit: rollup {rollup_id} height {l2_height}");
+            say!("L2 commit: rollup {rollup_id} height {l2_height}");
             finish(rpc, &h, wait)?;
         }
         Cmd::TokenSend { token, to, amount, fee, wait } => {
@@ -1578,15 +1667,15 @@ fn run(cli: Cli) -> Result<(), String> {
             let (w, _) = load(&cli.wallet)?;
             let v: Vec<(String, String, u64)> = get_json(rpc, &format!("/api/tokens/{}", to_hex(&w.current_account_id())))?;
             if v.is_empty() {
-                println!("no tokens");
+                say!("no tokens");
             }
             for (id, sym, bal) in v {
-                println!("{sym:<12} {bal:>24}  {id}");
+                say!("{sym:<12} {bal:>24}  {id}");
             }
         }
         Cmd::AccountId => {
             let (w, _) = load(&cli.wallet)?;
-            println!("{}", to_hex(&w.current_account_id()));
+            say!("{}", to_hex(&w.current_account_id()));
         }
         Cmd::KeyMigrate { alg, fee } => {
             use veylon_crypto::agility::AlgId;
@@ -1597,7 +1686,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let (mut w, _) = load(&cli.wallet)?;
             sync(&mut w, rpc)?;
-            println!("signing with old and new key ({} signing takes ~1-2 s)...", a.info().name);
+            say!("signing with old and new key ({} signing takes ~1-2 s)...", a.info().name);
             let tx = w.build_key_migrate(a, parse_qvl(&fee)?)?;
             let h = submit(rpc, &tx)?;
             w.mark_pending(&tx);
@@ -1605,7 +1694,7 @@ fn run(cli: Cli) -> Result<(), String> {
             finish(rpc, &h, true)?;
             w.data.account_alg = a as u8;
             save(&cli.wallet, &w)?;
-            println!("account migrated to {}; new account id {}", a.info().name, to_hex(&w.current_account_id()));
+            say!("account migrated to {}; new account id {}", a.info().name, to_hex(&w.current_account_id()));
         }
         c @ (Cmd::EvmDeploy { .. } | Cmd::EvmCall { .. } | Cmd::HtlcCreate { .. } | Cmd::HtlcClaim { .. } | Cmd::HtlcRefund { .. } | Cmd::BridgeDeposit { .. } | Cmd::BridgeWithdraw { .. } | Cmd::PoolCreate { .. } | Cmd::PoolAdd { .. } | Cmd::PoolSwap { .. }) => {
             let (mut w, _) = load(&cli.wallet)?;
@@ -1626,28 +1715,28 @@ fn run(cli: Cli) -> Result<(), String> {
             let tx = w.sign_account_tx(tx)?;
             let h = submit(rpc, &tx)?;
             save(&cli.wallet, &w)?;
-            println!("{} submitted on {} (post-quantum ML-DSA-65 account signature; nonce {nonce})", tx.kind(), net_label(addr_net()));
+            say!("{} submitted on {} (post-quantum ML-DSA-65 account signature; nonce {nonce})", tx.kind(), net_label(addr_net()));
             if let Tx::HtlcCreate { .. } = &tx {
-                println!("htlc id: {}", to_hex(&htlc_id(&w.data.chain_id, &w.current_account_id(), nonce)));
+                say!("htlc id: {}", to_hex(&htlc_id(&w.data.chain_id, &w.current_account_id(), nonce)));
             }
             if let Tx::BridgeWithdraw { .. } = &tx {
-                println!("withdrawal ticket: {}", to_hex(&bridge_ticket_id(&w.data.chain_id, &w.current_account_id(), nonce)));
+                say!("withdrawal ticket: {}", to_hex(&bridge_ticket_id(&w.data.chain_id, &w.current_account_id(), nonce)));
             }
             return finish(rpc, &h, false);
         }
         Cmd::EvmSim { code, calldata, gas } => {
             let report = evm_sim(&code, calldata.as_deref().unwrap_or(""), gas)?;
-            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            say!("{}", serde_json::to_string_pretty(&report).unwrap());
             if report["status"] != "success" {
                 std::process::exit(3);
             }
         }
         Cmd::Status => {
             let s: serde_json::Value = get_json(rpc, "/api/status")?;
-            println!("{}", serde_json::to_string_pretty(&s).unwrap());
+            say!("{}", serde_json::to_string_pretty(&s).unwrap());
             let v: serde_json::Value = get_json(rpc, "/api/validators").unwrap_or_default();
             for x in v["validators"].as_array().cloned().unwrap_or_default() {
-                println!("validator #{} {:<10} stake {:>24} active={} jailed={}", x["index"], x["name"].as_str().unwrap_or(""), fmt_qvl(x["total_stake"].as_u64().unwrap_or(0)), x["active"], x["jailed"]);
+                say!("validator #{} {:<10} stake {:>24} active={} jailed={}", x["index"], x["name"].as_str().unwrap_or(""), fmt_qvl(x["total_stake"].as_u64().unwrap_or(0)), x["active"], x["jailed"]);
             }
             let _ = to_hex(&[0u8]);
         }
