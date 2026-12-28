@@ -131,15 +131,83 @@
     return "vey-" + hex.match(/.{4}/g).join("-");
   }
 
+  // The Vault Key is not kept as plain text any more. It is sealed with a WebCrypto AES-GCM key that cannot be
+  // exported (kept in IndexedDB), so a copy of the browser folder, a backup or a look into localStorage shows no key.
+  // This does not stop a script that runs inside this very page: it can still ask the browser to open the key.
+  // Where IndexedDB or WebCrypto is missing the old plain storage is used, so nobody loses files.
+  let sealedPass = "";
+  function idb() {
+    return new Promise((ok, no) => {
+      try {
+        const r = indexedDB.open("veilos-vault", 1);
+        r.onupgradeneeded = () => r.result.createObjectStore("k");
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => no(r.error);
+      } catch (e) { no(e); }
+    });
+  }
+  const idbReq = (db, mode, fn) => new Promise((ok, no) => {
+    const tx = db.transaction("k", mode); const rq = fn(tx.objectStore("k"));
+    tx.oncomplete = () => ok(rq && rq.result); tx.onerror = () => no(tx.error);
+  });
+  async function sealPassphrase(pass) {
+    const db = await idb();
+    let key = await idbReq(db, "readonly", (st) => st.get("wrap"));
+    if (!key) {
+      key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      await idbReq(db, "readwrite", (st) => st.put(key, "wrap"));
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(pass));
+    await idbReq(db, "readwrite", (st) => st.put({ iv, ct }, "pass"));
+    db.close();
+  }
+  async function unsealPassphrase() {
+    const db = await idb();
+    const key = await idbReq(db, "readonly", (st) => st.get("wrap"));
+    const box = await idbReq(db, "readonly", (st) => st.get("pass"));
+    db.close();
+    if (!key || !box) return "";
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.ct));
+  }
+  // Called once before the first use: opens the sealed key, and moves an old plain one into the sealed store.
+  async function openSealedPassphrase() {
+    try {
+      if (!(window.indexedDB && crypto && crypto.subtle)) return;
+      let pass = "";
+      try { pass = await unsealPassphrase(); } catch (_) {}
+      if (!pass || pass.trim().length < 8) {
+        let old = "";
+        try { old = localStorage.getItem(VAULT_KEY_STORAGE) || ""; } catch (_) {}
+        if (old.trim().length >= 8) {
+          await sealPassphrase(old.trim());
+          pass = old.trim();
+        }
+      }
+      if (pass) {
+        sealedPass = pass.trim();
+        try { localStorage.removeItem(VAULT_KEY_STORAGE); } catch (_) {}
+      }
+    } catch (_) { sealedPass = ""; }
+  }
+  function storePassphrase(val) {
+    if (window.indexedDB && crypto && crypto.subtle) {
+      sealedPass = val;
+      sealPassphrase(val).then(() => { try { localStorage.removeItem(VAULT_KEY_STORAGE); } catch (_) {} },
+        () => { try { localStorage.setItem(VAULT_KEY_STORAGE, val); } catch (_) {} });
+    } else {
+      try { localStorage.setItem(VAULT_KEY_STORAGE, val); } catch (_) {}
+    }
+  }
+
   function loadOrCreatePassphrase() {
+    if (sealedPass && sealedPass.length >= 8) return sealedPass;
     try {
       const saved = localStorage.getItem(VAULT_KEY_STORAGE);
       if (saved && saved.trim().length >= 8) return saved.trim();
     } catch (_) {}
     const fresh = generatePassphrase();
-    try {
-      localStorage.setItem(VAULT_KEY_STORAGE, fresh);
-    } catch (_) {}
+    storePassphrase(fresh);
     return fresh;
   }
 
@@ -833,7 +901,7 @@
           $("vault-modal-status").textContent = "Vault Key must be at least 8 characters.";
           return;
         }
-        try { localStorage.setItem(VAULT_KEY_STORAGE, val); } catch (_) {}
+        storePassphrase(val);
         clearRamCache();
         await deriveVault(val, getNet());
         closeVaultModal();
@@ -910,6 +978,7 @@
 
   async function init() {
     bindHoloEvents();
+    await openSealedPassphrase();
     const pass = loadOrCreatePassphrase();
     await deriveVault(pass, getNet());
     syncFromNode();

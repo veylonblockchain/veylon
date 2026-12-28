@@ -7,7 +7,12 @@ license.workspace = true
 [dependencies]
 veylon-pow.workspace = true
 veylon-net.workspace = true
+veylon-types.workspace = true
+veylon-crypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
+veylon-wallet-core.workspace = true

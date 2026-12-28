@@ -402,11 +402,20 @@ struct PoolArgs {
     /// pause jobs while the pool holds more than this share (basis points) of the last 100 blocks (0 = no limit)
     #[arg(long)]
     pool_max_network_bps: Option<u64>,
+    /// most of the payout weights one address may hold, basis points (0 = no limit)
+    #[arg(long)]
+    pool_max_addr_bps: Option<u64>,
+    /// private pool: workers need this secret key (16-128 chars: letters, digits, - _). Share it only with your friends
+    #[arg(long)]
+    pool_key: Option<String>,
+    /// pay the pool reward as public credits, so miners can check the block pays them (on by --pool-open)
+    #[arg(long)]
+    pool_public_payout: bool,
 }
 
 impl PoolArgs {
     fn any(&self) -> bool {
-        self.pool_enable || self.no_pool || self.pool_name.is_some() || self.pool_share_diff.is_some() || self.pool_window.is_some() || self.pool_fee_bps.is_some() || self.pool_fee_address.is_some() || self.pool_open || self.pool_max_client_hps.is_some() || self.pool_max_client_bps.is_some() || self.pool_max_network_bps.is_some()
+        self.pool_enable || self.no_pool || self.pool_name.is_some() || self.pool_share_diff.is_some() || self.pool_window.is_some() || self.pool_fee_bps.is_some() || self.pool_fee_address.is_some() || self.pool_open || self.pool_max_client_hps.is_some() || self.pool_max_client_bps.is_some() || self.pool_max_network_bps.is_some() || self.pool_max_addr_bps.is_some() || self.pool_key.is_some() || self.pool_public_payout
     }
     /// Apply to the config; returns true if it changed something.
     fn apply(&self, cfg: &mut pownode::PowConfig) -> Result<bool, String> {
@@ -430,6 +439,9 @@ impl PoolArgs {
         if let Some(v) = self.pool_max_client_hps { c.max_client_hps = v }
         if let Some(v) = self.pool_max_client_bps { c.max_client_bps = v }
         if let Some(v) = self.pool_max_network_bps { c.max_network_bps = v }
+        if let Some(v) = self.pool_max_addr_bps { c.max_addr_bps = v }
+        if let Some(v) = &self.pool_key { c.access_key = v.clone() }
+        if self.pool_public_payout { c.public_payout = true }
         c.validate()?;
         cfg.pool_server = Some(c);
         Ok(true)

@@ -33,6 +33,12 @@ struct Cli {
     /// worker name shown on the pool dashboard (letters, digits, - _ .)
     #[arg(long, short)]
     worker: Option<String>,
+    /// access key of a private pool (the operator gives it to you; or set VEYLON_POOL_KEY)
+    #[arg(long)]
+    pool_key: Option<String>,
+    /// accept pool jobs without checking that the block pays you (NOT recommended)
+    #[arg(long)]
+    pool_trust: bool,
     /// stop after N seconds (0 = run forever; for tests and scheduled runs)
     #[arg(long, default_value_t = 0)]
     duration: u64,
@@ -59,6 +65,10 @@ struct Config {
     pool: String,
     #[serde(default)]
     worker: String,
+    #[serde(default)]
+    pool_key: String,
+    #[serde(default)]
+    pool_trust: bool,
     address: String,
     threads: usize,
     cpu_percent: u64,
@@ -69,7 +79,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Config { url: "http://127.0.0.1:8545".into(), pool: String::new(), worker: String::new(), address: String::new(), threads: (n / 2).max(1), cpu_percent: 100, light: false, print_time: 30 }
+        Config { url: "http://127.0.0.1:8545".into(), pool: String::new(), worker: String::new(), pool_key: String::new(), pool_trust: false, address: String::new(), threads: (n / 2).max(1), cpu_percent: 100, light: false, print_time: 30 }
     }
 }
 
@@ -118,6 +128,8 @@ fn main() {
     if let Some(v) = cli.address { cfg.address = v }
     if let Some(v) = cli.pool { cfg.pool = v }
     if let Some(v) = cli.worker { cfg.worker = v }
+    if let Some(v) = cli.pool_key.or_else(|| std::env::var("VEYLON_POOL_KEY").ok()) { cfg.pool_key = v }
+    cfg.pool_trust |= cli.pool_trust;
     if let Some(v) = cli.threads { cfg.threads = v.max(1) }
     if let Some(v) = cli.cpu_percent { cfg.cpu_percent = v.clamp(1, 100) }
     if let Some(v) = cli.print_time { cfg.print_time = v.max(1) }
@@ -307,6 +319,54 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// Check that the job the pool handed out is the block it says: the header matches `header_pre_hex`,
+/// the coinbase is the last transaction of the header's `tx_root`, it pays exactly the list the pool
+/// shows, and it pays OUR address. Returns our share of the reward in percent. A pool that pays
+/// shielded notes cannot be checked (the recipient is encrypted), so such a job is refused.
+fn verify_pool_job(t: &Value, my_address: &str) -> Result<f64, String> {
+    use veylon_crypto::keys::{AddrNet, Address};
+    use veylon_types::{verify_tx_inclusion, PowHeader, Tx};
+    let header: PowHeader = serde_json::from_value(t["header"].clone()).map_err(|_| "the pool did not send the block header: it cannot be checked (older pool node, or use --pool-trust)".to_string())?;
+    if veylon_crypto::hash::to_hex(&header.pre_hash()) != t["header_pre_hex"].as_str().unwrap_or("") {
+        return Err("the header does not match the job the pool wants you to mine".into());
+    }
+    if header.height != t["height"].as_u64().unwrap_or(u64::MAX) {
+        return Err("the header height does not match the job".into());
+    }
+    let hashes: Vec<[u8; 32]> = t["tx_hashes"].as_array().ok_or("no transaction list")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?;
+    if hashes.is_empty() || hashes.len() > 5000 {
+        return Err("bad transaction list".into());
+    }
+    let cb: Tx = serde_json::from_value(t["coinbase"].clone()).map_err(|_| "no coinbase in the job".to_string())?;
+    if !verify_tx_inclusion(&header.tx_root, &hashes, hashes.len() - 1, &cb.hash()) {
+        return Err("the coinbase shown is not the one inside the block the pool wants you to mine".into());
+    }
+    let Tx::Coinbase { payouts, outputs, .. } = &cb else { return Err("last transaction is not a coinbase".into()) };
+    if payouts.is_empty() || !outputs.is_empty() {
+        return Err("this pool pays hidden (shielded) notes, so the miner cannot check that it pays you; ask the operator for public payouts, or use --pool-trust".into());
+    }
+    let mine = [AddrNet::Mainnet, AddrNet::Testnet].iter().find_map(|n| Address::decode_for(my_address, *n).ok()).ok_or("your payout address is not valid")?;
+    let total: u128 = payouts.iter().map(|p| p.amount as u128).sum();
+    let my: u128 = payouts.iter().filter(|p| p.account == mine.account_id).map(|p| p.amount as u128).sum();
+    if my == 0 || total == 0 {
+        return Err("the block pays nothing to your address".into());
+    }
+    // what the pool shows must be what the block pays
+    let shown = t["payouts"].as_array().ok_or("no payout list")?;
+    let mut a: Vec<(String, u64)> = vec![];
+    for p in shown {
+        let ad = [AddrNet::Mainnet, AddrNet::Testnet].iter().find_map(|n| Address::decode_for(p["address"].as_str().unwrap_or(""), *n).ok()).ok_or("the pool shows a payout address that is not valid")?;
+        a.push((veylon_crypto::hash::to_hex(&ad.account_id), p["amount"].as_u64().unwrap_or(0)));
+    }
+    let mut b: Vec<(String, u64)> = payouts.iter().map(|p| (veylon_crypto::hash::to_hex(&p.account), p.amount)).collect();
+    a.sort();
+    b.sort();
+    if a != b {
+        return Err("the payouts the pool shows are not what the block pays".into());
+    }
+    Ok(my as f64 * 100.0 / total as f64)
+}
+
 fn run_pool(cfg: Config) -> Result<(), String> {
     let (host, _) = split(&cfg.pool)?;
     if cfg.address.is_empty() {
@@ -322,8 +382,8 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     let job: Arc<RwLock<Option<Arc<PoolJob>>>> = Arc::new(RwLock::new(None));
     let hashes = Arc::new(AtomicU64::new(0));
     for i in 0..cfg.threads {
-        let (job, hashes, host, pct, addr, w) = (job.clone(), hashes.clone(), host.clone(), cfg.cpu_percent, cfg.address.clone(), worker.clone());
-        std::thread::spawn(move || pool_worker(i as u64, job, hashes, host, pct, addr, w));
+        let (job, hashes, host, pct, addr, w, key) = (job.clone(), hashes.clone(), host.clone(), cfg.cpu_percent, cfg.address.clone(), worker.clone(), cfg.pool_key.clone());
+        std::thread::spawn(move || pool_worker(i as u64, job, hashes, host, pct, addr, w, key));
     }
     let mut gen = 0u64;
     let mut seed = [0u8; 32];
@@ -335,10 +395,27 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     let mut last_h = 0u64;
     let mut rate = 0f64;
     let mut last_height = 0u64;
+    let mut last_pct = -1.0f64;
     loop {
-        let q = format!("/pool/work?address={}&worker={}{}", enc(&cfg.address), enc(&worker), if rate > 0.0 { format!("&hashrate={rate:.2}") } else { String::new() });
+        let q = format!("/pool/work?address={}&worker={}{}{}", enc(&cfg.address), enc(&worker), if rate > 0.0 { format!("&hashrate={rate:.2}") } else { String::new() }, if cfg.pool_key.is_empty() { String::new() } else { format!("&key={}", enc(&cfg.pool_key)) });
         match get(&host, &q) {
             Ok(t) => {
+                if !cfg.pool_trust {
+                    match verify_pool_job(&t, &cfg.address) {
+                        Ok(pct) => {
+                            if (pct - last_pct).abs() > 0.005 {
+                                log(&format!("pool job checked: the block pays your address {pct:.2}% of the reward"));
+                                last_pct = pct;
+                            }
+                        }
+                        Err(e) => {
+                            log(&format!("REFUSED pool job: {e}"));
+                            *job.write().unwrap() = None;
+                            std::thread::sleep(Duration::from_secs(10));
+                            continue;
+                        }
+                    }
+                }
                 let rp: RamParams = serde_json::from_value(t["ram"].clone()).map_err(|_| "pool node is not a QV-RAM chain")?;
                 let s = hex32(t["ram_seed"].as_str().ok_or("job without ram_seed")?)?;
                 if source.is_none() || s != seed {
@@ -404,7 +481,7 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     }
 }
 
-fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<AtomicU64>, host: String, pct: u64, address: String, worker: String) {
+fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<AtomicU64>, host: String, pct: u64, address: String, worker: String, key: String) {
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let mut nonce: u64 = (idx << 56) ^ ((std::process::id() as u64) << 36) ^ (seed & 0xf_ffff_ffff);
     loop {
@@ -417,7 +494,11 @@ fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<Ato
             nonce = nonce.wrapping_add(1);
             let h = veylon_pow::ram::hash(&j.params, &j.input, &j.pre, nonce);
             if veylon_pow::meets(&h, j.share_diff) {
-                let body = serde_json::to_vec(&json!({"job_id": j.job_id, "address": address, "worker": worker, "nonce": nonce})).unwrap();
+                let mut sub = json!({"job_id": j.job_id, "address": address, "worker": worker, "nonce": nonce});
+                if !key.is_empty() {
+                    sub["key"] = json!(key);
+                }
+                let body = serde_json::to_vec(&sub).unwrap();
                 match veylon_net::request(&host, "POST", "/pool/submit", Some(&body), Duration::from_secs(30)) {
                     Ok((200, r)) => {
                         let v: Value = serde_json::from_slice(&r).unwrap_or(json!({}));
@@ -454,5 +535,64 @@ fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<Ato
         if pct < 100 {
             std::thread::sleep(tb.elapsed() * (100 - pct) as u32 / pct as u32);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use veylon_crypto::keys::{set_addr_net, AddrNet, Address};
+    use veylon_types::{tx_root, Payout, PowHeader, Tx};
+    use veylon_wallet_core::Wallet;
+
+    fn job(pay: &[(&str, u64)], shown: &[(&str, u64)], other_tx: bool) -> Value {
+        let ad = |a: &str| Address::decode_for(a, AddrNet::Mainnet).unwrap();
+        let cb = Tx::Coinbase { height: 5, outputs: vec![], extra: vec![], payouts: pay.iter().map(|(a, x)| Payout { account: ad(a).account_id, amount: *x }).collect() };
+        let mut txs = vec![];
+        if other_tx {
+            txs.push(Tx::Coinbase { height: 4, outputs: vec![], extra: vec![1], payouts: vec![] });
+        }
+        txs.push(cb.clone());
+        let header = PowHeader { chain_id: "veylon-mainnet".into(), version: 1, height: 5, parent: [7; 32], tx_root: tx_root(&txs), timestamp_ms: 9, algo: 0, difficulty: 100, nonce: 0 };
+        json!({"header": header, "header_pre_hex": veylon_crypto::hash::to_hex(&header.pre_hash()), "height": 5,
+            "tx_hashes": txs.iter().map(|t| veylon_crypto::hash::to_hex(&t.hash())).collect::<Vec<_>>(), "coinbase": cb,
+            "payouts": shown.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn miner_checks_that_the_block_pays_him() {
+        set_addr_net(AddrNet::Mainnet);
+        let me = Wallet::generate().address().unwrap();
+        let other = Wallet::generate().address().unwrap();
+        let third = Wallet::generate().address().unwrap();
+        let pay = [(me.as_str(), 300u64), (other.as_str(), 700)];
+        // honest job
+        let pct = verify_pool_job(&job(&pay, &pay, true), &me).unwrap();
+        assert!((pct - 30.0).abs() < 1e-9, "{pct}");
+        // the block pays someone else only
+        let e = verify_pool_job(&job(&[(other.as_str(), 1000)], &[(other.as_str(), 1000)], false), &me).unwrap_err();
+        assert!(e.contains("pays nothing to your address"), "{e}");
+        // the pool shows a list that is not what the block pays
+        let e = verify_pool_job(&job(&pay, &[(me.as_str(), 700), (other.as_str(), 300)], false), &me).unwrap_err();
+        assert!(e.contains("not what the block pays"), "{e}");
+        let e = verify_pool_job(&job(&pay, &[(me.as_str(), 300), (third.as_str(), 700)], false), &me).unwrap_err();
+        assert!(e.contains("not what the block pays"), "{e}");
+        // a coinbase swapped after the header was built
+        let mut j = job(&pay, &pay, true);
+        let fake = job(&[(other.as_str(), 1000)], &pay, false);
+        j["coinbase"] = fake["coinbase"].clone();
+        let e = verify_pool_job(&j, &me).unwrap_err();
+        assert!(e.contains("not the one inside the block"), "{e}");
+        // a header that is not the job
+        let mut j = job(&pay, &pay, false);
+        j["header_pre_hex"] = json!(veylon_crypto::hash::to_hex(&[1u8; 32]));
+        assert!(verify_pool_job(&j, &me).unwrap_err().contains("does not match"));
+        // old pool node without the header
+        let mut j = job(&pay, &pay, false);
+        j.as_object_mut().unwrap().remove("header");
+        assert!(verify_pool_job(&j, &me).unwrap_err().contains("did not send the block header"));
+        // hidden (shielded) payouts cannot be checked
+        let e = verify_pool_job(&job(&[], &[], false), &me).unwrap_err();
+        assert!(e.contains("hidden (shielded)"), "{e}");
     }
 }

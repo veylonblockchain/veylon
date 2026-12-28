@@ -355,7 +355,7 @@ impl PowNode {
         }
         let pool_server = cfg.pool_server.clone().map(|c| crate::poolsrv::PoolServer::new(c, &chain.genesis.chain_id, &cfg.name));
         chain.no_auto_signal = cfg.mining.no_auto_signal;
-        chain.public_payout = cfg.mining.public_payout;
+        chain.public_payout = cfg.mining.public_payout || cfg.pool_server.as_ref().map(|p| p.public_payout).unwrap_or(false);
         chain.treasury_yes = cfg.mining.treasury_yes.clone();
         let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, mempool: vec![], evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
         let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
@@ -2811,6 +2811,9 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/pool/work") => {
             let Some(a) = req.q("address") else { return Response::error(400, "need ?address=vey1...&worker=<name>") };
+            if !node.lock().unwrap().pool_server.as_ref().map(|p| p.cfg.key_ok(req.q("key"))).unwrap_or(true) {
+                return Response::error(403, "this is a private pool: a valid key is needed (--pool-key)");
+            }
             let hint = req.q("hashrate").and_then(|h| h.parse::<f64>().ok());
             let mut g = node.lock().unwrap();
             let n = &mut *g;
@@ -2830,6 +2833,9 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
                 let mut g = node.lock().unwrap();
                 let n = &mut *g;
                 let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node") };
+                if !ps.cfg.key_ok(sub.key.as_deref()) {
+                    return Response::error(403, "this is a private pool: a valid key is needed (--pool-key)");
+                }
                 let p = match ps.prepare_from(&n.chain, &req.client_ip(), &sub, now_ms()) {
                     Ok(p) => p,
                     Err(e) => return Response::json(&json!({"accepted": false, "error": e})),

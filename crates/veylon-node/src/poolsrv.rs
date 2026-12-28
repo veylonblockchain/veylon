@@ -66,6 +66,17 @@ pub struct PoolServerConfig {
     /// last 100 chain blocks, so one pool never takes the network over. 0 = no limit.
     #[serde(default)]
     pub max_network_bps: u64,
+    /// Most of the payout weights ONE ADDRESS may hold, in basis points (2500 = 25%), whatever the
+    /// connections it comes from. The excess is shared among the others. 0 = no limit.
+    #[serde(default)]
+    pub max_addr_bps: u64,
+    /// Private pool: workers must send this key with every job request and share. Empty = anyone.
+    #[serde(default)]
+    pub access_key: String,
+    /// Pay the block reward as public account credits (the coinbase `payouts`), so every miner can
+    /// check in the job that the block pays his own address. Needs a chain that allows public payouts.
+    #[serde(default)]
+    pub public_payout: bool,
 }
 
 fn default_name() -> String {
@@ -83,7 +94,7 @@ fn default_min_diff() -> u64 {
 
 impl Default for PoolServerConfig {
     fn default() -> Self {
-        PoolServerConfig { name: default_name(), share_diff: 0, window: default_window(), fee_bps: 0, fee_address: String::new(), target_share_secs: default_target(), min_share_diff: default_min_diff(), max_client_hps: 0, max_client_bps: 0, max_network_bps: 0 }
+        PoolServerConfig { name: default_name(), share_diff: 0, window: default_window(), fee_bps: 0, fee_address: String::new(), target_share_secs: default_target(), min_share_diff: default_min_diff(), max_client_hps: 0, max_client_bps: 0, max_network_bps: 0, max_addr_bps: 0, access_key: String::new(), public_payout: false }
     }
 }
 
@@ -101,8 +112,11 @@ impl PoolServerConfig {
         if !(1..=100_000).contains(&self.window) {
             return Err("--pool-window must be 1..=100000".into());
         }
-        if self.max_client_bps > 10_000 || self.max_network_bps > 10_000 {
-            return Err("--pool-max-client-bps / --pool-max-network-bps must be 0..=10000".into());
+        if self.max_client_bps > 10_000 || self.max_network_bps > 10_000 || self.max_addr_bps > 10_000 {
+            return Err("--pool-max-client-bps / --pool-max-addr-bps / --pool-max-network-bps must be 0..=10000".into());
+        }
+        if !self.access_key.is_empty() && !(16..=128).contains(&self.access_key.len()) || !self.access_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err("--pool-key: 16-128 characters, letters, digits, - or _".into());
         }
         Ok(())
     }
@@ -112,10 +126,26 @@ impl PoolServerConfig {
         if self.max_client_hps == 0 { self.max_client_hps = OPEN_MAX_CLIENT_HPS }
         if self.max_client_bps == 0 { self.max_client_bps = OPEN_MAX_CLIENT_BPS }
         if self.max_network_bps == 0 { self.max_network_bps = OPEN_MAX_NETWORK_BPS }
+        if self.max_addr_bps == 0 { self.max_addr_bps = OPEN_MAX_ADDR_BPS }
+        self.public_payout = true;
+    }
+
+    /// Is `k` the access key of this pool? (no key set = anyone). Constant time.
+    pub fn key_ok(&self, k: Option<&str>) -> bool {
+        if self.access_key.is_empty() {
+            return true;
+        }
+        let a = self.access_key.as_bytes();
+        let b = k.unwrap_or("").as_bytes();
+        let mut d = (a.len() ^ b.len()) as u32;
+        for i in 0..a.len() {
+            d |= (a[i] ^ *b.get(i).unwrap_or(&0)) as u32;
+        }
+        d == 0
     }
 
     fn limited(&self) -> bool {
-        self.max_client_hps > 0 || self.max_client_bps > 0 || self.max_network_bps > 0
+        self.max_client_hps > 0 || self.max_client_bps > 0 || self.max_network_bps > 0 || self.max_addr_bps > 0
     }
 }
 
@@ -123,6 +153,7 @@ impl PoolServerConfig {
 pub const OPEN_MAX_CLIENT_HPS: u64 = 100;
 pub const OPEN_MAX_CLIENT_BPS: u64 = 2_500;
 pub const OPEN_MAX_NETWORK_BPS: u64 = 3_000;
+pub const OPEN_MAX_ADDR_BPS: u64 = 2_500;
 /// Per-connection windows for the open pool limits.
 const CLIENT_WINDOW_MS: u64 = 60_000;
 const MAX_CLIENTS: usize = 20_000;
@@ -280,6 +311,9 @@ pub struct Submit {
     #[serde(default)]
     pub worker: Option<String>,
     pub nonce: u64,
+    /// access key of a private pool
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 impl PoolServer {
@@ -348,6 +382,17 @@ impl PoolServer {
                     }
                 }
                 w.retain(|_, x| *x > 0);
+            }
+        }
+        if self.cfg.max_addr_bps > 0 {
+            // the same cap per ADDRESS: one address never holds more than max_addr_bps of the weights
+            let sums: Vec<u128> = w.values().copied().collect();
+            if let Some(c) = cap_level(&sums, self.cfg.max_addr_bps) {
+                for x in w.values_mut() {
+                    if *x > c {
+                        *x = c;
+                    }
+                }
             }
         }
         if self.cfg.fee_bps > 0 && !self.cfg.fee_address.is_empty() {
@@ -475,7 +520,10 @@ impl PoolServer {
             return Err("pool busy: too many open jobs, retry shortly".into());
         }
         let ph = hash("veylon.pool.payouts.v1", &[serde_json::to_string(&payouts).unwrap_or_default().as_bytes()]);
+        let cb_tx = block.txs.last().and_then(|t| serde_json::to_value(t).ok()).unwrap_or(Value::Null);
         let mut v = json!({
+            "header": serde_json::to_value(&block.header).unwrap_or(Value::Null),
+            "tx_hashes": block.txs.iter().map(|t| to_hex(&t.hash())).collect::<Vec<_>>(), "coinbase": cb_tx,
             "job_id": job_id, "pool_id": self.pool_id, "header_pre_hex": to_hex(&pre), "algo": if chain.pp.ram.is_some() { "qv-ram-v1" } else { "argon2" },
             "height": block.header.height, "parent": to_hex(&tip), "network_difficulty": network_diff, "share_difficulty": sd,
             "target_payouts_hash": to_hex(&ph), "payouts": payouts.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>(),
@@ -614,7 +662,8 @@ impl PoolServer {
             "fee_address": if self.cfg.fee_bps > 0 { Value::from(self.cfg.fee_address.clone()) } else { Value::Null },
             "active_workers": active, "blocks_found": self.found.len(), "blocks_on_chain": self.found.iter().filter(|f| on_chain(f)).count(), "total_shares": self.total_shares, "rejected_shares": self.rejected_shares,
             "open_jobs": self.jobs.len(), "workers": workers, "blocks": blocks, "paid": paid.into_iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>(),
-            "open_pool": self.cfg.limited(), "limits": {"max_client_hashrate": self.cfg.max_client_hps, "max_client_payout_bps": self.cfg.max_client_bps, "max_network_share_bps": self.cfg.max_network_bps},
+            "open_pool": self.cfg.limited(), "private": !self.cfg.access_key.is_empty(), "public_payout": self.cfg.public_payout,
+            "limits": {"max_client_hashrate": self.cfg.max_client_hps, "max_client_payout_bps": self.cfg.max_client_bps, "max_address_payout_bps": self.cfg.max_addr_bps, "max_network_share_bps": self.cfg.max_network_bps},
             "rate_limited": self.rate_limited, "jobs_refused": self.jobs_refused, "connections_seen": self.clients.len(),
             "started_ms": self.started_ms, "payout_scheme": "PPLNS over the last window shares weighted by share difficulty, paid directly in the block coinbase (non-custodial)",
         })
@@ -660,7 +709,7 @@ mod tests {
     }
 
     fn sub(job: &str, a: &str, w: &str, n: u64) -> Submit {
-        Submit { job_id: job.into(), address: a.into(), worker: Some(w.into()), nonce: n }
+        Submit { job_id: job.into(), address: a.into(), worker: Some(w.into()), nonce: n, key: None }
     }
 
     #[test]
@@ -903,5 +952,63 @@ mod tests {
         srv.workers.entry(key.clone()).or_default().hint = 1e9;
         assert_eq!(srv.share_difficulty(&key, 1_000_000_000, now), 1_000);
         assert_eq!(srv.rate_limited, 16 + 10);
+    }
+
+    #[test]
+    fn private_pool_key_is_checked() {
+        let mut c = PoolServerConfig::default();
+        assert!(c.key_ok(None) && c.key_ok(Some("anything")), "no key set: anyone");
+        c.access_key = "friends-only-key-0123456789".into();
+        c.validate().unwrap();
+        assert!(c.key_ok(Some("friends-only-key-0123456789")));
+        assert!(!c.key_ok(None));
+        assert!(!c.key_ok(Some("")));
+        assert!(!c.key_ok(Some("friends-only-key-012345678")));
+        assert!(!c.key_ok(Some("friends-only-key-0123456789x")));
+        assert!(!c.key_ok(Some("Friends-only-key-0123456789")));
+        for bad in ["short", "has space in it 0123456789", "weird/char/0123456789012"] {
+            assert!(PoolServerConfig { access_key: bad.into(), ..Default::default() }.validate().is_err(), "{bad}");
+        }
+    }
+
+    /// One address behind 12 different connections: the per-connection cap does not see it, the
+    /// per-address cap does.
+    #[test]
+    fn one_address_over_many_connections_is_capped() {
+        let (_chain, mut srv, a) = setup();
+        srv.cfg.max_client_bps = 2_500;
+        let honest: Vec<String> = (0..6).map(|_| Wallet::generate().address().unwrap()).collect();
+        for h in &honest {
+            srv.window.push_back(ShareRec { address: h.clone(), difficulty: 100, client: h.clone() });
+        }
+        for i in 0..12 {
+            srv.window.push_back(ShareRec { address: a[1].clone(), difficulty: 100, client: format!("ip{i}") });
+        }
+        let frac = |srv: &PoolServer| {
+            let w = srv.payout_weights_from(&a[0], 1, "other");
+            let tot: u128 = w.iter().map(|x| x.1).sum();
+            let mine: u128 = w.iter().filter(|x| x.0 == a[1]).map(|x| x.1).sum();
+            mine as f64 / tot as f64
+        };
+        let before = frac(&srv);
+        srv.cfg.max_addr_bps = 2_500;
+        let after = frac(&srv);
+        println!("ONE ADDRESS over 12 connections: connection cap only {:.1}% -> with address cap {:.1}%", before * 100.0, after * 100.0);
+        assert!(before > 0.5, "{before}");
+        assert!(after < 0.26, "{after}");
+    }
+
+    /// The job carries what a miner needs to check the block: header, transaction hashes, coinbase.
+    #[test]
+    fn job_lets_the_miner_check_the_coinbase() {
+        let (chain, mut srv, a) = setup();
+        srv.cfg.public_payout = true;
+        let (_jid, v) = srv.new_job(&chain, &[], &a[0], Some("rig"), None, 2_000_000).unwrap();
+        let hd: PowHeader = serde_json::from_value(v["header"].clone()).unwrap();
+        assert_eq!(to_hex(&hd.pre_hash()), v["header_pre_hex"].as_str().unwrap());
+        let hashes: Vec<H256> = v["tx_hashes"].as_array().unwrap().iter().map(|x| veylon_crypto::hash::from_hex32(x.as_str().unwrap()).unwrap()).collect();
+        let cb: Tx = serde_json::from_value(v["coinbase"].clone()).unwrap();
+        assert!(verify_tx_inclusion(&hd.tx_root, &hashes, hashes.len() - 1, &cb.hash()));
+        assert!(matches!(cb, Tx::Coinbase { .. }));
     }
 }
