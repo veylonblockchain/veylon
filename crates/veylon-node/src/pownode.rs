@@ -2677,6 +2677,19 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
         crate::holo::start(shared.clone(), hc, cfg.name.clone(), &cfg.data_dir, chain_id.clone());
     }
     let net = Net::new(cfg.external(), cfg.name.clone(), gh, cfg.bootnodes.clone(), seed);
+    {
+        // holographic storage looks at the same peers the node already talks to (no list of its own)
+        let n2 = net.clone();
+        crate::holo::set_peers(move || {
+            let mut p = n2.peer_addrs();
+            for s in n2.shareable_peers() {
+                if !p.contains(&s) {
+                    p.push(s);
+                }
+            }
+            p
+        });
+    }
     net.mesh.store(true, Ordering::SeqCst);
     let is_main = chain_id.contains("mainnet");
     net.mainnet.store(is_main, Ordering::SeqCst);
@@ -2805,7 +2818,7 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
                 return Response::error(503, &e);
             }
             let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node (operator: veylon-node start --pool-enable)") };
-            match ps.new_job(&n.chain, &n.mempool, a, req.q("worker"), hint, now_ms()) {
+            match ps.new_job_from(&n.chain, &n.mempool, &req.client_ip(), a, req.q("worker"), hint, now_ms()) {
                 Ok((_, v)) => Response::json(&v),
                 Err(e) => Response::error(400, &e),
             }
@@ -2817,7 +2830,7 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
                 let mut g = node.lock().unwrap();
                 let n = &mut *g;
                 let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node") };
-                let p = match ps.prepare(&n.chain, &sub) {
+                let p = match ps.prepare_from(&n.chain, &req.client_ip(), &sub, now_ms()) {
                     Ok(p) => p,
                     Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
                 };

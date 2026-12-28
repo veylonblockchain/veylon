@@ -40,6 +40,12 @@ fn d_disk() -> u64 {
 fn d_rep() -> u32 {
     1
 }
+fn d_target() -> u32 {
+    3
+}
+fn d_secs() -> u64 {
+    10
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HoloConfig {
@@ -66,10 +72,19 @@ pub struct HoloConfig {
     /// shards kept per epoch when `members` is empty (0 = all of them)
     #[serde(default)]
     pub shards_per_node: u32,
+    /// self-selected holders: every shard index of an epoch should be kept by at least this many nodes
+    #[serde(default = "d_target")]
+    pub target_holders: u32,
+    /// look at peers, audit their claims, repair thin shards, drop extra shards only when proven safe
+    #[serde(default = "d_true")]
+    pub maintain: bool,
+    /// seconds between maintenance rounds
+    #[serde(default = "d_secs")]
+    pub maintain_secs: u64,
 }
 impl Default for HoloConfig {
     fn default() -> Self {
-        HoloConfig { enabled: true, data_shards: d_n(), total_shards: d_k(), epoch_blocks: d_epoch(), confirmations: d_conf(), members: vec![], replication: d_rep(), max_disk_mb: d_disk(), shards_per_node: 0 }
+        HoloConfig { enabled: true, data_shards: d_n(), total_shards: d_k(), epoch_blocks: d_epoch(), confirmations: d_conf(), members: vec![], replication: d_rep(), max_disk_mb: d_disk(), shards_per_node: 0, target_holders: d_target(), maintain: true, maintain_secs: d_secs() }
     }
 }
 
@@ -80,6 +95,9 @@ pub struct Held {
     pub to: u64,
     pub manifest: Manifest,
     pub held: Vec<usize>,
+    /// shards this node rebuilt on purpose to keep the archive alive (never trimmed)
+    #[serde(default)]
+    pub keep: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -94,6 +112,18 @@ pub struct Stats {
     pub capped: AtomicU64,
     /// epochs this node could not archive because it no longer holds their blocks
     pub skipped: AtomicU64,
+    /// peer claims fetched and checked against the manifest / of those, claims that were false
+    pub audited: AtomicU64,
+    pub audit_failed: AtomicU64,
+    /// shards this node rebuilt from other shards because too few nodes held them
+    pub repaired: AtomicU64,
+    pub repair_failed: AtomicU64,
+    /// extra shards deleted after the network proved enough other holders
+    pub trimmed: AtomicU64,
+    /// gauges from the last round: peers seen, (epoch, shard) pairs below target, lowest holder count + 1 (0 = unknown)
+    pub peers_seen: AtomicU64,
+    pub under_replicated: AtomicU64,
+    pub min_holders_p1: AtomicU64,
 }
 
 pub struct HoloStore {
@@ -104,6 +134,7 @@ pub struct HoloStore {
     pub held: Mutex<BTreeMap<u64, Held>>,
     pub stats: Stats,
     checks: Mutex<Checks>,
+    auto: Mutex<Auto>,
 }
 
 /// What the background check has found so far. Status reads this instead of the disk.
@@ -196,7 +227,7 @@ impl HoloStore {
                 }
             }
         }
-        Arc::new(HoloStore { cfg, me, dir, chain_id, held: Mutex::new(held), stats: Stats::default(), checks: Mutex::default() })
+        Arc::new(HoloStore { cfg, me, dir, chain_id, held: Mutex::new(held), stats: Stats::default(), checks: Mutex::default(), auto: Mutex::default() })
     }
 
     /// Encode one epoch and persist ONLY the shards assigned to this member.
@@ -218,7 +249,7 @@ impl HoloStore {
         for &i in &keep {
             std::fs::write(d.join(format!("shard-{i}.bin")), &shards[i]).map_err(|e| e.to_string())?;
         }
-        let h = Held { epoch, from, to, manifest: m, held: keep };
+        let h = Held { epoch, from, to, manifest: m, held: keep, keep: vec![] };
         std::fs::write(d.join("meta.json"), serde_json::to_vec_pretty(&h).unwrap()).map_err(|e| e.to_string())?;
         self.held.lock().unwrap().insert(epoch, h.clone());
         Ok(h)
@@ -311,6 +342,12 @@ impl HoloStore {
             "disk_cap_bytes": self.cfg.max_disk_mb.saturating_mul(1024 * 1024), "epochs_capped": self.stats.capped.load(Ordering::Relaxed),
             "epochs_skipped": self.stats.skipped.load(Ordering::Relaxed), "shards_per_node": self.cfg.shards_per_node,
             "confirmations": self.cfg.confirmations,
+            "target_holders": self.cfg.target_holders, "maintain": self.cfg.maintain,
+            "peers_seen": self.stats.peers_seen.load(Ordering::Relaxed), "under_replicated": self.stats.under_replicated.load(Ordering::Relaxed),
+            "min_holders": self.stats.min_holders_p1.load(Ordering::Relaxed).checked_sub(1),
+            "audited": self.stats.audited.load(Ordering::Relaxed), "audit_failed": self.stats.audit_failed.load(Ordering::Relaxed),
+            "repaired": self.stats.repaired.load(Ordering::Relaxed), "repair_failed": self.stats.repair_failed.load(Ordering::Relaxed),
+            "trimmed_shards": self.stats.trimmed.load(Ordering::Relaxed),
         })
     }
 }
@@ -333,6 +370,13 @@ pub fn start(node: Shared, cfg: HoloConfig, me: String, data_dir: &Path, chain_i
     let _ = HOLO.set(st.clone());
     if !st.cfg.enabled {
         return;
+    }
+    if st.cfg.maintain {
+        let m = st.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(m.cfg.maintain_secs.max(1)));
+            m.maintain_step();
+        });
     }
     std::thread::spawn(move || {
         let mut cursor = 0u64;
@@ -373,10 +417,13 @@ pub fn start(node: Shared, cfg: HoloConfig, me: String, data_dir: &Path, chain_i
 
 /// GET /p2p/shards | /p2p/manifest/<root> | /p2p/shard/<root>/<index>
 pub fn p2p(req: &Request) -> Option<Response> {
-    if req.method != "GET" || !(req.path == "/p2p/shards" || req.path.starts_with("/p2p/shard/") || req.path.starts_with("/p2p/manifest/")) {
+    if req.method != "GET" || !(req.path == "/p2p/shards" || req.path == "/p2p/holders" || req.path.starts_with("/p2p/shard/") || req.path.starts_with("/p2p/manifest/")) {
         return None;
     }
     let Some(st) = store() else { return Some(Response::error(404, "holographic storage disabled")) };
+    if req.path == "/p2p/holders" {
+        return Some(Response::json(&st.holders_page(req.query.get("from").and_then(|v| v.parse().ok()).unwrap_or(0))));
+    }
     if req.path == "/p2p/shards" {
         return Some(Response::json(&st.listing(req.query.get("from").and_then(|v| v.parse().ok()).unwrap_or(0))));
     }
@@ -757,6 +804,497 @@ pub fn bench(mb: usize, n: usize, k: usize, rounds: usize) -> Result<Value, Stri
         "note": "decode includes re-verifying every present shard (BLAKE3 leaf + Merkle) and the payload digest"}))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Self-selected holders: no member list, no registry, no main node.
+//
+// Every node picks its own shard indexes of each epoch (`own_shards`, from its name) and keeps
+// only those. To keep the whole history alive without any coordinator, each node also runs a
+// small maintenance round (all local policy, nothing here is a consensus rule):
+//   1. LOOK   - ask one peer per round which (epoch, shard index) pairs it holds (`/p2p/holders`);
+//   2. AUDIT  - fetch one claimed shard and check it against the manifest. Wrong bytes mean the
+//               peer is not trusted for an hour; a missing shard only removes that claim;
+//   3. REPAIR - when an (epoch, index) has fewer than `target_holders` holders, the nodes with the
+//               lowest hash(root, index, name) that do not hold it rebuild it from any 4 verified
+//               shards and keep it. Every node computes the same answer, so no one coordinates;
+//   4. TRIM   - a node that keeps more shards than it wants drops an extra shard only after it
+//               fetched that shard from `target_holders` other nodes and verified every byte.
+// ---------------------------------------------------------------------------------------------
+type PeersFn = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+static PEERS: OnceLock<PeersFn> = OnceLock::new();
+
+/// Called once by the node after the network is up: where to find the peers to look at.
+pub fn set_peers(f: impl Fn() -> Vec<String> + Send + Sync + 'static) {
+    let _ = PEERS.set(Box::new(f));
+}
+
+const HOLDERS_PAGE: usize = 5000;
+const HOLDERS_PAGES_MAX: usize = 12;
+const FULL_REFRESH: Duration = Duration::from_secs(1800);
+const DISTRUST_FOR: Duration = Duration::from_secs(3600);
+const MAX_PEERS: usize = 32;
+
+#[derive(Default, Clone)]
+struct PeerView {
+    member: String,
+    full_at: Option<Instant>,
+    next_from: u64,
+    /// epoch -> (manifest id hex, shard indexes the peer says it holds)
+    epochs: BTreeMap<u64, (String, Vec<usize>)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Auto {
+    views: BTreeMap<String, PeerView>,
+    distrust: BTreeMap<String, Instant>,
+    rr: usize,
+    tick: u64,
+    repair_cursor: u64,
+    trim_cursor: u64,
+}
+
+#[derive(Deserialize)]
+struct HoldersPage {
+    member: String,
+    items: Vec<(u64, String, Vec<usize>)>,
+    #[serde(default)]
+    next: Option<u64>,
+}
+
+enum Fetch {
+    Ok(Vec<u8>),
+    /// the peer sent bytes that do not match the manifest: it lied or is damaged
+    Bad(String),
+    /// the peer answered "not held": its claim was stale
+    Missing,
+    Unreachable,
+}
+
+fn rank(root: &[u8; 32], i: usize, member: &str) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("veylon holo repair rank v1");
+    h.update(root);
+    h.update(&(i as u64).to_le_bytes());
+    h.update(member.as_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// The `need` nodes (out of `candidates`, which do not hold the shard) that must rebuild it.
+/// Same answer on every node, whatever the order of the list.
+pub(crate) fn responsible(root: &[u8; 32], i: usize, candidates: &[String], need: usize) -> Vec<String> {
+    let mut v: Vec<(&String, [u8; 32])> = candidates.iter().map(|c| (c, rank(root, i, c))).collect();
+    v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+    v.dedup_by(|a, b| a.0 == b.0);
+    v.into_iter().take(need).map(|x| x.0.clone()).collect()
+}
+
+/// Rebuild one shard from any `data_shards` verified shards (all others may be missing).
+pub(crate) fn rebuild_shard(m: &Manifest, slots: Vec<Option<Vec<u8>>>, index: usize) -> Result<Vec<u8>, String> {
+    let (payload, _) = veylon_storage::reconstruct(m, slots).map_err(|e| e.to_string())?;
+    let (m2, mut shards) = veylon_storage::encode(&m.label, &payload, m.data_shards as usize, m.total_shards as usize).map_err(|e| e.to_string())?;
+    if m2.manifest_root != m.manifest_root || index >= shards.len() {
+        return Err("rebuilt manifest differs from the original".into());
+    }
+    Ok(shards.swap_remove(index))
+}
+
+impl HoloStore {
+    /// Compact list for peers: (epoch, manifest id, shard indexes held), one bounded page.
+    pub fn holders_page(&self, from: u64) -> Value {
+        let held = self.held.lock().unwrap();
+        let mut rest = held.range(from..);
+        let items: Vec<Value> = rest.by_ref().take(HOLDERS_PAGE).map(|(e, h)| json!([e, h.manifest.id_hex(), h.held])).collect();
+        let next = rest.next().map(|(e, _)| *e);
+        json!({"member": self.me, "items": items, "next": next})
+    }
+
+    fn fetch_shard(&self, peer: &str, m: &Manifest, i: usize) -> Fetch {
+        match veylon_net::request(peer, "GET", &format!("/p2p/shard/{}/{i}", m.id_hex()), None, Duration::from_secs(6)) {
+            Err(_) => Fetch::Unreachable,
+            Ok((404, _)) => Fetch::Missing,
+            Ok((200, body)) => match serde_json::from_slice::<ShardEnvelope>(&body) {
+                Err(e) => Fetch::Bad(format!("bad envelope: {e}")),
+                Ok(env) => match m.open_envelope(&env) {
+                    Ok((idx, d)) if idx == i => Fetch::Ok(d),
+                    Ok(_) => Fetch::Bad("index mismatch".into()),
+                    Err(e) => Fetch::Bad(e.to_string()),
+                },
+            },
+            Ok(_) => Fetch::Unreachable,
+        }
+    }
+
+    fn distrust(&self, peer: &str, why: &str) {
+        log(&self.me, &format!("holo: peer not trusted for an hour: {why}"));
+        self.auto.lock().unwrap().distrust.insert(peer.to_string(), Instant::now() + DISTRUST_FOR);
+    }
+
+    fn drop_claim(&self, peer: &str, epoch: u64, i: usize) {
+        if let Some(v) = self.auto.lock().unwrap().views.get_mut(peer) {
+            if let Some((_, idx)) = v.epochs.get_mut(&epoch) {
+                idx.retain(|&x| x != i);
+            }
+        }
+    }
+
+    /// Members (names) that hold shard `i` of this epoch, me included. Untrusted peers do not count.
+    fn holders_of(&self, a: &Auto, e: u64, root_hex: &str, i: usize, me_has: bool) -> BTreeSet<String> {
+        let mut s = BTreeSet::new();
+        if me_has {
+            s.insert(self.me.clone());
+        }
+        let now = Instant::now();
+        for (p, v) in &a.views {
+            if a.distrust.get(p).is_some_and(|u| *u > now) {
+                continue;
+            }
+            if let Some((r, idx)) = v.epochs.get(&e) {
+                if r == root_hex && idx.contains(&i) {
+                    s.insert(v.member.clone());
+                }
+            }
+        }
+        s
+    }
+
+    /// Trusted peers that advertise this manifest: (address, member, shard indexes).
+    fn sources(&self, e: u64, root_hex: &str) -> Vec<(String, String, Vec<usize>)> {
+        let a = self.auto.lock().unwrap();
+        let now = Instant::now();
+        a.views
+            .iter()
+            .filter(|(p, _)| !a.distrust.get(*p).is_some_and(|u| *u > now))
+            .filter_map(|(p, v)| v.epochs.get(&e).filter(|(r, _)| r == root_hex).map(|(_, idx)| (p.clone(), v.member.clone(), idx.clone())))
+            .collect()
+    }
+
+    pub fn maintain_step(&self) {
+        let Some(f) = PEERS.get() else { return };
+        let mut peers = f();
+        peers.sort();
+        peers.dedup();
+        peers.truncate(MAX_PEERS);
+        self.refresh_one(&peers);
+        self.audit_one();
+        self.repair_one();
+        self.trim_one();
+    }
+
+    /// LOOK: one peer per round. A full list every 30 minutes, only the newest epochs in between.
+    fn refresh_one(&self, peers: &[String]) {
+        if peers.is_empty() {
+            return;
+        }
+        let k = self.cfg.total_shards as usize;
+        let (peer, from, full) = {
+            let mut a = self.auto.lock().unwrap();
+            a.views.retain(|p, _| peers.contains(p));
+            a.rr = a.rr.wrapping_add(1);
+            let peer = peers[a.rr % peers.len()].clone();
+            let v = a.views.get(&peer);
+            let full = v.is_none_or(|v| v.full_at.is_none_or(|t| t.elapsed() > FULL_REFRESH));
+            let from = if full { 0 } else { v.map(|v| v.next_from).unwrap_or(0) };
+            (peer, from, full)
+        };
+        let (mut items, mut member, mut cur, mut ok) = (vec![], String::new(), from, false);
+        for _ in 0..HOLDERS_PAGES_MAX {
+            let Ok((200, body)) = veylon_net::request(&peer, "GET", &format!("/p2p/holders?from={cur}"), None, Duration::from_secs(6)) else { break };
+            let Ok(page) = serde_json::from_slice::<HoldersPage>(&body) else { break };
+            // a peer is not trusted: an honest page never holds more than this
+            if page.items.len() > HOLDERS_PAGE {
+                break;
+            }
+            ok = true;
+            member = page.member;
+            items.extend(page.items);
+            match page.next {
+                Some(n) if n > cur => cur = n,
+                _ => break,
+            }
+        }
+        let mut a = self.auto.lock().unwrap();
+        let v = a.views.entry(peer).or_default();
+        if !ok {
+            // no holographic storage there, or no answer: look again later
+            if v.epochs.is_empty() {
+                v.full_at = Some(Instant::now());
+            }
+            return;
+        }
+        if member.is_empty() || member.len() > 64 || member == self.me {
+            v.epochs.clear();
+            v.full_at = Some(Instant::now());
+            return;
+        }
+        if full {
+            v.epochs.clear();
+            v.next_from = 0;
+            v.full_at = Some(Instant::now());
+        }
+        v.member = member;
+        for (e, root, idxs) in items {
+            if root.len() != 64 || !root.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let mut idxs: Vec<usize> = idxs.into_iter().filter(|&i| i < k).collect();
+            idxs.sort_unstable();
+            idxs.dedup();
+            v.epochs.insert(e, (root.to_ascii_lowercase(), idxs));
+            v.next_from = v.next_from.max(e);
+        }
+    }
+
+    /// AUDIT: fetch one claimed shard and check every byte against my own copy of the manifest.
+    fn audit_one(&self) {
+        let pick = {
+            let mut a = self.auto.lock().unwrap();
+            a.tick += 1;
+            let tick = a.tick as usize;
+            let held = self.held.lock().unwrap();
+            let now = Instant::now();
+            let peers: Vec<&String> = a.views.iter().filter(|(p, v)| !v.epochs.is_empty() && !a.distrust.get(*p).is_some_and(|u| *u > now)).map(|(p, _)| p).collect();
+            if peers.is_empty() {
+                return;
+            }
+            let peer = peers[tick % peers.len()].clone();
+            let v = &a.views[&peer];
+            let cands: Vec<(u64, usize)> = v
+                .epochs
+                .iter()
+                .filter(|(e, (r, idx))| !idx.is_empty() && held.get(e).is_some_and(|h| h.manifest.id_hex() == *r))
+                .map(|(e, (_, idx))| (*e, idx[tick % idx.len()]))
+                .collect();
+            if cands.is_empty() {
+                return;
+            }
+            let (e, i) = cands[tick.wrapping_mul(7919) % cands.len()];
+            (peer, e, i, held[&e].manifest.clone())
+        };
+        let (peer, e, i, m) = pick;
+        match self.fetch_shard(&peer, &m, i) {
+            Fetch::Ok(_) => {
+                self.stats.audited.fetch_add(1, Ordering::Relaxed);
+            }
+            Fetch::Bad(why) => {
+                self.stats.audited.fetch_add(1, Ordering::Relaxed);
+                self.stats.audit_failed.fetch_add(1, Ordering::Relaxed);
+                self.distrust(&peer, &format!("epoch {e} shard {i}: {why}"));
+            }
+            Fetch::Missing => self.drop_claim(&peer, e, i),
+            Fetch::Unreachable => {}
+        }
+    }
+
+    /// First (epoch, index) that has too few holders and that THIS node is responsible for. Also
+    /// refreshes the coverage gauges for the whole archive.
+    fn plan_repair(&self) -> Option<(u64, usize, Manifest)> {
+        let k = self.cfg.total_shards as usize;
+        let target = self.cfg.target_holders as usize;
+        let mut a = self.auto.lock().unwrap();
+        let held = self.held.lock().unwrap();
+        let (mut min_h, mut under, mut pick) = (usize::MAX, 0u64, None);
+        let epochs: Vec<u64> = held.keys().copied().collect();
+        let start = epochs.partition_point(|&e| e < a.repair_cursor);
+        let now = Instant::now();
+        for &e in epochs[start..].iter().chain(epochs[..start].iter()) {
+            let h = &held[&e];
+            let root_hex = h.manifest.id_hex();
+            for i in 0..k {
+                let me_has = h.held.contains(&i);
+                let holders = self.holders_of(&a, e, &root_hex, i, me_has);
+                min_h = min_h.min(holders.len());
+                if holders.len() >= target {
+                    continue;
+                }
+                under += 1;
+                if pick.is_some() || me_has {
+                    continue;
+                }
+                // capable nodes: they list this very manifest and do not hold the shard
+                let mut cand = vec![self.me.clone()];
+                for (p, v) in &a.views {
+                    if a.distrust.get(p).is_some_and(|u| *u > now) {
+                        continue;
+                    }
+                    if let Some((r, idx)) = v.epochs.get(&e) {
+                        if *r == root_hex && !idx.contains(&i) && !holders.contains(&v.member) {
+                            cand.push(v.member.clone());
+                        }
+                    }
+                }
+                if responsible(&h.manifest.manifest_root, i, &cand, target - holders.len()).contains(&self.me) {
+                    pick = Some((e, i, h.manifest.clone()));
+                }
+            }
+        }
+        if let Some((e, _, _)) = &pick {
+            a.repair_cursor = *e;
+        }
+        let seen = a.views.iter().filter(|(p, v)| !v.epochs.is_empty() && !a.distrust.get(*p).is_some_and(|u| *u > now)).count();
+        self.stats.peers_seen.store(seen as u64, Ordering::Relaxed);
+        self.stats.under_replicated.store(under, Ordering::Relaxed);
+        self.stats.min_holders_p1.store(if min_h == usize::MAX { 0 } else { min_h as u64 + 1 }, Ordering::Relaxed);
+        pick
+    }
+
+    /// REPAIR: rebuild one thin shard from any 4 verified shards, keep it.
+    fn repair_one(&self) {
+        let Some((e, i, m)) = self.plan_repair() else { return };
+        let (n, k) = (m.data_shards as usize, m.total_shards as usize);
+        let root_hex = m.id_hex();
+        let mut slots: Vec<Option<Vec<u8>>> = vec![None; k];
+        let mut have = 0usize;
+        for (j, slot) in slots.iter_mut().enumerate() {
+            if let Some((_, d)) = self.read_shard(&root_hex, j) {
+                if m.verify_shard(j, &d, &m.proof(j)).is_ok() {
+                    *slot = Some(d);
+                    have += 1;
+                }
+            }
+        }
+        'peers: for (peer, _, idxs) in self.sources(e, &root_hex) {
+            for j in idxs {
+                if have >= n {
+                    break 'peers;
+                }
+                if j >= k || slots[j].is_some() {
+                    continue;
+                }
+                match self.fetch_shard(&peer, &m, j) {
+                    Fetch::Ok(d) => {
+                        slots[j] = Some(d);
+                        have += 1;
+                    }
+                    Fetch::Bad(why) => {
+                        self.stats.audit_failed.fetch_add(1, Ordering::Relaxed);
+                        self.distrust(&peer, &format!("epoch {e} shard {j}: {why}"));
+                        continue 'peers;
+                    }
+                    Fetch::Missing => self.drop_claim(&peer, e, j),
+                    Fetch::Unreachable => continue 'peers,
+                }
+            }
+        }
+        let fail = |why: String| {
+            self.stats.repair_failed.fetch_add(1, Ordering::Relaxed);
+            log(&self.me, &format!("holo: repair of epoch {e} shard {i} not done: {why}"));
+        };
+        if have < n {
+            return fail(format!("only {have} of {n} verified shards reachable"));
+        }
+        match rebuild_shard(&m, slots, i).and_then(|d| self.keep_shard(e, i, &d)) {
+            Ok(()) => {
+                self.stats.repaired.fetch_add(1, Ordering::Relaxed);
+                log(&self.me, &format!("holo: epoch {e} shard {i} was thin; rebuilt from {have} shards and kept"));
+            }
+            Err(why) => fail(why),
+        }
+    }
+
+    /// Persist a rebuilt shard and remember that it is a repair copy (trim must not drop it).
+    fn keep_shard(&self, e: u64, i: usize, data: &[u8]) -> Result<(), String> {
+        let m = {
+            let held = self.held.lock().unwrap();
+            let h = held.get(&e).ok_or("epoch gone")?;
+            if h.held.contains(&i) {
+                return Ok(());
+            }
+            h.manifest.clone()
+        };
+        m.verify_shard(i, data, &m.proof(i)).map_err(|e| e.to_string())?;
+        let cap = self.cfg.max_disk_mb.saturating_mul(1024 * 1024);
+        if self.stored_bytes().saturating_add(m.shard_size) > cap {
+            return Err("disk cap reached".into());
+        }
+        let d = self.mdir(&m);
+        std::fs::write(d.join(format!("shard-{i}.bin")), data).map_err(|e| e.to_string())?;
+        let mut held = self.held.lock().unwrap();
+        let h = held.get_mut(&e).ok_or("epoch gone")?;
+        if h.manifest.manifest_root != m.manifest_root {
+            let _ = std::fs::remove_file(d.join(format!("shard-{i}.bin")));
+            return Err("epoch was replaced meanwhile".into());
+        }
+        h.held.push(i);
+        h.held.sort_unstable();
+        h.held.dedup();
+        h.keep.push(i);
+        h.keep.sort_unstable();
+        h.keep.dedup();
+        std::fs::write(d.join("meta.json"), serde_json::to_vec_pretty(&*h).unwrap()).map_err(|e| e.to_string())
+    }
+
+    /// TRIM: drop shards beyond `shards_per_node` only after other nodes proved they hold them.
+    fn trim_one(&self) {
+        let spn = self.cfg.shards_per_node as usize;
+        let k = self.cfg.total_shards as usize;
+        if spn == 0 || spn >= k {
+            return;
+        }
+        let target = self.cfg.target_holders as usize;
+        let job = {
+            let mut a = self.auto.lock().unwrap();
+            let held = self.held.lock().unwrap();
+            let epochs: Vec<u64> = held.keys().copied().collect();
+            let start = epochs.partition_point(|&e| e < a.trim_cursor);
+            let mut job = None;
+            for &e in epochs[start..].iter().chain(epochs[..start].iter()) {
+                let h = &held[&e];
+                let mine = own_shards(&h.manifest.manifest_root, &self.me, k, spn);
+                let extra: Vec<usize> = h.held.iter().copied().filter(|i| !mine.contains(i) && !h.keep.contains(i)).collect();
+                if !extra.is_empty() {
+                    job = Some((e, h.manifest.clone(), extra));
+                    a.trim_cursor = e + 1;
+                    break;
+                }
+            }
+            job
+        };
+        let Some((e, m, extra)) = job else { return };
+        let root_hex = m.id_hex();
+        let sources = self.sources(e, &root_hex);
+        let mut proven = vec![];
+        for i in extra {
+            let mut verified = BTreeSet::new();
+            for (peer, member, idxs) in &sources {
+                if verified.len() >= target {
+                    break;
+                }
+                if !idxs.contains(&i) || verified.contains(member) {
+                    continue;
+                }
+                match self.fetch_shard(peer, &m, i) {
+                    Fetch::Ok(_) => {
+                        verified.insert(member.clone());
+                    }
+                    Fetch::Bad(why) => {
+                        self.stats.audit_failed.fetch_add(1, Ordering::Relaxed);
+                        self.distrust(peer, &format!("epoch {e} shard {i}: {why}"));
+                    }
+                    Fetch::Missing => self.drop_claim(peer, e, i),
+                    Fetch::Unreachable => {}
+                }
+            }
+            self.stats.audited.fetch_add(verified.len() as u64, Ordering::Relaxed);
+            if verified.len() >= target {
+                proven.push(i);
+            }
+        }
+        if proven.is_empty() {
+            return;
+        }
+        let d = self.mdir(&m);
+        let mut held = self.held.lock().unwrap();
+        let Some(h) = held.get_mut(&e) else { return };
+        if h.manifest.manifest_root != m.manifest_root {
+            return;
+        }
+        for i in &proven {
+            let _ = std::fs::remove_file(d.join(format!("shard-{i}.bin")));
+        }
+        h.held.retain(|i| !proven.contains(i));
+        let _ = std::fs::write(d.join("meta.json"), serde_json::to_vec_pretty(&*h).unwrap());
+        self.stats.trimmed.fetch_add(proven.len() as u64, Ordering::Relaxed);
+    }
+}
+
 
 #[cfg(test)]
 mod reconcile_tests {
@@ -771,7 +1309,7 @@ mod reconcile_tests {
         for i in [0usize, 1, 5] {
             std::fs::write(dir.join(format!("shard-{i}.bin")), &shards[i]).unwrap();
         }
-        let mut h = Held { epoch: 0, from: 1, to: 32, manifest: m, held: vec![0, 1, 2] };
+        let mut h = Held { epoch: 0, from: 1, to: 32, manifest: m, held: vec![0, 1, 2], keep: vec![] };
         reconcile(&dir, &mut h);
         assert_eq!(h.held, vec![0, 1]);
         assert!(!dir.join("shard-5.bin").exists());

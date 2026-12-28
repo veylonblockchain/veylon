@@ -211,37 +211,16 @@
    <p class="notice err hidden" id="dx-err"></p><p class="notice ok hidden" id="dx-ok" role="status"></p>
   </div>
   <div class="pane" id="t-launch">
-   <div class="dx-head"><b>Launchpad</b> <span class="pill prev" id="ln-pill">testnet</span></div>
-   <p class="small mut" style="margin:6px 0 12px">Create a token and list it on the DEX in two steps. Test coins only, no value.</p>
-   <div class="card hidden" id="ln-off"><p class="small mut">The DEX is not active on this chain, so a token cannot be listed here. The Launchpad runs on the testnet first; it reaches mainnet only after the owner decides.</p><p><a class="btn sec" href="../dev/wallet.html#launch">Open the testnet wallet</a></p></div>
+   <div class="dx-head"><b>Open a pool for a token you hold</b> <span class="pill prev hidden" id="ln-pill"></span></div>
+   <p class="small mut" style="margin:6px 0 12px">Put VEY and one of your tokens in a pool, so anyone can swap it on the DEX. To do it while creating a token, tick the box in &ldquo;Create a token&rdquo; above.</p>
+   <div class="card hidden" id="ln-off"><p class="small mut">The node you are connected to does not offer the DEX, so a token cannot be launched here. Choose another node in Settings.</p></div>
    <div id="ln-body" class="hidden">
-    <div class="card dx-card hidden" id="ln-one" style="margin-bottom:12px"><b>Launch in one step</b> <span class="pill prev">testnet</span>
-     <p class="small mut" style="margin:6px 0 8px">One transaction creates the token, opens its pool and can lock your pool shares. All or nothing: if anything is refused, nothing happens and nothing is charged.</p>
-     <div class="row"><div style="flex:1;min-width:110px"><label>Symbol</label><input id="l1-sym" maxlength="12" placeholder="MYT" autocomplete="off"></div><div style="flex:2;min-width:150px"><label>Name</label><input id="l1-name" maxlength="64" placeholder="My Token" autocomplete="off"></div></div>
-     <div class="row"><div style="flex:1;min-width:110px"><label>Total supply</label><input id="l1-sup" inputmode="numeric" placeholder="1000000" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Decimals</label><input id="l1-dec" inputmode="numeric" value="6" autocomplete="off"></div></div>
-     <div class="row"><div style="flex:1;min-width:110px"><label>VEY into the pool</label><input id="l1-vey" inputmode="decimal" placeholder="10" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Tokens into the pool</label><input id="l1-tok" inputmode="decimal" placeholder="500000" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Lock my pool shares (days)</label><input id="l1-lock" inputmode="numeric" value="0" autocomplete="off"></div></div>
-     <p class="small mut" id="l1-prev" style="margin:8px 0"></p>
-     <button type="button" class="btn" id="l1-go">Launch token and pool</button>
-     <p class="small mut" style="margin:8px 0 0">The pool VEY comes from your public balance (Get coins tab, public balance). The lock only holds your own pool shares until the chosen block; the first 1000 shares of every pool stay locked for ever. Nothing is burned: the launch fee is split between the Genesis Treasury and the miner. A lock is a promise on this chain only; it is not a safety guarantee about the token.</p></div>
-    <div class="card dx-card"><b>1. Where does the token live?</b>
-     <select id="ln-where" style="margin-top:8px"><option value="l1">L1 native token (VRC-1), works today</option><option value="l2" disabled>L2 token: design, not available</option></select>
-     <table class="small" style="margin-top:10px"><tr><th></th><th>L1 (VRC-1)</th><th>L2 (design)</th></tr>
-      <tr><td>Trading on the DEX</td><td>direct, pool on L1</td><td>must exit to L1 first, or an L2 pool (not designed)</td></tr>
-      <tr><td>Cost of a transfer</td><td>the network fee</td><td>near zero (shared anchor)</td></tr>
-      <tr><td>Trust</td><td>L1 rules only</td><td>operators must publish data</td></tr>
-      <tr><td>Status</td><td>live on the testnet</td><td>no L2 token code yet (QIP-0031 D8)</td></tr></table>
-     <p class="small mut" style="margin:8px 0 0">A token created on L1 stays on L1. L2 tokens cannot be created yet, so this choice is shown but locked.</p></div>
-    <div class="card dx-card" style="margin-top:12px"><b>2. Create the token</b>
-     <div class="row"><div style="flex:1;min-width:110px"><label>Symbol</label><input id="ln-sym" maxlength="12" placeholder="MYT" autocomplete="off"></div><div style="flex:2;min-width:150px"><label>Name</label><input id="ln-name" maxlength="40" placeholder="My Token" autocomplete="off"></div></div>
-     <div class="row"><div style="flex:1;min-width:110px"><label>Total supply</label><input id="ln-sup" inputmode="numeric" placeholder="1000000" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Decimals</label><input id="ln-dec" inputmode="numeric" value="6" autocomplete="off"></div></div>
-     <p class="small mut" id="ln-cost" style="margin:8px 0"></p>
-     <button type="button" class="btn" id="ln-create-go">Create token</button></div>
-    <div class="card dx-card" style="margin-top:12px"><b>3. List it on the DEX</b>
+    <div class="card dx-card"><b>Open the pool</b>
      <label style="margin-top:8px">Token</label><select id="ln-pick"></select>
      <div class="row"><div style="flex:1;min-width:110px"><label>VEY into the pool</label><input id="ln-vey" inputmode="decimal" placeholder="5" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Tokens into the pool</label><input id="ln-tok" inputmode="decimal" placeholder="5000" autocomplete="off"></div></div>
      <p class="small mut" id="ln-prev" style="margin:8px 0"></p>
      <button type="button" class="btn" id="ln-list-go" disabled>Open the pool</button>
-     <p class="small mut" style="margin:8px 0 0">Honest limits: this two-step way is two separate transactions. Where &ldquo;Launch in one step&rdquo; is shown it does the same in one atomic transaction and can lock your pool shares. Until you send tokens to somebody else nobody else can open a pool for your token.</p></div>
+     <p class="small mut" style="margin:8px 0 0">Opening a pool puts your own VEY and tokens in it; you can take them out again. This is a separate transaction from creating the token.</p></div>
     <p class="notice hidden" id="ln-err" role="alert"></p><p class="notice hidden" id="ln-ok" role="status"></p>
     <div class="card dx-card" style="margin-top:12px"><b>Your launches</b><ul id="ln-done" class="small" style="margin:8px 0 0;padding-left:18px"></ul>
      <div class="row" style="gap:8px;margin-top:10px"><button type="button" class="btn sec" id="ln-dex">Open the DEX</button><button type="button" class="btn sec" id="ln-offline">Collect VEY offline</button></div>
@@ -324,12 +303,17 @@
   </div>
   <div class="pane" id="t-tokens">
    <p><b>Your tokens</b></p><div id="tk-list" class="small mut">Loading&hellip;</div>
-   <div class="card" style="margin-top:16px" id="forge"><h3>Forge: create a token (VRC-1)</h3>
+   <div class="card" style="margin-top:16px" id="forge"><h3>Create a token</h3>
     <p class="small mut">Creates a test token on the Veylon testnet. Cost: the chain's token creation fee (0.1 test VEY), half to the Genesis Treasury, half to the miner, paid from your test balance. The whole supply goes to this wallet.</p>
     <div class="row"><div style="flex:1;min-width:120px"><label>Symbol</label><input id="f-sym" maxlength="12" placeholder="MYT"></div><div style="flex:2;min-width:160px"><label>Name</label><input id="f-name" maxlength="40" placeholder="My Token"></div></div>
     <div class="row"><div style="flex:1;min-width:120px"><label>Total supply</label><input id="f-sup" inputmode="numeric" placeholder="1000000"></div><div style="flex:1;min-width:120px"><label>Decimals</label><input id="f-dec" inputmode="numeric" value="6"></div></div>
+    <div id="f-poolrow" class="hidden" style="margin-top:12px"><label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="f-pool" style="width:auto;margin:0"> <span>Also open a trading pool on the DEX now (one step, all or nothing)</span></label></div>
+    <div id="f-poolbox" class="hidden" style="margin-top:10px">
+     <div class="row"><div style="flex:1;min-width:110px"><label>VEY into the pool</label><input id="l1-vey" inputmode="decimal" placeholder="10" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Tokens into the pool</label><input id="l1-tok" inputmode="decimal" placeholder="500000" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Lock my pool shares (days)</label><input id="l1-lock" inputmode="numeric" value="0" autocomplete="off"></div></div>
+     <p class="small mut" id="l1-prev" style="margin:8px 0"></p>
+     <p class="small mut" style="margin:0">The pool VEY comes from your public balance (Get coins tab, public balance). The lock only holds your own pool shares until the chosen block; the first 1000 shares of every pool stay locked for ever. Nothing is burned: the launch fee is split between the Genesis Treasury and the miner. A lock is a promise on this chain only; it is not a safety guarantee about the token.</p></div>
     <p class="notice err hidden" id="f-err"></p><p class="notice ok hidden" id="f-ok"></p>
-    <div class="card" style="margin-top:12px;padding:14px"><b>Before you pay</b>
+    <div class="card" id="f-before" style="margin-top:12px;padding:14px"><b>Before you pay</b>
      <ul class="small" style="margin:8px 0 0;padding-left:18px">
       <li>One payment of 0.1 VEY plus the network fee: 0.05 VEY goes to the Genesis Treasury (nothing is destroyed), 0.05 VEY and the network fee go to the miner.</li>
       <li>The token does not expire. Its name, symbol, supply and creator are <b>public forever</b>.</li>

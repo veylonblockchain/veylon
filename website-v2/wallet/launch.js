@@ -1,4 +1,4 @@
-// Launchpad tab (testnet): launch a token with its pool (and an optional pool-share lock) in ONE transaction
+// Launchpad (inside the Tokens tab): launch a token with its pool (and an optional pool-share lock) in ONE transaction
 // (TokenLaunch, QIP-0031 D4/D5), or in two guided steps (TokenCreate, then PoolCreate).
 // L2 tokens are design: shown, not selectable.
 const $ = id => document.getElementById(id);
@@ -36,20 +36,21 @@ function render() {
   const live = !!(DEX && DEX.enabled);
   $('ln-off').classList.toggle('hidden', live);
   $('ln-body').classList.toggle('hidden', !live);
-  $('ln-pill').textContent = live ? 'testnet' : 'not active here';
+  const main = !H.chainId || H.chainId() === 'veylon-mainnet';
+  const net = main ? 'measured now' : 'testnet, measured now';
+  $('ln-pill').textContent = main ? '' : 'testnet'; $('ln-pill').classList.toggle('hidden', main);
   if (!live) return;
   const one = !!DEX.launch_enabled;
-  $('ln-one').classList.toggle('hidden', !one);
-  if (one) { $('l1-go').disabled = busy; onePreview(); }
-  const fee = H.tokenFee(), mf = H.minFee();
-  $('ln-cost').textContent = `Token creation fee ${vey(fee)}: ${vey(Math.floor(fee / 2))} to the Genesis Treasury and ${vey(fee - Math.floor(fee / 2))} to the miner, nothing burned. Plus the network fee ${vey(mf)}. Opening the pool puts your own VEY and tokens in the pool; you can take them out again.`;
+  $('f-poolrow').classList.toggle('hidden', !one);
+  if (!one) $('f-pool').checked = false;
+  poolMode();
   // tokens of mine that have no pool yet
   const mine = TOK.map(r => ({id: r[0], sym: r[1], bal: BigInt(r[2])})).filter(t => t.bal > 0n);
   const open = mine.filter(t => { const d = dexTok(t.id); return d && !d.pool; });
   const sel = $('ln-pick');
   const keep = PICK && open.find(t => t.id === PICK) ? PICK : (open[0] && open[0].id);
   PICK = keep || null;
-  sel.innerHTML = open.length ? open.map(t => `<option value="${esc(t.id)}">${esc(t.sym)} \u00b7 you hold ${esc(fmtU(t.bal, (dexTok(t.id) || {}).decimals || 0))}</option>`).join('') : '<option value="">(create a token first)</option>';
+  sel.innerHTML = open.length ? open.map(t => `<option value="${esc(t.id)}">${esc(t.sym)} \u00b7 you hold ${esc(fmtU(t.bal, (dexTok(t.id) || {}).decimals || 0))}</option>`).join('') : '<option value="">(no token without a pool yet)</option>';
   if (PICK) sel.value = PICK;
   $('ln-list-go').disabled = !PICK || busy;
   const done = mine.filter(t => { const d = dexTok(t.id); return d && d.pool; });
@@ -57,9 +58,9 @@ function render() {
   const pools = DEX.tokens.filter(t => t.pool);
   const ts = pools.reduce((a, t) => a + BigInt(t.pool.treasury_shares || 0), 0n);
   $('ln-eco').innerHTML = [
-    ['VEY locked in pools', vey(DEX.vey_in_pools || 0), 'testnet, measured now'],
-    ['Pools open / tokens listed', `${DEX.pools} / ${DEX.listed_tokens}`, 'testnet, measured now'],
-    ['Pool shares held by the Genesis Treasury', ts.toString(), 'testnet (1/6 of every swap fee)'],
+    ['VEY locked in pools', vey(DEX.vey_in_pools || 0), net],
+    ['Pools open / tokens listed', `${DEX.pools} / ${DEX.listed_tokens}`, net],
+    ['Pool shares held by the Genesis Treasury', ts.toString(), '1/6 of every swap fee'],
     ['Burned L1 VEY', ST ? vey(ST.total_burned) : '-', 'unchanged by tokens, pools and swaps'],
   ].map(r => `<tr><td>${esc(r[0])}</td><td><b>${esc(r[1])}</b></td><td class="small mut">${esc(r[2])}</td></tr>`).join('');
   preview();
@@ -79,18 +80,31 @@ const blocksFor = days => {
   return Math.round(days * 86400000 / ms);
 };
 function oneInputs() {
-  const dec = parseInt($('l1-dec').value, 10);
+  const dec = parseInt($('f-dec').value, 10);
   return {
-    sym: $('l1-sym').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), name: $('l1-name').value.trim(), dec,
-    sup: $('l1-sup').value.trim(), v: parseU($('l1-vey').value, 9),
+    sym: $('f-sym').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), name: $('f-name').value.trim(), dec,
+    sup: $('f-sup').value.trim(), v: parseU($('l1-vey').value, 9),
     t: (dec >= 0 && dec <= 18) ? parseU($('l1-tok').value, dec) : null,
     days: parseFloat($('l1-lock').value || '0'),
   };
 }
+// one place to create a token: the box decides between a plain token and a token with its pool
+function poolMode() {
+  const on = !!(DEX && DEX.launch_enabled && $('f-pool').checked);
+  $('f-poolbox').classList.toggle('hidden', !on);
+  const b = $('f-before'); if (b) b.classList.toggle('hidden', on);
+  $('f-go').textContent = on ? 'Create token and open pool' : 'Create token';
+  if (on) onePreview();
+}
+// The wallet signs only a launch fee it knows: 0.2 VEY (mainnet) or 2 VEY (old public testnet). A node cannot make it sign more.
+function launchFee() {
+  let f; try { f = BigInt(DEX.launch_fee || 0); } catch (e) { return null; }
+  return (f === 200000000n || f === 2000000000n) ? f : null;
+}
 function onePreview() {
   const el = $('l1-prev'); if (!DEX || !DEX.launch_enabled) return;
   const x = oneInputs();
-  const fee = Number(DEX.launch_fee || 0);
+  const fee = Number(launchFee() || 0);
   if (x.v === null || x.t === null || x.v <= 0n || x.t <= 0n) { el.textContent = `Launch fee ${vey(fee)} (half to the Genesis Treasury, half to the miner). Enter how many VEY and tokens go in the pool; the ratio is the starting price.`; return; }
   const price = Number(x.v) / 1e9 / (Number(x.t) / 10 ** x.dec);
   const shares = BigInt(Math.floor(Math.sqrt(Number(x.v) * Number(x.t))));
@@ -99,20 +113,21 @@ function onePreview() {
 }
 async function launchOne() {
   if (busy) return;
-  note('ln-err', ''); note('ln-ok', '');
-  const x = oneInputs(), fee = BigInt(DEX.launch_fee || 0);
-  if (x.sym.length < 1 || x.sym.length > 12) return note('ln-err', 'Symbol: 1-12 letters or digits.', true);
-  if (!x.name) return note('ln-err', 'Enter a name.', true);
-  if (!(x.dec >= 0 && x.dec <= 18)) return note('ln-err', 'Decimals: 0-18.', true);
-  if (!/^[0-9]+$/.test(x.sup) || BigInt(x.sup) <= 0n) return note('ln-err', 'Supply: a whole number above 0.', true);
+  note('f-err', ''); note('f-ok', '');
+  const x = oneInputs(), fee = launchFee();
+  if (fee === null) return note('f-err', 'This node reports a launch fee that is not a known network fee, so nothing was signed. Update the app or connect to another node.', true);
+  if (x.sym.length < 2 || x.sym.length > 12) return note('f-err', 'Symbol: 2-12 letters or digits.', true);
+  if (!x.name) return note('f-err', 'Enter a name.', true);
+  if (!(x.dec >= 0 && x.dec <= 18)) return note('f-err', 'Decimals: 0-18.', true);
+  if (!/^[0-9]+$/.test(x.sup) || BigInt(x.sup) <= 0n) return note('f-err', 'Supply: a whole number above 0.', true);
   const supBase = BigInt(x.sup) * 10n ** BigInt(x.dec);
-  if (supBase > 18446744073709551615n) return note('ln-err', 'Supply x 10^decimals is too large.', true);
-  if (x.v === null || x.t === null || x.v <= 0n || x.t <= 0n) return note('ln-err', 'Enter both pool amounts.', true);
-  if (x.t > supBase) return note('ln-err', 'The pool cannot take more tokens than the total supply.', true);
-  if (x.v < BigInt(DEX.min_pool_vey)) return note('ln-err', `Put at least ${vey(DEX.min_pool_vey)} on the VEY side.`, true);
-  if (!(x.days >= 0) || blocksFor(x.days) > Number(DEX.lock_max_ahead || 0)) return note('ln-err', 'The lock is too long for this chain.', true);
-  if (x.v + fee > BigInt((ACC && ACC.available) || 0)) return note('ln-err', `Not enough public VEY: the pool and the fee need ${vey(x.v + fee)}. Use Get coins, then the public balance.`, true);
-  busy = true; $('l1-go').disabled = true;
+  if (supBase > 18446744073709551615n) return note('f-err', 'Supply x 10^decimals is too large.', true);
+  if (x.v === null || x.t === null || x.v <= 0n || x.t <= 0n) return note('f-err', 'Enter both pool amounts.', true);
+  if (x.t > supBase) return note('f-err', 'The pool cannot take more tokens than the total supply.', true);
+  if (x.v < BigInt(DEX.min_pool_vey)) return note('f-err', `Put at least ${vey(DEX.min_pool_vey)} on the VEY side.`, true);
+  if (!(x.days >= 0) || blocksFor(x.days) > Number(DEX.lock_max_ahead || 0)) return note('f-err', 'The lock is too long for this chain.', true);
+  if (x.v + fee > BigInt((ACC && ACC.available) || 0)) return note('f-err', `Not enough public VEY: the pool and the fee need ${vey(x.v + fee)}. Use Get coins, then the public balance.`, true);
+  busy = true; $('f-go').disabled = true;
   try {
     await H.sync();
     const acc = await H.api('/api/account/' + me());
@@ -120,44 +135,17 @@ async function launchOne() {
     const until = x.days > 0 ? Number(st.height) + 2 + blocksFor(x.days) : 0;
     const tx = H.getWallet().build_token_launch(x.sym, x.name, x.dec, supBase.toString(), x.v.toString(), x.t.toString(), String(until), String(Number(fee) / 1e9), BigInt(acc.nonce || 0));
     const r = await H.post('/api/submit', tx);
-    note('ln-ok', `Launch submitted: ${String(r.tx_hash).slice(0, 16)}\u2026 Waiting for the next block.`);
+    note('f-ok', `Launch submitted: ${String(r.tx_hash).slice(0, 16)}\u2026 Waiting for the next block.`);
     for (let i = 0; i < 120; i++) {
       await new Promise(z => setTimeout(z, 3000));
       try {
         const s = await H.api('/api/tx/' + r.tx_hash);
-        if (s.status === 'committed') { note('ln-ok', `${x.sym} is launched and listed on the DEX (block ${s.height})${until ? `; your pool shares are locked until block ${until.toLocaleString('en-US')}` : ''}.`); break; }
-        if (s.status === 'rejected' || s.status === 'invalid') { note('ln-err', 'The launch was not accepted, nothing was charged: ' + (s.error || s.status), true); break; }
+        if (s.status === 'committed') { note('f-ok', `${x.sym} is launched and listed on the DEX (block ${s.height})${until ? `; your pool shares are locked until block ${until.toLocaleString('en-US')}` : ''}.`); break; }
+        if (s.status === 'rejected' || s.status === 'invalid') { note('f-err', 'The launch was not accepted, nothing was charged: ' + (s.error || s.status), true); break; }
       } catch (_) {}
     }
-  } catch (e) { try { H.getWallet().clear_pending(); } catch (_) {} note('ln-err', 'Launch failed: ' + (e.message || e), true); }
-  busy = false; await refresh();
-}
-
-async function pollToken(sym) {
-  for (let i = 0; i < 80; i++) {
-    await new Promise(z => setTimeout(z, 3000));
-    try { await refresh(); if (TOK.some(r => r[1] === sym && BigInt(r[2]) > 0n)) { note('ln-ok', `Token ${sym} is created. Step 3: list it on the DEX.`); return; } } catch (_) {}
-  }
-}
-
-function create() {
-  if (busy) return;
-  const sym = $('ln-sym').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), name = $('ln-name').value.trim();
-  const dec = parseInt($('ln-dec').value, 10), sup = $('ln-sup').value.trim();
-  note('ln-err', ''); note('ln-ok', '');
-  if ($('ln-where').value !== 'l1') return note('ln-err', 'Only L1 tokens can be created today.', true);
-  if (sym.length < 2 || sym.length > 12) return note('ln-err', 'Symbol: 2-12 letters or digits.', true);
-  if (!name) return note('ln-err', 'Enter a name.', true);
-  if (!(dec >= 0 && dec <= 18)) return note('ln-err', 'Decimals: 0-18.', true);
-  if (!/^[0-9]+$/.test(sup) || BigInt(sup) <= 0n) return note('ln-err', 'Supply: a whole number above 0.', true);
-  const base = BigInt(sup) * 10n ** BigInt(dec);
-  if (base > 18446744073709551615n) return note('ln-err', 'Supply x 10^decimals is too large.', true);
-  const cfee = H.tokenFee(), mf = H.minFee();
-  const b = JSON.parse(H.getWallet().balance());
-  if (b.spendable_base < cfee + mf) return note('ln-err', `Creating a token costs ${vey(cfee)} plus the network fee, paid from your private balance (Get coins tab). Spendable now: ${b.spendable}.`, true);
-  busy = true; $('ln-create-go').disabled = true;
-  H.submitBuilt(() => H.getWallet().build_token_create(sym, name, dec, base.toString(), String((cfee + mf) / 1e9)), 'ln-ok', 'ln-err', 'Token ' + sym)
-    .then(() => { if ($('ln-err').classList.contains('hidden')) return pollToken(sym); }).finally(() => { busy = false; $('ln-create-go').disabled = false; render(); });
+  } catch (e) { try { H.getWallet().clear_pending(); } catch (_) {} note('f-err', 'Launch failed: ' + (e.message || e), true); }
+  busy = false; $('f-go').disabled = false; await refresh();
 }
 
 async function listIt() {
@@ -192,10 +180,11 @@ async function listIt() {
 
 export function initLaunch(hooks) {
   H = hooks;
-  $('ln-create-go').onclick = create;
   $('ln-list-go').onclick = listIt;
-  $('l1-go').onclick = launchOne;
-  ['l1-sym','l1-name','l1-sup','l1-dec','l1-vey','l1-tok','l1-lock'].forEach(i => { $(i).oninput = onePreview; });
+  // the one Create button: with the box ticked it launches token and pool in one transaction
+  $('f-go').addEventListener('click', e => { if (DEX && DEX.launch_enabled && $('f-pool').checked) { e.stopImmediatePropagation(); launchOne(); } }, true);
+  $('f-pool').onchange = poolMode;
+  ['f-sym','f-name','f-sup','f-dec','l1-vey','l1-tok','l1-lock'].forEach(i => { $(i).addEventListener('input', onePreview); });
   $('ln-pick').onchange = () => { PICK = $('ln-pick').value || null; preview(); };
   $('ln-vey').oninput = preview; $('ln-tok').oninput = preview;
   $('ln-offline').onclick = () => { H.openTab('purse'); const t = $('pu-op-members'); const a = me(); if (t && !t.value.includes(a)) t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + a; };

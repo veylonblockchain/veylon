@@ -389,11 +389,24 @@ struct PoolArgs {
     /// address that receives the fee (required when --pool-fee-bps > 0)
     #[arg(long)]
     pool_fee_address: Option<String>,
+    /// open pool for weak machines: turns on the per-connection hashrate cap, the per-connection
+    /// payout cap and the network-share cap with their default numbers (see docs/POOL-SERVER.md)
+    #[arg(long)]
+    pool_open: bool,
+    /// highest hashrate (H/s) credited to one connection (0 = no limit)
+    #[arg(long)]
+    pool_max_client_hps: Option<u64>,
+    /// most of the payout weights one connection may hold, basis points (0 = no limit)
+    #[arg(long)]
+    pool_max_client_bps: Option<u64>,
+    /// pause jobs while the pool holds more than this share (basis points) of the last 100 blocks (0 = no limit)
+    #[arg(long)]
+    pool_max_network_bps: Option<u64>,
 }
 
 impl PoolArgs {
     fn any(&self) -> bool {
-        self.pool_enable || self.no_pool || self.pool_name.is_some() || self.pool_share_diff.is_some() || self.pool_window.is_some() || self.pool_fee_bps.is_some() || self.pool_fee_address.is_some()
+        self.pool_enable || self.no_pool || self.pool_name.is_some() || self.pool_share_diff.is_some() || self.pool_window.is_some() || self.pool_fee_bps.is_some() || self.pool_fee_address.is_some() || self.pool_open || self.pool_max_client_hps.is_some() || self.pool_max_client_bps.is_some() || self.pool_max_network_bps.is_some()
     }
     /// Apply to the config; returns true if it changed something.
     fn apply(&self, cfg: &mut pownode::PowConfig) -> Result<bool, String> {
@@ -413,6 +426,10 @@ impl PoolArgs {
         if let Some(v) = self.pool_window { c.window = v }
         if let Some(v) = self.pool_fee_bps { c.fee_bps = v }
         if let Some(v) = &self.pool_fee_address { c.fee_address = v.clone() }
+        if self.pool_open { c.open_preset() }
+        if let Some(v) = self.pool_max_client_hps { c.max_client_hps = v }
+        if let Some(v) = self.pool_max_client_bps { c.max_client_bps = v }
+        if let Some(v) = self.pool_max_network_bps { c.max_network_bps = v }
         c.validate()?;
         cfg.pool_server = Some(c);
         Ok(true)

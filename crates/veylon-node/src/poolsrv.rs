@@ -53,6 +53,19 @@ pub struct PoolServerConfig {
     /// lowest share difficulty handed out (protects the node's verification CPU)
     #[serde(default = "default_min_diff")]
     pub min_share_diff: u64,
+    /// Open pool for weak machines: the highest hashrate (H/s) credited to ONE connection (client IP,
+    /// all its addresses and workers together). Shares are capped in difficulty and rate, so work above
+    /// this is simply not paid. 0 = no limit.
+    #[serde(default)]
+    pub max_client_hps: u64,
+    /// Most of the payout weights one connection may hold, in basis points (2500 = 25%). The excess
+    /// is shared among the others. Needs at least 10000/this many connections to apply. 0 = no limit.
+    #[serde(default)]
+    pub max_client_bps: u64,
+    /// The pool stops handing out jobs while it has found more than this share (basis points) of the
+    /// last 100 chain blocks, so one pool never takes the network over. 0 = no limit.
+    #[serde(default)]
+    pub max_network_bps: u64,
 }
 
 fn default_name() -> String {
@@ -70,7 +83,7 @@ fn default_min_diff() -> u64 {
 
 impl Default for PoolServerConfig {
     fn default() -> Self {
-        PoolServerConfig { name: default_name(), share_diff: 0, window: default_window(), fee_bps: 0, fee_address: String::new(), target_share_secs: default_target(), min_share_diff: default_min_diff() }
+        PoolServerConfig { name: default_name(), share_diff: 0, window: default_window(), fee_bps: 0, fee_address: String::new(), target_share_secs: default_target(), min_share_diff: default_min_diff(), max_client_hps: 0, max_client_bps: 0, max_network_bps: 0 }
     }
 }
 
@@ -88,8 +101,68 @@ impl PoolServerConfig {
         if !(1..=100_000).contains(&self.window) {
             return Err("--pool-window must be 1..=100000".into());
         }
+        if self.max_client_bps > 10_000 || self.max_network_bps > 10_000 {
+            return Err("--pool-max-client-bps / --pool-max-network-bps must be 0..=10000".into());
+        }
         Ok(())
     }
+
+    /// The "open pool for weak machines" preset: numbers to be tuned from testnet measurements.
+    pub fn open_preset(&mut self) {
+        if self.max_client_hps == 0 { self.max_client_hps = OPEN_MAX_CLIENT_HPS }
+        if self.max_client_bps == 0 { self.max_client_bps = OPEN_MAX_CLIENT_BPS }
+        if self.max_network_bps == 0 { self.max_network_bps = OPEN_MAX_NETWORK_BPS }
+    }
+
+    fn limited(&self) -> bool {
+        self.max_client_hps > 0 || self.max_client_bps > 0 || self.max_network_bps > 0
+    }
+}
+
+/// Defaults of the open pool preset.
+pub const OPEN_MAX_CLIENT_HPS: u64 = 100;
+pub const OPEN_MAX_CLIENT_BPS: u64 = 2_500;
+pub const OPEN_MAX_NETWORK_BPS: u64 = 3_000;
+/// Per-connection windows for the open pool limits.
+const CLIENT_WINDOW_MS: u64 = 60_000;
+const MAX_CLIENTS: usize = 20_000;
+const JOBS_PER_CLIENT_MIN: usize = 30;
+/// Chain blocks looked at for the network-share cap.
+const NET_CAP_BLOCKS: u64 = 100;
+/// the share cap starts to count after this many blocks (a smaller sample says nothing)
+const NET_CAP_MIN_SAMPLE: u64 = 20;
+/// no block for this long: the chain is stalled and the pool may mine (nobody else does)
+const STALL_MS: u64 = 120_000;
+
+/// Is the pool above its allowed share of the network? `mine` blocks of the last `window`.
+pub fn over_network_share(mine: u64, window: u64, max_bps: u64, height: u64, stalled: bool) -> bool {
+    max_bps > 0 && !stalled && height >= NET_CAP_MIN_SAMPLE && mine * 10_000 > max_bps * window.max(1)
+}
+
+/// The level c at which the biggest holders are cut so that nobody holds more than `bps`/10000 of
+/// what is left (water filling). `sums` are the weights per connection. None = no one is above the
+/// cap, or there are too few connections for the cap to be possible.
+pub fn cap_level(sums: &[u128], bps: u64) -> Option<u128> {
+    if bps == 0 || bps >= 10_000 || sums.is_empty() {
+        return None;
+    }
+    let mut v: Vec<u128> = sums.iter().copied().filter(|x| *x > 0).collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    let n = v.len();
+    let b = bps as u128;
+    let mut rest: u128 = v.iter().sum();
+    for k in 0..n {
+        let den = 10_000u128.saturating_sub(k as u128 * b);
+        if den == 0 {
+            return None;
+        }
+        let c = b * rest / den;
+        if v[k] <= c {
+            return if k == 0 { None } else { Some(c) };
+        }
+        rest -= v[k];
+    }
+    None
 }
 
 /// Max jobs kept per worker and in total (memory bound against job spam).
@@ -116,6 +189,7 @@ pub struct Job {
     pub worker: String,
     pub created_ms: u64,
     pub payouts: Vec<(String, u64)>,
+    pub client: String,
     nonces: HashSet<u64>,
 }
 
@@ -157,6 +231,14 @@ pub struct FoundBlock {
 struct ShareRec {
     address: String,
     difficulty: u64,
+    client: String,
+}
+
+/// Recent request times of one connection (open pool limits).
+#[derive(Default, Debug)]
+struct ClientRate {
+    submits: VecDeque<u64>,
+    jobs: VecDeque<u64>,
 }
 
 pub struct PoolServer {
@@ -169,6 +251,9 @@ pub struct PoolServer {
     pub total_shares: u64,
     pub rejected_shares: u64,
     pub started_ms: u64,
+    clients: HashMap<String, ClientRate>,
+    pub rate_limited: u64,
+    pub jobs_refused: u64,
 }
 
 /// A share that passed the cheap checks; its PoW hash still has to be computed (outside the node lock).
@@ -201,17 +286,69 @@ impl PoolServer {
     pub fn new(cfg: PoolServerConfig, chain_id: &str, node_id: &str) -> PoolServer {
         let tag = to_hex(&hash("veylon.poolserver.id.v1", &[cfg.name.as_bytes(), chain_id.as_bytes(), node_id.as_bytes()])[..4]);
         let pool_id = format!("{}-{}", cfg.name, tag);
-        PoolServer { cfg, pool_id, jobs: HashMap::new(), window: VecDeque::new(), workers: BTreeMap::new(), found: vec![], total_shares: 0, rejected_shares: 0, started_ms: veylon_now() }
+        PoolServer { cfg, pool_id, jobs: HashMap::new(), window: VecDeque::new(), workers: BTreeMap::new(), found: vec![], total_shares: 0, rejected_shares: 0, started_ms: veylon_now(), clients: HashMap::new(), rate_limited: 0, jobs_refused: 0 }
+    }
+
+    /// Open pool: may this connection do one more request in the last minute? Counts attempts, so a
+    /// flood is refused before any hashing happens.
+    fn client_ok(&mut self, client: &str, now: u64, job: bool) -> bool {
+        if self.cfg.max_client_hps == 0 {
+            return true;
+        }
+        let limit = if job { JOBS_PER_CLIENT_MIN } else { (2 * 60 / self.cfg.target_share_secs.max(1) + 2) as usize };
+        if !self.clients.contains_key(client) && self.clients.len() >= MAX_CLIENTS {
+            let cut = now.saturating_sub(CLIENT_WINDOW_MS);
+            self.clients.retain(|_, r| r.submits.back().map(|t| *t > cut).unwrap_or(false) || r.jobs.back().map(|t| *t > cut).unwrap_or(false));
+            if self.clients.len() >= MAX_CLIENTS {
+                return false;
+            }
+        }
+        let r = self.clients.entry(client.to_string()).or_default();
+        let q = if job { &mut r.jobs } else { &mut r.submits };
+        while q.front().map(|t| *t + CLIENT_WINDOW_MS <= now).unwrap_or(false) {
+            q.pop_front();
+        }
+        if q.len() >= limit {
+            return false;
+        }
+        q.push_back(now);
+        true
     }
 
     /// PPLNS weights for a job requested by `miner` (own pending share counted with `own_diff`):
     /// (address, weight) sorted by weight desc then address; at most 16 entries (the remainder is
     /// folded into the requesting miner so the coinbase stays consensus-valid).
     pub fn payout_weights(&self, miner: &str, own_diff: u64) -> Vec<(String, u128)> {
+        self.payout_weights_from(miner, own_diff, "local")
+    }
+
+    pub fn payout_weights_from(&self, miner: &str, own_diff: u64, client: &str) -> Vec<(String, u128)> {
         let mut w: BTreeMap<String, u128> = BTreeMap::new();
-        *w.entry(miner.to_string()).or_default() += own_diff.max(1) as u128;
+        let mut by_client: BTreeMap<&str, BTreeMap<&str, u128>> = BTreeMap::new();
+        let own = own_diff.max(1) as u128;
+        *w.entry(miner.to_string()).or_default() += own;
+        *by_client.entry(client).or_default().entry(miner).or_default() += own;
         for s in &self.window {
             *w.entry(s.address.clone()).or_default() += s.difficulty as u128;
+            *by_client.entry(s.client.as_str()).or_default().entry(s.address.as_str()).or_default() += s.difficulty as u128;
+        }
+        if self.cfg.max_client_bps > 0 {
+            // nobody holds more than max_client_bps of the weights: the excess is shared by the others
+            let sums: Vec<u128> = by_client.values().map(|m| m.values().sum()).collect();
+            if let Some(c) = cap_level(&sums, self.cfg.max_client_bps) {
+                for m in by_client.values() {
+                    let sum: u128 = m.values().sum();
+                    if sum > c && sum > 0 {
+                        for (a, x) in m {
+                            let keep = *x * c / sum;
+                            if let Some(t) = w.get_mut(*a) {
+                                *t -= *x - keep;
+                            }
+                        }
+                    }
+                }
+                w.retain(|_, x| *x > 0);
+            }
         }
         if self.cfg.fee_bps > 0 && !self.cfg.fee_address.is_empty() {
             // exact: workers keep (10000 - fee_bps)/10000, the fee address gets fee_bps/10000
@@ -261,8 +398,9 @@ impl PoolServer {
     /// Share difficulty for a worker on a network difficulty.
     pub fn share_difficulty(&self, key: &(String, String), network_diff: u64, now: u64) -> u64 {
         let net = network_diff.max(1);
+        let cap = if self.cfg.max_client_hps > 0 { self.cfg.max_client_hps.saturating_mul(self.cfg.target_share_secs.max(1)).max(1) } else { u64::MAX };
         if self.cfg.share_diff > 0 {
-            return self.cfg.share_diff.clamp(1, net);
+            return self.cfg.share_diff.min(cap).clamp(1, net);
         }
         let min = self.cfg.min_share_diff.max(1).min(net);
         let target = self.cfg.target_share_secs.max(1) as f64;
@@ -271,7 +409,7 @@ impl PoolServer {
             Some(r) => (r * target) as u64,
             None => net / 64,
         };
-        d.clamp(min, net)
+        d.min(cap).clamp(min, net)
     }
 
     fn purge(&mut self, tip: &H256, now: u64) {
@@ -280,6 +418,31 @@ impl PoolServer {
 
     /// New job for (address, worker) on the current tip.
     pub fn new_job(&mut self, chain: &PowChain, mempool: &[Tx], address: &str, worker: Option<&str>, hashrate_hint: Option<f64>, now: u64) -> Result<(String, Value), String> {
+        self.new_job_from(chain, mempool, "local", address, worker, hashrate_hint, now)
+    }
+
+    /// Same, for the connection `client` (its IP): the open pool limits apply per connection.
+    pub fn new_job_from(&mut self, chain: &PowChain, mempool: &[Tx], client: &str, address: &str, worker: Option<&str>, hashrate_hint: Option<f64>, now: u64) -> Result<(String, Value), String> {
+        if self.cfg.limited() {
+            // the share cap needs a full window to mean anything, and it must never stall the chain:
+            // if no block came for STALL_MS the pool is allowed to mine (nobody else is)
+            let tip_time = chain.block_at(chain.height()).map(|b| b.header.timestamp_ms).unwrap_or(0);
+            let stalled = now.saturating_sub(tip_time) > STALL_MS;
+            {
+                let tip_h = chain.height();
+                let from = tip_h.saturating_sub(NET_CAP_BLOCKS);
+                let window = tip_h.min(NET_CAP_BLOCKS).max(1);
+                let mine = self.found.iter().filter(|f| f.height > from && chain.block_at(f.height).map(|b| to_hex(&b.hash()) == f.hash).unwrap_or(false)).count() as u64;
+                if over_network_share(mine, window, self.cfg.max_network_bps, tip_h, stalled) {
+                    self.jobs_refused += 1;
+                    return Err("this pool is at its share of the network for now: mine alone or try again in a few minutes".into());
+                }
+            }
+            if !self.client_ok(client, now, true) {
+                self.rate_limited += 1;
+                return Err("too many job requests from this connection: wait a minute".into());
+            }
+        }
         Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?;
         let worker = clean_worker(worker)?;
         chain.pp.launch_gate(now)?;
@@ -292,7 +455,7 @@ impl PoolServer {
         }
         let network_diff = chain.next_difficulty(&tip, Algo::Cpu);
         let sd = self.share_difficulty(&key, network_diff, now);
-        let weights = Self::to_u64_weights(&self.payout_weights(address, sd));
+        let weights = Self::to_u64_weights(&self.payout_weights_from(address, sd, client));
         let addrs: Vec<(Address, u64)> = weights.iter().map(|(a, w)| Address::decode(a).map(|ad| (ad, *w))).collect::<Result<_, _>>()?;
         let block = chain.template(&addrs, Algo::Cpu, mempool, now, 0)?;
         let total: u64 = match block.txs.last() {
@@ -325,7 +488,7 @@ impl PoolServer {
             v["state_len"] = json!(j.state.len());
             v["ram"] = serde_json::to_value(&chain.pp.ram).unwrap_or(Value::Null);
         }
-        self.jobs.insert(job_id.clone(), Job { block, share_diff: sd, address: address.into(), worker, created_ms: now, payouts, nonces: HashSet::new() });
+        self.jobs.insert(job_id.clone(), Job { block, share_diff: sd, address: address.into(), worker, created_ms: now, payouts, client: client.into(), nonces: HashSet::new() });
         Ok((job_id, v))
     }
 
@@ -339,8 +502,16 @@ impl PoolServer {
 
     /// Cheap checks (job exists, same address/worker, not stale, nonce not seen before).
     pub fn prepare(&mut self, chain: &PowChain, s: &Submit) -> Result<Pending, String> {
+        self.prepare_from(chain, "local", s, veylon_now())
+    }
+
+    pub fn prepare_from(&mut self, chain: &PowChain, client: &str, s: &Submit, now: u64) -> Result<Pending, String> {
         let worker = clean_worker(s.worker.as_deref())?;
         Address::decode(&s.address).map_err(|e| format!("invalid payout address: {e}"))?;
+        if self.cfg.max_client_hps > 0 && !self.client_ok(client, now, false) {
+            self.rate_limited += 1;
+            return Err(self.reject(&s.address, &worker, &format!("rate limit: this open pool credits at most about {} H/s per connection", self.cfg.max_client_hps)));
+        }
         let Some(j) = self.jobs.get(&s.job_id) else { return Err(self.reject(&s.address, &worker, "unknown or expired job (fetch new work)")) };
         if j.address != s.address || j.worker != worker {
             return Err(self.reject(&s.address, &worker, "job belongs to another address/worker"));
@@ -359,7 +530,7 @@ impl PoolServer {
     /// Finish a share whose PoW hash `pow` was computed for `p.header`.
     pub fn finish(&mut self, p: Pending, pow: &H256, now: u64) -> Result<Accepted, String> {
         let Some(j) = self.jobs.get_mut(&p.job_id) else { return Err("job expired while verifying".into()) };
-        let (address, worker) = (j.address.clone(), j.worker.clone());
+        let (address, worker, client) = (j.address.clone(), j.worker.clone(), j.client.clone());
         if !j.nonces.insert(p.nonce) {
             return Err(self.reject(&address, &worker, "duplicate share (nonce already submitted)"));
         }
@@ -376,7 +547,7 @@ impl PoolServer {
             b.header.nonce = p.nonce;
             block = Some(b);
         }
-        self.window.push_back(ShareRec { address: address.clone(), difficulty: sd });
+        self.window.push_back(ShareRec { address: address.clone(), difficulty: sd, client });
         while self.window.len() > self.cfg.window.max(1) {
             self.window.pop_front();
         }
@@ -443,6 +614,8 @@ impl PoolServer {
             "fee_address": if self.cfg.fee_bps > 0 { Value::from(self.cfg.fee_address.clone()) } else { Value::Null },
             "active_workers": active, "blocks_found": self.found.len(), "blocks_on_chain": self.found.iter().filter(|f| on_chain(f)).count(), "total_shares": self.total_shares, "rejected_shares": self.rejected_shares,
             "open_jobs": self.jobs.len(), "workers": workers, "blocks": blocks, "paid": paid.into_iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>(),
+            "open_pool": self.cfg.limited(), "limits": {"max_client_hashrate": self.cfg.max_client_hps, "max_client_payout_bps": self.cfg.max_client_bps, "max_network_share_bps": self.cfg.max_network_bps},
+            "rate_limited": self.rate_limited, "jobs_refused": self.jobs_refused, "connections_seen": self.clients.len(),
             "started_ms": self.started_ms, "payout_scheme": "PPLNS over the last window shares weighted by share difficulty, paid directly in the block coinbase (non-custodial)",
         })
     }
@@ -540,7 +713,7 @@ mod tests {
         let (_chain, mut srv, a) = setup();
         for (addr, d, n) in [(&a[0], 30u64, 2), (&a[1], 10, 4)] {
             for _ in 0..n {
-                srv.window.push_back(ShareRec { address: addr.clone(), difficulty: d });
+                srv.window.push_back(ShareRec { address: addr.clone(), difficulty: d, client: addr.clone() });
             }
         }
         // a0 = 60, a1 = 40, requester a2 own pending share = 0 weight-ish (1)
@@ -560,7 +733,7 @@ mod tests {
         // never more than 16 coinbase outputs
         srv.cfg.fee_bps = 0;
         for _ in 0..40 {
-            srv.window.push_back(ShareRec { address: Wallet::generate().address().unwrap(), difficulty: 1 });
+            srv.window.push_back(ShareRec { address: Wallet::generate().address().unwrap(), difficulty: 1, client: "x".into() });
         }
         assert!(srv.payout_weights(&a[0], 1).len() <= MAX_COINBASE_OUTPUTS);
     }
@@ -629,5 +802,106 @@ mod tests {
         assert!((800..=1200).contains(&d), "{d}");
         // never above the network difficulty
         assert_eq!(srv.share_difficulty(&key, 500, 2_072_000), 500);
+    }
+    #[test]
+    fn network_share_cap_rules() {
+        // 3000 bps = 30%: 31 of 100 is over, 30 of 100 is fine
+        assert!(over_network_share(31, 100, 3000, 500, false));
+        assert!(!over_network_share(30, 100, 3000, 500, false));
+        // young chain: too few blocks to judge (also the only-miner case at height 1)
+        assert!(!over_network_share(1, 1, 3000, 1, false));
+        assert!(!over_network_share(10, 10, 3000, 19, false));
+        // short but sufficient history counts against the window length
+        assert!(over_network_share(9, 20, 3000, 20, false));
+        // a stalled chain never blocks the pool: nobody else is mining
+        assert!(!over_network_share(100, 100, 3000, 500, true));
+        // 0 = no cap
+        assert!(!over_network_share(100, 100, 0, 500, false));
+    }
+    #[test]
+    fn cap_level_water_filling() {
+        // one big, one small: the big one is cut to what the small one holds (50/50)
+        assert_eq!(cap_level(&[90, 10], 5000), Some(10));
+        // nobody is above the cap
+        assert_eq!(cap_level(&[50, 50, 50, 50], 2500), None);
+        // too few connections for a 25% cap to be possible
+        assert_eq!(cap_level(&[100], 2500), None);
+        assert_eq!(cap_level(&[100, 100, 100], 2500), None);
+        // one whale and five small: the whale ends at 25% of what is paid
+        let c = cap_level(&[1000, 10, 10, 10, 10, 10], 2500).unwrap();
+        assert_eq!(c, 16);
+        assert_eq!(cap_level(&[1000, 10], 0), None);
+    }
+
+    /// Split-address attack on the payout cap: one connection with 50 addresses gets no more than the
+    /// cap; the same work spread over 10 separate connections is limited only by the hashrate cap.
+    #[test]
+    fn split_addresses_on_one_connection_do_not_beat_the_cap() {
+        let (_chain, mut srv, a) = setup();
+        srv.cfg.max_client_bps = 2_500;
+        let honest: Vec<String> = (0..5).map(|_| Wallet::generate().address().unwrap()).collect();
+        for h in &honest {
+            srv.window.push_back(ShareRec { address: h.clone(), difficulty: 200, client: h.clone() });
+        }
+        let sybil: Vec<String> = (0..10).map(|_| Wallet::generate().address().unwrap()).collect();
+        for s in &sybil {
+            srv.window.push_back(ShareRec { address: s.clone(), difficulty: 100, client: "whale".into() });
+        }
+        let frac = |srv: &PoolServer| {
+            let w = srv.payout_weights_from(&a[0], 1, "other");
+            let tot: u128 = w.iter().map(|x| x.1).sum();
+            let mine: u128 = w.iter().filter(|x| sybil.contains(&x.0)).map(|x| x.1).sum();
+            mine as f64 / tot as f64
+        };
+        let capped = frac(&srv);
+        srv.cfg.max_client_bps = 0;
+        let uncapped = frac(&srv);
+        println!("SYBIL one connection, 10 addresses (a coinbase holds at most 16 payees): uncapped {:.1}% -> capped {:.1}%", uncapped * 100.0, capped * 100.0);
+        assert!(uncapped > 0.45, "{uncapped}");
+        assert!(capped < 0.26, "{capped}");
+        // the same work on 50 different connections (50 IPs) is NOT stopped by the payout cap
+        srv.cfg.max_client_bps = 2_500;
+        srv.window.retain(|s| s.client != "whale");
+        for s in &sybil {
+            srv.window.push_back(ShareRec { address: s.clone(), difficulty: 100, client: s.clone() });
+        }
+        let many = frac(&srv);
+        println!("SYBIL 10 connections: {:.1}% (limited only by the per-connection hashrate cap)", many * 100.0);
+        assert!(many > 0.45);
+    }
+
+    #[test]
+    fn open_pool_rate_limits_per_connection() {
+        let (chain, mut srv, a) = setup();
+        srv.cfg.share_diff = 0;
+        srv.cfg.max_client_hps = 100;
+        srv.cfg.target_share_secs = 10;
+        let now = 2_000_000;
+        // submit flood from one connection: 2*60/10+2 = 14 per minute are looked at, the rest refused unhashed
+        let mut limited = 0;
+        for i in 0..30 {
+            match srv.prepare_from(&chain, "1.1.1.1", &sub("nope", &a[0], "w", i), now + i) {
+                Err(e) if e.contains("rate limit") => limited += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(limited, 16, "30 attempts, 14 looked at");
+        // another connection is not affected
+        assert!(!srv.prepare_from(&chain, "2.2.2.2", &sub("nope", &a[0], "w", 1), now).unwrap_err().contains("rate limit"));
+        // a minute later the first one may try again
+        assert!(!srv.prepare_from(&chain, "1.1.1.1", &sub("nope", &a[0], "w", 1), now + 61_000).unwrap_err().contains("rate limit"));
+        // job request flood
+        let mut refused = 0;
+        for i in 0..40 {
+            if srv.new_job_from(&chain, &[], "3.3.3.3", &a[1], Some("w"), None, now + i).is_err() {
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, 10);
+        // share difficulty is capped at hashrate x target, so a strong rig cannot raise its credit
+        let key = (a[2].clone(), "rig".to_string());
+        srv.workers.entry(key.clone()).or_default().hint = 1e9;
+        assert_eq!(srv.share_difficulty(&key, 1_000_000_000, now), 1_000);
+        assert_eq!(srv.rate_limited, 16 + 10);
     }
 }

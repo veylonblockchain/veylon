@@ -50,6 +50,27 @@ veylon-miner --pool https://pool.example.org --address veyt1... --worker phone -
 `--light` mines from the light-verify cache only (256 MiB on mainnet parameters instead of the 2 GiB
 dataset; slower per hash). `--cpu-percent` throttles each thread. `--duration S` stops after S seconds.
 
+
+## Open pool for weak machines (`--pool-open`)
+
+Off by default. `veylon-node start --pool-enable --pool-open` turns on three limits so that phones and
+old laptops get a fair share and one strong machine does not take the pool over. Each limit can be set
+by hand: `--pool-max-client-hps`, `--pool-max-client-bps`, `--pool-max-network-bps` (0 = off).
+
+| Limit | Default | What it does |
+|---|---|---|
+| Hashrate per connection | 100 H/s | Share difficulty never goes above `max_client_hps x target_share_secs`, whatever the miner claims. Submits above about 14 per minute and more than 30 job requests per minute from one connection are refused before any hashing. A faster machine is simply credited as the cap, not more. |
+| Payout per connection | 25% | In the PPLNS split no connection (one IP) holds more than this share of the weights; the excess goes to the others. Splitting one machine over many addresses does not help: the cap is per connection, not per address. |
+| Pool share of the network | 30% of the last 100 blocks | When the pool's own blocks exceed this share the pool stops handing out jobs ("mine alone or try again later"). Counted only after 20 blocks, and never while the chain is stalled (no block for 2 minutes), so it cannot stop a young chain. |
+
+Status: `/api/pool` shows `open_pool`, the `limits`, `rate_limited`, `jobs_refused` and `connections_seen`.
+
+Honest limits of this design (measured, see the test report):
+
+* A person with many different IP addresses (a botnet, a VPN farm) gets up to the per-connection cap on each of them. The pool cannot tell one person from many; it only makes the splitting attack on one connection useless.
+* The miner trusts the pool operator's coinbase (it cannot check that the job pays the shown addresses). Choose a pool you trust; the pool never holds funds, but a dishonest operator could change the payout split in a job. A check inside the miner is not built.
+* A coinbase holds at most 16 payees; the weights of the others are folded into the requesting miner.
+
 ## Share-chain pools
 
 Decentralized share-chain pools (`qvpool:` invites, `veylon-node mine --pool qvpool:...`,

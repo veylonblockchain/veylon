@@ -813,7 +813,7 @@ async function submitBuilt(build, okId, errId, label) {
     (async () => { for (let i = 0; i < 120; i++) { await new Promise(z => setTimeout(z, 5000)); try { const t = await veyApi('/api/tx/' + r.tx_hash); if (t.status === 'committed') { err(okId, `${label} confirmed in block ${t.height}.`); tokens(); sync(); return; } } catch (_) {} } })();
   } catch (e) { W.clear_pending(); err(errId, label + ' failed: ' + (e.message || e)); }
 }
-function forgeCreate() {
+async function forgeCreate() {
   const sym = $('f-sym').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), name = $('f-name').value.trim();
   const dec = parseInt($('f-dec').value, 10), sup = $('f-sup').value.trim();
   if (sym.length < 2 || sym.length > 12) return err('f-err', 'Symbol: 2-12 letters or digits.');
@@ -823,7 +823,10 @@ function forgeCreate() {
   const base = BigInt(sup) * 10n ** BigInt(dec);
   if (base > 18446744073709551615n) return err('f-err', 'Supply x 10^decimals is too large (max 18446744073709551615 base units).');
   const cfee = Number(token_create_fee(chainId())), cfeeTxt = (cfee / 1e9) + ' VEY';
-  const b = JSON.parse(W.balance()); if (b.spendable_base < cfee + MINFEE) return err('f-err', `Creating a token costs ${cfeeTxt} plus the network fee; your spendable balance is ${b.spendable}.`);
+  let b = JSON.parse(W.balance());
+  if (b.spendable_base < cfee + MINFEE) { try { await sync(); } catch (_) {} b = JSON.parse(W.balance()); }
+  if (b.spendable_base < cfee + MINFEE && PUB && PUB >= BigInt(cfee + MINFEE)) return err('f-err', `Creating a token without a pool is paid from your private (hidden) coins, and you have ${b.spendable}. Your open coins are enough only with “Also open a trading pool” ticked, or move some coins to private first.`);
+  if (b.spendable_base < cfee + MINFEE) return err('f-err', `Creating a token costs ${cfeeTxt} plus the network fee; your spendable balance is ${b.spendable}.`);
   $('f-go').disabled = true;
   submitBuilt(() => W.build_token_create(sym, name, dec, base.toString(), String((cfee + MINFEE) / 1e9)), 'f-ok', 'f-err', 'Token ' + sym).finally(() => $('f-go').disabled = false);
 }
@@ -1178,7 +1181,7 @@ async function main() {
   initBook({key: KEY, test: DEV || !!VEY.testchain});
   if ($('dx-token')) initDex({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE});
   if ($('l2-send')) initL2({getWallet: () => W, api: veyApi, post: veyPost, esc: veyEsc});
-  if ($('ln-create-go')) initLaunch({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, tokenFee: () => Number(token_create_fee(chainId())), submitBuilt, openTab});
+  if ($('f-pool')) initLaunch({chainId,getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, tokenFee: () => Number(token_create_fee(chainId())), submitBuilt, openTab});
   if ($('ff-go')) initFiles({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, endpoint: veyEndpoint});
   if ($('pu-op-go')) initPurse({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, chain: chainId});
   tabs(); balanceInit();
