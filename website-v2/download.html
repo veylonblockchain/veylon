@@ -23,7 +23,9 @@
   <p>For a 64-bit system only (<code>uname -m</code> must print <code>aarch64</code>). Same steps as Linux.</p>
  </div>
  <div class="card" id="i-mac"><h3>macOS</h3>
-  <p><b>Not built yet.</b> The macOS programs need a Mac and this release was made without one. We do not offer older files under the new version name. Use the <a href="wallet/">wallet in your browser</a> meanwhile.</p>
+  <a class="btn big block" href="https://github.com/aegisai-sol/veylon-site/releases/download/v3.0.38/veylon-macos-aarch64.tar.gz" download>Download for Mac (Apple chip)</a>
+  <p>For an Intel Mac use <a href="https://github.com/aegisai-sol/veylon-site/releases/download/v3.0.38/veylon-macos-x86_64.tar.gz" download>this download</a>. Unpack it in Terminal with <code>tar -xzf</code>, then run <code>./veylon-console</code>. These are command line programs; there is no Mac window app yet.</p>
+  <p class="small mut">Not signed by Apple: if macOS blocks it, run <code>xattr -d com.apple.quarantine veylon-*</code> in that folder. Built from the public source and not yet tried on a real Mac.</p>
  </div>
  <div class="card" id="i-android"><h3>Android</h3>
   <!--APK-->
@@ -43,10 +45,11 @@
 
 <section id="extension"><h2>Browser Extension</h2>
 <div class="card"><h3>Veylon Browser Extension <span class="mut small">v3.0.38 &middot; Manifest V3</span></h3><p>Chrome, Brave, Edge &amp; Firefox extension with 1-Click Wallet Manager, Mainnet by default, Developer Mode for Testnet only (amber/emerald Testnet theme + Testnet Faucet), 1-click Launchpad, SuperApp, VeilOS, Market &amp; Tools shortcuts, Live Protocol Transparency, quick <code>.vey</code> HoloGate, and 12-chain <code>OmniLens</code> scanner.</p><div class="row"><a class="btn" href="https://github.com/aegisai-sol/veylon-site/releases/download/v3.0.38/veylon-browser-extension-v3.0.38.zip" download>Download Extension (.zip)</a><a class="btn sec" href="veilos/">Open VeilOS Desktop</a></div><p class="small mut">Unzip, open <code>chrome://extensions</code> (Developer mode &rarr; Load unpacked) or Firefox <code>about:debugging</code>.</p></div>
+<div class="card"><h3>Veylon Wallet extension <span class="mut small">v3.0.38 &middot; Chrome, Edge, Brave</span></h3><p>The whole web wallet as a browser extension: send and receive, DEX, token launch, domains. Keys are made on your computer and stored encrypted with your password. It asks for no browser permissions.</p><div class="row"><a class="btn" href="https://github.com/aegisai-sol/veylon-site/releases/download/v3.0.38/veylon-wallet-3.0.38.zip" download>Download wallet extension (.zip)</a></div><p class="small mut">Unzip into a new folder, open <code>chrome://extensions</code>, turn on <b>Developer mode</b>, press <b>Load unpacked</b> and choose that folder. Not in the browser stores yet.</p></div>
 </section>
 
 <section id="superapp"><h2>Wallet app (web)</h2>
-<div class="card"><h3>Veylon wallet <span class="mut small">v3.0.38</span></h3><p>One wallet for send and receive, DEX swap, token launch, domains, mining, handles and the offline purse. Runs in the browser; Developer Mode opens a separate test wallet with free test coins.</p><div class="row"><a class="btn" href="wallet/">Open the wallet</a><a class="btn sec" href="app/">iPhone / Web PWA</a></div><p class="small mut">v3.0.38 packages: Windows, Linux (x86_64 and ARM64), Android APK, Browser Extension, Web &amp; iPhone PWA. macOS is not built yet for this version. Real tests on a Raspberry Pi, a second network and a phone are still open.</p></div>
+<div class="card"><h3>Veylon wallet <span class="mut small">v3.0.38</span></h3><p>One wallet for send and receive, DEX swap, token launch, domains, mining, handles and the offline purse. Runs in the browser; Developer Mode opens a separate test wallet with free test coins.</p><div class="row"><a class="btn" href="wallet/">Open the wallet</a><a class="btn sec" href="app/">iPhone / Web PWA</a></div><p class="small mut">v3.0.38 packages: Windows, Linux (x86_64 and ARM64), macOS (command line), Android APK, Browser and Wallet extensions, Web &amp; iPhone PWA. Real tests on a Mac, a Raspberry Pi, a second network and a phone are still open.</p></div>
 </section>
 
 <section id="other"><details class="card hexdet"><summary>Other packages and checksums</summary>

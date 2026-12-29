@@ -158,6 +158,10 @@ for plat, ntarget, atarget, gui, both in (
 # extension, android, website
 ext = ROOT / "apps" / "browser-extension"
 write_zip(OUT / f"veylon-browser-extension-v{V}.zip", [(str(p.relative_to(ext)).replace("\\", "/"), p) for p in sorted(ext.rglob("*")) if p.is_file()])
+# the web wallet as its own extension (python apps/wallet-extension/build.py makes it, from the same website-v2)
+wext = need(ROOT / "apps" / "wallet-extension" / "dist" / f"veylon-wallet-{V}.zip")
+if wext.is_file():
+    shutil.copyfile(wext, OUT / wext.name)
 apk = need(a.apk)
 if apk.is_file():
     shutil.copyfile(apk, OUT / f"veylon-{V}-android.apk")
@@ -198,6 +202,7 @@ for plat in ("macos-aarch64", "macos-x86_64"):
 for plat in ("linux-x86_64", "linux-aarch64"):
     rfiles.append(entry(plat, "suite", f"veylon-{plat}.tar.gz"))
 rfiles.append(entry("browser-extension", "mv3", f"veylon-browser-extension-v{V}.zip"))
+rfiles.append(entry("browser-extension", "wallet", f"veylon-wallet-{V}.zip"))
 rfiles.append(entry("web", "website-v2", "veylon-website-v2.tar.gz"))
 apkp = OUT / f"veylon-{V}-android.apk"
 vcode = json.loads((OUT / "android.json").read_text(encoding="utf-8")).get("versionCode")
