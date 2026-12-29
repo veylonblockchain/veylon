@@ -5,8 +5,12 @@
 > threshold of relayers colludes, they can mint unbacked wrapped tokens. The rule `threshold >= 2` and threshold above
 > N/2 (enforced at genesis) means no single relayer can mint or release.
 >
-> **MAINNET: BRIDGES OFF.** `PowParams::bridges_enabled` defaults to `false` and stays `false` in `mainnet_final()` and in
-> `deploy/mainnet/genesis.json`. With bridges off, every bridge and HTLC tx is rejected. Mainnet remains STOPPED.
+> **MAINNET (checked 2026-12-29):** `bridges_enabled = true` since genesis (`mainnet_final()` and `deploy/mainnet/genesis.json`,
+> owner decision 2026-12-12), but there are **zero bridge committees**, so every bridge deposit, withdrawal and release is
+> rejected: **no external coin can be moved onto Veylon today.** HTLC transactions (B3 below) are accepted by mainnet
+> consensus, but there is no wallet button for them and the script on the other chain must be prepared by hand.
+> Committees can only be set in genesis: turning guardians on needs a QIP that adds an on-chain committee registry,
+> then vote, node upgrade and an activation height.
 
 All transactions are signed by the Veylon PQ account key (ML-DSA-65). Relayer and guardian attestations are ML-DSA-65 signatures.
 

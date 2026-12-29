@@ -24,7 +24,15 @@ function selectTab(name) {
   api.tab(b.dataset.t);
   return b.dataset.t;
 }
-function arrow() { const b = $('m-back'); if (b) b.classList.toggle('hidden', !(here().n > 0)); }
+function arrow() {
+  const b = $('m-back');
+  if (!b) return;
+  const inside = here().n > 0;
+  b.classList.toggle('hidden', !inside);
+  // One back button, not two: the site's phone bar stays only while the wallet shows none of its own.
+  const bar = document.querySelector('.vey-back');
+  if (bar) bar.style.display = inside ? 'none' : '';
+}
 
 // ---------- history ----------
 export function goTab(name) {
@@ -161,13 +169,40 @@ export function initSession(hooks) {
   if ($('m-back')) $('m-back').onclick = () => history.back();
 }
 
+// ---------- payment links ----------
+export function dropRequest() { const b = $('s-req'); if (!b) return; b.remove(); const m = $('s-memo'); if (m) m.value = ''; }
+// wallet/#pay=vey1@shop&amount=5&note=Order%2012 (a shared request, a QR or a shop's "Pay with Veylon" button).
+// It only fills the Send form. Nothing is sent without the usual name check and the Send press.
+function payLink() {
+  const h = location.hash.slice(1);
+  if (!h.startsWith('pay=')) return false;
+  const p = new URLSearchParams(h);
+  history.replaceState(history.state, '', location.pathname + location.search + '#send'); // a reload does not refill
+  const to = (p.get('pay') || '').trim(), amount = (p.get('amount') || '').trim(), note = (p.get('note') || '').slice(0, 120);
+  const okTo = /^[A-Za-z0-9@._-]{1,4000}$/.test(to), okAmount = !amount || (/^\d{1,12}(\.\d{1,9})?$/.test(amount) && Number(amount) > 0);
+  let box = $('s-req');
+  if (!box) {
+    box = document.createElement('p'); box.id = 's-req'; box.className = 'notice'; box.setAttribute('role', 'status'); box.style.whiteSpace = 'pre-line';
+    $('t-send').prepend(box);
+  }
+  box.classList.toggle('err', !(okTo && okAmount));
+  if (!(okTo && okAmount)) { box.textContent = 'This payment link is damaged. Ask the recipient for a new one.'; return true; }
+  const put = (id, v) => { const f = $(id); if (!f) return; f.value = v; f.dispatchEvent(new Event('input', {bubbles: true})); };
+  box.dataset.to = to;
+  put('s-to', to); put('s-amt', amount); put('s-memo', note);
+  // another recipient: the note of this request must not travel to someone else (the field is hidden in the simple view)
+  if (!$('s-to').dataset.req) { $('s-to').dataset.req = '1'; $('s-to').addEventListener('input', () => { const b = $('s-req'); if (b && $('s-to').value !== b.dataset.to) dropRequest(); }); }
+  box.textContent = 'Payment request from a link. Check who and how much, then press Send.' + (note ? '\nNote sent privately to the recipient: ' + note : '');
+  return true;
+}
+
 // Called every time the wallet opens (first unlock, new wallet, unlock after a soft lock).
 let hashWatch = false;
 export function sessionOpened() {
   used(); locking = false;
   // a link such as wallet.html#dex clicked while the wallet is already open must still switch the tab
-  if (!hashWatch) { hashWatch = true; addEventListener('hashchange', () => { const t = location.hash.slice(1); if (t && !locking) selectTab(t); }); }
-  const want = location.hash.slice(1);
+  if (!hashWatch) { hashWatch = true; addEventListener('hashchange', () => { if (locking || !api.isUnlocked()) return; if (payLink()) return void selectTab('send'); const t = location.hash.slice(1); if (t) selectTab(t); }); }
+  const want = payLink() ? 'send' : location.hash.slice(1);
   const t = (want && selectTab(want)) || document.querySelector('.tabs button.on')?.dataset.t || 'receive';
   const s = here();
   history.replaceState({vey: 'tab', tab: t, n: s.n}, '');

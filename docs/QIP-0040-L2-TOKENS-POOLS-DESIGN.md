@@ -74,3 +74,32 @@ NOT built yet (honest list): the L1 transactions `L2Deposit`, `L2ExitClaim`, `L2
 rules (bond, challenge window, forced inclusion, frozen-root escape exit); a stateless one-step proof so L1 itself
 can judge a wrong state root (today a wrong root is caught by replay, which every full node can do, but L1 cannot);
 the sequencer program; wallet/app screens; token exit to L1; EVM on L2.
+
+## Addendum 2026-12-29: the testnet prototype and the refund-reversal rule
+
+This addendum describes the **test-chain-only** (`QV_L2=1`) prototype that exists in the working tree. It is not
+active on mainnet, not released, and the original optimistic design above remains the target.
+
+Built and proven on a local devnet (`veylon-devnet-quiet`, one node):
+- L1 `L2Deposit` lock (VEY locked, supply invariant `l2_locked`), `L2DepositRefund` (silent exit when the lane has
+  been quiet for 6 blocks), `L2ExitClaim` (Merkle proof against an anchored L2 root).
+- Sequencer batches posted as `L2Commit` with the state root, blob hash and data (6 txs per 5,314-byte blob today).
+- Wallet L2 tab on the desktop browser: public VEY ↔ L2 VEY with live status, proof text and clear messages.
+- **Silent-exit reversal rule.** When an L1 refund returns a still-unspent lock, the L2 credit created by that deposit
+  must not survive as unbacked coins. The sequencer watches L1 for `refunded` locks and posts a signed
+  `TX_REVOKE_DEPOSIT = 4` transaction in the next batch (same signer as the rollup's genesis allocation account):
+  - it debits the credited owner by the deposit amount, bumps the owner's nonce, lowers `total_allocated`, and marks
+    the lock revoked so it can never be credited again;
+  - it refuses if the credited coins were already moved (transfer/withdraw), if the amount differs, if the lock is
+    unknown, or if the signer is not the sequencer;
+  - external `POST /api/l2/tx` rejects `revoke`; only the sequencer's own reconciler can queue it;
+  - an exit claim is not a refund (`refunded = false`), because the L2 withdrawal already debited the account;
+  - `/api/l2` reports `revoked_deposits`; replaying the blob reproduces the same state root.
+
+Measured on the local devnet (two full user cycles, see `veylon/reports/L2-SILENT-EXIT-PROOF-2026-12-29.md`):
+quiet exit message in 2.297 s at L1 height 72; revoke batch anchored at height 73; L2 balance returned to 0;
+`total_allocated` back to the genesis allocation; `total_burned = 0`; `l1_matches = true`.
+Unit tests: `cargo test -p veylon-l2rollup` 18 passed; `cargo test -p veylon-chain l2_` 3 passed.
+
+Still not built: challenge/bond/window, forced inclusion, a stateless one-step proof, multi-sequencer, tokens and
+native pools inside this prototype, phone UI, and anything on the public testnet or mainnet.

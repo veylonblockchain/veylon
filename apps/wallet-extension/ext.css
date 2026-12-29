@@ -1,0 +1,6 @@
+/* The site menu and footer lead to web pages that are not part of the extension. */
+.vey-ext header.top nav.main,
+.vey-ext header.top .burger,
+.vey-ext footer { display: none !important; }
+/* "Install this wallet as an app" is about the web page; here it is already installed. */
+.vey-ext #install-hint { display: none !important; }

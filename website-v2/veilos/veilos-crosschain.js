@@ -357,7 +357,8 @@
     const box = document.getElementById("veilos-live-mkt-list");
     if (!box) return;
     const net = (window.VeylonTransparency && (window.VeylonTransparency.getNetwork || window.VeylonTransparency.getSavedNet)) ? (window.VeylonTransparency.getNetwork || window.VeylonTransparency.getSavedNet)() : "mainnet";
-    const base = (window.VeylonMesh && window.VeylonMesh.getActiveBase && window.VeylonMesh.getActiveBase(net))
+    const base = (window.VeylonLab && window.VeylonLab.origin)
+      || (window.VeylonMesh && window.VeylonMesh.getActiveBase && window.VeylonMesh.getActiveBase(net))
       || (net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "https://veylon-gcp.fthelper.app");
     try {
       const r = await fetch(base + "/api/market/orders", { cache: "no-store" });

@@ -51,31 +51,18 @@ veylon-miner --pool https://pool.example.org --address veyt1... --worker phone -
 dataset; slower per hash). `--cpu-percent` throttles each thread. `--duration S` stops after S seconds.
 
 
-## Open pool for weak machines (`--pool-open`)
+## Public pool (`--pool-open`)
 
-Off by default. `veylon-node start --pool-enable --pool-open` turns on three limits so that phones and
-old laptops get a fair share and one strong machine does not take the pool over. Each limit can be set
-by hand: `--pool-max-client-hps`, `--pool-max-client-bps`, `--pool-max-addr-bps`, `--pool-max-network-bps` (0 = off).
+Off by default. `veylon-node start --pool-enable --pool-open` turns on the share bank. Payouts follow proven work. There is no hashrate cap and no payout cap. A share is never dropped unpaid. The block pays public credits, so a miner can check the coinbase. A big machine and a home machine use the same rule.
 
-| Limit | Default | What it does |
-|---|---|---|
-| Hashrate per connection | 100 H/s | Share difficulty never goes above `max_client_hps x target_share_secs`, whatever the miner claims. Submits above about 14 per minute and more than 30 job requests per minute from one connection are refused before any hashing. A faster machine is simply credited as the cap, not more. |
-| Payout per connection | 25% | In the PPLNS split no connection (one IP) holds more than this share of the weights; the excess goes to the others. Splitting one machine over many addresses does not help: the cap is per connection, not per address. |
-| Payout per address | 25% | The same cap, counted per payout address over all connections: one address that mines from many IPs still holds at most this share of the split. |
-| Pool share of the network | 30% of the last 100 blocks | When the pool's own blocks exceed this share the pool stops handing out jobs ("mine alone or try again later"). Counted only after 20 blocks, and never while the chain is stalled (no block for 2 minutes), so it cannot stop a young chain. |
+The old 100 H/s and 25% cuts are not part of this preset. Hand flags `--pool-max-client-hps`, `--pool-max-client-bps`, `--pool-max-addr-bps` and `--pool-max-network-bps` still exist for the older window mode. The share bank ignores them.
 
-Status: `/api/pool` shows `open_pool`, the `limits`, `rate_limited`, `jobs_refused` and `connections_seen`.
-
-Honest limits of this design (measured, see the test report):
-
-* A person with many different IP addresses (a botnet, a VPN farm) gets up to the per-connection cap on each of them. The pool cannot tell one person from many; it only makes the splitting attack on one connection useless.
-* The miner checks the job (see below) only when the pool pays public credits (`--pool-open` or `--pool-public-payout`). A pool that pays hidden (shielded) notes cannot be checked; the miner then refuses it unless `--pool-trust` is given.
-* A coinbase holds at most 16 payees; the weights of the others are folded into the requesting miner.
+A coinbase holds at most 16 payees. That is a chain rule. The pool does not fix it by cutting someone's work.
 
 ## Private pool for friends (`--pool-key`)
 
 `veylon-node start --pool-enable --pool-key <16-128 chars of A-Za-z0-9_-> --pool-public-payout` makes a pool that only
-people with the key can use. A private pool has **no** limits unless `--pool-open` is added: a weak machine and a strong
+people with the key can use. A private pool pays by work, with no hashrate cap: a weak machine and a strong
 one share in proportion to their work. Miners add the key: `veylon-miner --pool https://node --pool-key <key> --address vey1...`
 (or env `VEYLON_POOL_KEY`). Without the key `/pool/work` and `/pool/submit` answer 403. The key is never shown in `/api/pool`
 (only `"private": true`). The key travels in the request, so put the node behind HTTPS (a plain `http://` link on the open

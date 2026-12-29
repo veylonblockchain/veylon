@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Veylon Blockchain Wallet",
+  "short_name": "Veylon",
+  "version": "0.0.0",
+  "description": "Your VEY wallet. Keys are made and kept only on this computer, encrypted with your password.",
+  "minimum_chrome_version": "116",
+  "icons": {"128": "assets/logo-192.png"},
+  "action": {"default_title": "Open Veylon Wallet", "default_icon": {"128": "assets/logo-192.png"}},
+  "background": {"service_worker": "background.js"},
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; frame-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"
+  }
+}

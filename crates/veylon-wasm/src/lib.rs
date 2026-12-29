@@ -257,11 +257,73 @@ impl WebWallet {
     }
     /// L2 (testnet): sign a transfer (`kind` "transfer") or a withdrawal request ("withdraw") for the L2 sequencer; returns JSON.
     pub fn sign_l2_tx(&mut self, rollup: u32, kind: &str, to_account_hex: &str, amount: &str, nonce: u64) -> Result<String, JsValue> {
-        let withdraw = match kind { "withdraw" => true, "transfer" => false, _ => return Err(e("kind must be transfer or withdraw")) };
-        let to = if withdraw { [0u8; 32] } else { veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)? };
         let amt: u64 = amount.trim().parse().map_err(|_| e("amount must be a whole number of base units"))?;
-        let tx = self.w.sign_l2_tx(rollup, withdraw, to, amt, nonce).map_err(e)?;
+        let tx = match kind {
+            "withdraw" => self.w.sign_l2_tx(rollup, true, [0u8; 32], amt, nonce).map_err(e)?,
+            "transfer" => {
+                let to = veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)?;
+                self.w.sign_l2_tx(rollup, false, to, amt, nonce).map_err(e)?
+            }
+            "deposit" => {
+                let lock = veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)?;
+                self.w.sign_l2_deposit(rollup, lock, amt, nonce).map_err(e)?
+            }
+            _ => return Err(e("kind must be transfer, withdraw or deposit")),
+        };
         Ok(tx.to_json().to_string())
+    }
+    /// Test chain only. Return a lock that no batch has credited, or an unspent credited lock
+    /// after the fast lane has posted nothing for the halt window. Returns the signed transaction.
+    pub fn build_l2_deposit_refund(&mut self, lock_hex: &str, fee_base: &str, nonce: u64) -> Result<String, JsValue> {
+        let lock = veylon_crypto::hash::from_hex32(lock_hex.trim()).map_err(e)?;
+        let fee: u64 = fee_base.trim().parse().map_err(|_| e("fee must be a whole number of base units"))?;
+        let tx = self.w.build_l2_deposit_refund(lock, fee, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Test chain only. Lock public VEY. Returns the signed transaction and the lock id.
+    pub fn build_l2_deposit(&mut self, rollup: u32, amount_base: &str, fee_base: &str, nonce: u64) -> Result<String, JsValue> {
+        let amount: u64 = amount_base.trim().parse().map_err(|_| e("amount must be a whole number of base units"))?;
+        let fee: u64 = fee_base.trim().parse().map_err(|_| e("fee must be a whole number of base units"))?;
+        let tx = self.w.build_l2_deposit(rollup, amount, fee, nonce).map_err(e)?;
+        let lock = veylon_crypto::hash::to_hex(&tx.hash());
+        Ok(serde_json::json!({ "tx": tx, "lock": lock }).to_string())
+    }
+    /// Test chain only. Pay a credited lock back. `blob_hex` is the anchored withdrawal batch.
+    pub fn build_l2_exit_claim(&mut self, lock_hex: &str, blob_hex: &str, fee_base: &str, nonce: u64) -> Result<String, JsValue> {
+        let lock = veylon_crypto::hash::from_hex32(lock_hex.trim()).map_err(e)?;
+        let blob = hex::decode(blob_hex.trim()).map_err(|_| e("the batch is not hex"))?;
+        let fee: u64 = fee_base.trim().parse().map_err(|_| e("fee must be a whole number of base units"))?;
+        let tx = self.w.build_l2_exit_claim(lock, blob, fee, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Test chain only. List a token on the VEY curve. `supply_base` is base units. `logo_hex` is 64 hex or empty.
+    pub fn build_curve_create(&mut self, symbol: &str, name: &str, decimals: u8, supply_base: &str, logo_hex: &str, creator_bps: u32, sniper: bool, max_trade_bps: u32, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let supply: u64 = supply_base.trim().parse().map_err(|_| e("supply must be a whole number of base units"))?;
+        let logo = if logo_hex.trim().is_empty() {
+            [0u8; 32]
+        } else {
+            veylon_crypto::hash::from_hex32(logo_hex.trim()).map_err(e)?
+        };
+        let pk = self.w.account_pk().map_err(e)?;
+        let tx = self.w.build_curve_create(symbol.trim(), name.trim(), decimals, supply, logo, creator_bps as u64, sniper, max_trade_bps as u64, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        let id = veylon_crypto::hash::to_hex(&veylon_types::launch_token_id(&pk, symbol.trim(), nonce));
+        Ok(serde_json::json!({ "tx": tx, "token": id }).to_string())
+    }
+    /// Test chain only. Buy the curve. Amounts are base units. Returns the signed transaction.
+    pub fn build_curve_buy(&mut self, token_hex: &str, vey_in_base: &str, min_out_base: &str, deadline: u64, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let token = veylon_crypto::hash::from_hex32(token_hex.trim()).map_err(e)?;
+        let vey_in: u64 = vey_in_base.trim().parse().map_err(|_| e("VEY amount must be a whole number of base units"))?;
+        let min_out: u64 = min_out_base.trim().parse().map_err(|_| e("minimum out must be a whole number of base units"))?;
+        let tx = self.w.build_curve_buy(token, vey_in, min_out, deadline, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Test chain only. Sell back to the curve, up to the VEY it holds. Amounts are base units.
+    pub fn build_curve_sell(&mut self, token_hex: &str, token_in_base: &str, min_out_base: &str, deadline: u64, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let token = veylon_crypto::hash::from_hex32(token_hex.trim()).map_err(e)?;
+        let token_in: u64 = token_in_base.trim().parse().map_err(|_| e("token amount must be a whole number of base units"))?;
+        let min_out: u64 = min_out_base.trim().parse().map_err(|_| e("minimum out must be a whole number of base units"))?;
+        let tx = self.w.build_curve_sell(token, token_in, min_out, deadline, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
     }
     /// DEX v1 (Veylon Pools, testnet): open the VEY pool of `token_hex` with a first deposit of both sides (base units).
     pub fn build_pool_create(&mut self, token_hex: &str, vey_amount: &str, token_amount: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
@@ -297,6 +359,24 @@ impl WebWallet {
         let tx = self.w.build_pool_lock(token, sh, un, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
         Ok(serde_json::to_string(&tx).unwrap())
     }
+    /// Staking (test chain): lock `amount` VEY base units; `days` is 0 (flexible), 30, 90 or 180.
+    pub fn build_vault_lock(&mut self, amount: &str, days: u16, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let amt: u64 = amount.trim().parse().map_err(|_| e("amount must be a whole number of base units"))?;
+        let tx = self.w.build_vault_lock(amt, days, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Staking (test chain): take the reward of one lock.
+    pub fn build_vault_claim(&mut self, position_hex: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let position = veylon_crypto::hash::from_hex32(position_hex.trim()).map_err(e)?;
+        let tx = self.w.build_vault_claim(position, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Staking (test chain): stop one lock.
+    pub fn build_vault_exit(&mut self, position_hex: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let position = veylon_crypto::hash::from_hex32(position_hex.trim()).map_err(e)?;
+        let tx = self.w.build_vault_exit(position, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
     /// DEX v1.1: token + pool in one transaction (testnet). `lock_until` "0" = no lock. Amounts in base units.
     #[allow(clippy::too_many_arguments)]
     pub fn build_token_launch(&mut self, symbol: &str, name: &str, decimals: u8, supply: &str, vey_amount: &str, token_amount: &str, lock_until: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
@@ -316,6 +396,35 @@ impl WebWallet {
         let min: u64 = min_out.trim().parse().map_err(|_| e("minimum output must be a whole number of base units"))?;
         let tx = self.w.build_pool_swap(token, vey_in, amt, min, deadline, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
         Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Lock VEY for another account until a block. `hash_alg` is sha256, hash160 or blake3.
+    /// `hashlock_hex` is the hash of a 32-byte secret the recipient keeps. The fee comes out of the lock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_htlc_create(&mut self, to_account_hex: &str, amount: &str, hash_alg: &str, hashlock_hex: &str, refund_height: u64, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let to = veylon_crypto::hash::from_hex32(to_account_hex.trim()).map_err(e)?;
+        let alg = veylon_types::HashLock::parse(hash_alg).ok_or_else(|| e("lock kind must be sha256, hash160 or blake3"))?;
+        let lock = hex::decode(hashlock_hex.trim()).map_err(e)?;
+        let amt: u64 = amount.trim().parse().map_err(|_| e("amount must be a whole number of base units"))?;
+        let tx = self.w.build_htlc_create(to, amt, alg, lock, refund_height, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Take a locked payment by showing the 32-byte secret (hex).
+    pub fn build_htlc_claim(&mut self, htlc_hex: &str, preimage_hex: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let id = veylon_crypto::hash::from_hex32(htlc_hex.trim()).map_err(e)?;
+        let pre = hex::decode(preimage_hex.trim()).map_err(e)?;
+        let tx = self.w.build_htlc_claim(id, pre, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Take a locked payment back after the refund block.
+    pub fn build_htlc_refund(&mut self, htlc_hex: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {
+        let id = veylon_crypto::hash::from_hex32(htlc_hex.trim()).map_err(e)?;
+        let tx = self.w.build_htlc_refund(id, parse_qvl(fee).map_err(e)?, nonce).map_err(e)?;
+        Ok(serde_json::to_string(&tx).unwrap())
+    }
+    /// Lock id for a lock this wallet creates with `nonce`. Known before the transaction is in a block.
+    pub fn htlc_id(&self, nonce: u64) -> String {
+        let id = veylon_types::htlc_id(&self.w.data.chain_id, &self.w.account_id(), nonce);
+        veylon_crypto::hash::to_hex(&id)
     }
     /// Plain account transfer (base units) to an account id (64 hex). Used to pay the Genesis Treasury for storage.
     pub fn build_transfer(&mut self, to_account_hex: &str, amount: &str, fee: &str, nonce: u64) -> Result<String, JsValue> {

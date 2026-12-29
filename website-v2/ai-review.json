@@ -1,17 +1,28 @@
 {
   "title": "Weekly AI review",
-  "last_review": "2026-12-14",
+  "last_review": "2026-12-28",
   "cadence": "weekly",
   "reviewers": 2,
   "external_audit": false,
-  "scope": "Website, web wallet, desktop app, server install script and holographic storage code. Source review and local tests. Not a penetration test.",
+  "scope": "Website, web wallet, desktop app, server install script, holographic storage code, token screen and the optional open mining pool. Source review and local tests. Not a penetration test.",
   "not_checked": [
     "full peer-to-peer networking stack",
     "consensus and STARK proof soundness",
     "build pipeline",
-    "hosting response headers"
+    "live hosting response headers",
+    "Android packages and signature files as binaries"
   ],
   "findings": [
+    {
+      "severity": "medium",
+      "title": "Optional open mining pool limits payout per connection, so many connections could take most of the pool payout",
+      "status": "open (the pool mode is off by default and not enabled on public doors)"
+    },
+    {
+      "severity": "low",
+      "title": "One-step token and pool screen signs the launch fee reported by the node instead of a fixed wallet value",
+      "status": "open (ships with the next release unless fixed first)"
+    },
     {
       "severity": "medium",
       "title": "Server install script could remove an existing wallet key file",
@@ -59,6 +70,7 @@
     }
   ],
   "history": [
+    "2026-12-28",
     "2026-12-14",
     "2026-12-13"
   ]

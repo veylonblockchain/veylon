@@ -131,6 +131,24 @@
     const heightEl = $("live-height");
     const peersEl = $("live-peers");
 
+    if (window.VeylonLab && window.VeylonLab.origin) {
+      try {
+        const data = await fetchJsonTimeout(window.VeylonLab.origin + "/api/status", 4500);
+        const h = typeof data.height === "number" ? data.height.toLocaleString("en-US") : "--";
+        dot.className = "dot ok";
+        netLabel.textContent = data.chain_id || "local test";
+        heightEl.textContent = "Height #" + h;
+        peersEl.textContent = "This computer";
+        return;
+      } catch (_) {
+        dot.className = "dot bad";
+        netLabel.textContent = "local test";
+        heightEl.textContent = "Local node offline";
+        peersEl.textContent = "This computer";
+        return;
+      }
+    }
+
     netLabel.textContent = cfg.id;
     dot.className = "dot warn";
 

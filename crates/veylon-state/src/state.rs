@@ -7,7 +7,7 @@ use veylon_crypto::note::commitment_from_inner;
 use veylon_proof::{ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, Statement, STARK16_ID, STARK_ID};
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 /// Proofs that already verified once. Verification is a pure function of the statement and the proof bytes, so
 /// remembering a success never changes a result; it only avoids doing the same work again. Without it a node
@@ -229,6 +229,48 @@ pub struct State {
     /// Module DEX v1, liquidity lock (D5): (token id, account id) -> (locked shares, locked until block)
     #[serde(default, with = "snapser::kv", skip_serializing_if = "BTreeMap::is_empty")]
     pub dex_lp_locks: BTreeMap<(H256, H256), (u64, u64)>,
+    /// Launchpad curves. Test chains only. Left out of snapshots while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dex_curves: BTreeMap<String, veylon_types::dex::Curve>,
+    /// Anonymous public trades, per token, oldest first. No account is stored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dex_ticks: BTreeMap<String, Vec<veylon_types::dex::DexTick>>,
+    /// Test chain only. Public VEY locked for L2, keyed by the deposit transaction hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub l2_locks: BTreeMap<String, L2Lock>,
+    /// Sum of open L2 locks. Part of the supply invariant. Nothing here is burned.
+    #[serde(default, skip_serializing_if = "no_purse_lock")]
+    pub l2_locked: u64,
+    /// Data-blob hashes of L2 commits, so a later exit can name a batch that is really on this chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub l2_da: Vec<(u32, String)>,
+    /// How many times a withdrawal blob already paid one account a given amount.
+    /// Key is `da_hash || account || amount`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub l2_exit_used: BTreeMap<String, u32>,
+    /// Accounts that already moved VEY on a rollup inside an anchored batch.
+    /// Key is `rollup:account`. A silence exit must not pay them the original lock.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub l2_moved: BTreeSet<String>,
+    /// Staking ("Resonance Vault"). Test chains only. Left out of snapshots while unused.
+    #[serde(default, skip_serializing_if = "veylon_types::vault::Vault::is_unused")]
+    pub vault: veylon_types::vault::Vault,
+}
+
+/// One public-VEY lock that can be credited on L2 and later paid back to the same account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct L2Lock {
+    pub rollup: u32,
+    pub account: H256,
+    pub amount: u64,
+    /// An anchored L2 batch contained a deposit of this lock.
+    pub credited: bool,
+    /// Refunded or paid back. The coins are no longer in the escrow.
+    pub closed: bool,
+    /// Closed by a silence-exit refund to the locker (not by an L2 exit claim). The L2 sequencer
+    /// reverses the matching deposit credit when it sees this flag.
+    #[serde(default)]
+    pub refunded: bool,
 }
 
 fn no_purse_lock(v: &u64) -> bool {
@@ -472,6 +514,14 @@ impl State {
             dex_shares: BTreeMap::new(),
             dex_locked: 0,
             dex_lp_locks: BTreeMap::new(),
+            dex_curves: BTreeMap::new(),
+            dex_ticks: BTreeMap::new(),
+            l2_locks: BTreeMap::new(),
+            l2_locked: 0,
+            l2_da: Vec::new(),
+            l2_exit_used: BTreeMap::new(),
+            l2_moved: BTreeSet::new(),
+            vault: Default::default(),
         };
         s.init_bridges()?;
         if g.pow.is_some() {
@@ -539,10 +589,13 @@ impl State {
             ("reward_reserve", self.reward_reserve),
             ("burned", self.total_burned),
             ("htlc_locked", self.htlc_locked),
+            ("l2_locked", self.l2_locked),
         ]
         .into_iter()
         .chain((self.purse_locked > 0).then_some(("purse_locked", self.purse_locked)))
         .chain((self.dex_locked > 0).then_some(("dex_locked", self.dex_locked)))
+        .chain((self.vault.locked > 0).then_some(("vault_locked", self.vault.locked)))
+        .chain((self.vault.pot > 0).then_some(("vault_rewards", self.vault.pot)))
         .collect()
     }
 
@@ -751,6 +804,74 @@ impl State {
         self.total_fees += fee;
     }
 
+    /// Test-chain gate for locking public VEY and paying it back. Mainnet never enters.
+    fn l2_exit_open(&self) -> Result<(), String> {
+        if self.pow.is_none() {
+            return Err("L2 lock and exit exist only on the PoW chains".into());
+        }
+        if !is_test_chain(&self.chain_id) || self.chain_id.contains("mainnet") {
+            return Err("L2 lock and exit run only on a test chain".into());
+        }
+        Ok(())
+    }
+
+    /// Take `debit + fee` from a public account and give the fee to the block. Checks happen first.
+    fn charge_public(&mut self, id: H256, debit: u64, fee: u64, nonce: u64) -> Result<(), String> {
+        if fee < self.params.min_fee {
+            return Err(format!("fee must be >= {}", self.params.min_fee));
+        }
+        let acc = self.accounts.get(&id).cloned().unwrap_or_default();
+        if nonce != acc.nonce {
+            return Err(format!("bad nonce {nonce} (expected {})", acc.nonce));
+        }
+        let need = debit.checked_add(fee).ok_or("overflow")?;
+        if acc.available < need {
+            return Err(format!("insufficient balance {need}"));
+        }
+        let a = self.accounts.entry(id).or_default();
+        a.available -= need;
+        a.nonce += 1;
+        self.credit_fee(u32::MAX, fee);
+        Ok(())
+    }
+
+    /// Remember an L2 commit's data hash. A deposit inside a real batch marks that lock credited.
+    fn note_l2_data(&mut self, rollup: u32, data: &[u8]) {
+        let da = to_hex(&veylon_crypto::hash::hash("veylon.l2.data.v0", &[data]));
+        if !self.l2_da.iter().any(|(r, h)| *r == rollup && h == &da) {
+            self.l2_da.push((rollup, da));
+        }
+        let Ok(batch) = veylon_l2rollup::Batch::decode(data) else { return };
+        if batch.rollup != rollup {
+            return;
+        }
+        for tx in &batch.txs {
+            if tx.kind == veylon_l2rollup::TX_TRANSFER || tx.kind == veylon_l2rollup::TX_WITHDRAW {
+                self.l2_moved.insert(format!("{rollup}:{}", to_hex(&tx.from_account())));
+            }
+            if tx.kind != veylon_l2rollup::TX_DEPOSIT {
+                continue;
+            }
+            let Some(lock) = self.l2_locks.get_mut(&to_hex(&tx.to)) else { continue };
+            if lock.closed || lock.rollup != rollup || lock.amount != tx.amount || lock.account != tx.from_account() {
+                continue;
+            }
+            lock.credited = true;
+        }
+    }
+
+    fn da_known(&self, rollup: u32, blob: &[u8]) -> Result<String, String> {
+        if blob.len() > L2_MAX_DATA {
+            return Err(format!("L2 data blob is {} bytes; L1 allows at most {L2_MAX_DATA}", blob.len()));
+        }
+        let da = to_hex(&veylon_crypto::hash::hash("veylon.l2.data.v0", &[blob]));
+        if self.l2_da.iter().any(|(r, h)| *r == rollup && h == &da) {
+            Ok(da)
+        } else {
+            Err("that L2 batch is not anchored on this chain".into())
+        }
+    }
+
     /// Validate then apply a tx. On error the state is unchanged.
     pub fn apply_tx(&mut self, tx: &Tx, proposer: u32) -> Result<(), String> {
         let pow = self.pow.is_some();
@@ -775,11 +896,17 @@ impl State {
                 }
                 self.apply_xchain(tx)?;
             }
-            Tx::PoolCreate { .. } | Tx::PoolAdd { .. } | Tx::PoolRemove { .. } | Tx::PoolSwap { .. } | Tx::PoolLock { .. } | Tx::TokenLaunch { .. } => {
+            Tx::PoolCreate { .. } | Tx::PoolAdd { .. } | Tx::PoolRemove { .. } | Tx::PoolSwap { .. } | Tx::PoolLock { .. } | Tx::TokenLaunch { .. } | Tx::CurveCreate { .. } | Tx::CurveBuy { .. } | Tx::CurveSell { .. } => {
                 if !pow {
                     return Err("the DEX exists only on the PoW chains".into());
                 }
                 self.apply_dex(tx)?;
+            }
+            Tx::VaultLock { .. } | Tx::VaultClaim { .. } | Tx::VaultExit { .. } => {
+                if !pow {
+                    return Err("staking exists only on the PoW chains".into());
+                }
+                self.apply_vault(tx)?;
             }
             Tx::HandleClaim { .. } | Tx::HandleUpdate { .. } => self.apply_handle(tx)?,
             Tx::PurseOpen { .. } | Tx::PurseRedeem { .. } | Tx::PurseClose { .. } => self.apply_purse(tx)?,
@@ -1137,6 +1264,9 @@ impl State {
                     e.0 += n;
                     e.1 = e.1.max(until);
                 }
+                for p in self.vault.positions.values_mut().filter(|p| p.owner == old) {
+                    p.owner = new;
+                }
                 let (oh, nh) = (to_hex(&old), to_hex(&new));
                 for t in self.tokens.values_mut() {
                     if t.creator == oh {
@@ -1189,6 +1319,7 @@ impl State {
                 r.data_bytes_total += data.len() as u64;
                 r.commits += 1;
                 r.last_l1_height = h;
+                self.note_l2_data(*rollup, data);
             }
             Tx::Shielded { bundle } => {
                 if bundle.public_out != 0 {
@@ -1372,6 +1503,95 @@ impl State {
                 v.jailed = false;
                 v.jail_reason.clear();
                 v.last_active = h;
+            }
+            Tx::L2Deposit { from_pk, rollup, amount, fee, nonce, sig } => {
+                self.l2_exit_open()?;
+                if *amount == 0 {
+                    return Err("amount must be above 0".into());
+                }
+                let id = account_id(from_pk);
+                if self.migrations.contains_key(&id) {
+                    return Err("this account key was migrated; sign with the new key".into());
+                }
+                let _ = self.l2_locked.checked_add(*amount).ok_or("L2 escrow overflow")?;
+                let sighash = tx.account_sighash(&self.chain_id).ok_or("not an account-signed tx")?;
+                if !self.sig_ok(from_pk, &sighash, sig) {
+                    return Err("bad signature".into());
+                }
+                self.charge_public(id, *amount, *fee, *nonce)?;
+                self.l2_locked += amount;
+                self.l2_locks.insert(to_hex(&tx.hash()), L2Lock { rollup: *rollup, account: id, amount: *amount, credited: false, closed: false, refunded: false });
+            }
+            Tx::L2DepositRefund { from_pk, lock, fee, nonce, sig } => {
+                self.l2_exit_open()?;
+                let id = account_id(from_pk);
+                let key = to_hex(lock);
+                let rec = self.l2_locks.get(&key).ok_or("unknown lock")?;
+                if rec.account != id {
+                    return Err("only the account that locked can take it back".into());
+                }
+                if rec.closed {
+                    return Err("lock is already closed".into());
+                }
+                if rec.credited {
+                    let moved_key = format!("{}:{}", rec.rollup, to_hex(&id));
+                    if self.l2_moved.contains(&moved_key) {
+                        return Err("this lock was moved on the fast lane, so a silence exit cannot pay it back. It comes back only with a withdrawal batch".into());
+                    }
+                    let last = self.rollups.get(&rec.rollup).map(|r| r.last_l1_height).unwrap_or(0);
+                    if self.height < last.saturating_add(veylon_types::L2_HALT_BLOCKS) {
+                        return Err("the lock is already in an anchored L2 batch; withdraw it there and claim it".into());
+                    }
+                }
+                let amount = rec.amount;
+                let sighash = tx.account_sighash(&self.chain_id).ok_or("not an account-signed tx")?;
+                if !self.sig_ok(from_pk, &sighash, sig) {
+                    return Err("bad signature".into());
+                }
+                self.charge_public(id, 0, *fee, *nonce)?;
+                self.l2_locked -= amount;
+                self.accounts.get_mut(&id).unwrap().available += amount;
+                let rec = self.l2_locks.get_mut(&key).unwrap();
+                rec.closed = true;
+                rec.refunded = true;
+            }
+            Tx::L2ExitClaim { from_pk, lock, withdraw_blob, fee, nonce, sig } => {
+                self.l2_exit_open()?;
+                let id = account_id(from_pk);
+                let key = to_hex(lock);
+                let rec = self.l2_locks.get(&key).cloned().ok_or("unknown lock")?;
+                if rec.account != id {
+                    return Err("only the account that locked can take it back".into());
+                }
+                if rec.closed {
+                    return Err("lock is already closed".into());
+                }
+                if !rec.credited {
+                    return Err("the lock is not in an anchored L2 batch yet".into());
+                }
+                let da = self.da_known(rec.rollup, withdraw_blob)?;
+                let batch = veylon_l2rollup::Batch::decode(withdraw_blob).map_err(|_| "the anchored data is not an L2 batch".to_string())?;
+                if batch.rollup != rec.rollup {
+                    return Err("the batch is for another rollup".into());
+                }
+                let pays = batch.txs.iter().filter(|t| t.kind == veylon_l2rollup::TX_WITHDRAW && t.amount == rec.amount && t.from_account() == id).count();
+                if pays == 0 {
+                    return Err("the anchored batch has no matching withdrawal".into());
+                }
+                let use_key = format!("{da}:{}:{}", to_hex(&id), rec.amount);
+                let used = self.l2_exit_used.get(&use_key).copied().unwrap_or(0);
+                if used as usize >= pays {
+                    return Err("this withdrawal was already paid".into());
+                }
+                let sighash = tx.account_sighash(&self.chain_id).ok_or("not an account-signed tx")?;
+                if !self.sig_ok(from_pk, &sighash, sig) {
+                    return Err("bad signature".into());
+                }
+                self.charge_public(id, 0, *fee, *nonce)?;
+                self.l2_locked -= rec.amount;
+                self.accounts.get_mut(&id).unwrap().available += rec.amount;
+                self.l2_locks.get_mut(&key).unwrap().closed = true;
+                *self.l2_exit_used.entry(use_key).or_default() += 1;
             }
             Tx::GovVote { validator, proposal_id, sig } => {
                 let p = self.proposals.get(*proposal_id as usize).ok_or("unknown proposal")?;
@@ -1603,6 +1823,7 @@ impl State {
                 self.tree.append(veylon_crypto::hash::hash("veylon.transparent.coinbase.v1", &[&p.account, &p.amount.to_le_bytes(), &hd.height.to_le_bytes()]));
             }
         }
+        self.step_vault();
         self.drain_treasury();
         self.step_treasury(&hrt_extra_yes(extra, due.is_some()));
         self.track_signals(hd, &pp);

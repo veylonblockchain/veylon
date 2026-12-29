@@ -6,7 +6,7 @@
 (function (root) {
   "use strict";
 
-  const MESH_VERSION = "3.0.37";
+  const MESH_VERSION = "3.0.38";
   const CACHE_PREFIX = "veylon.mesh.peers.v1.";
   const CUSTOM_PREFIX = "veylon.mesh.custom.v1.";
   const MAX_CACHED_PEERS = 24;
@@ -15,6 +15,19 @@
     typeof location !== "undefined" &&
     (/^(127\.|localhost$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/.test(location.hostname) ||
       location.protocol === "file:");
+
+  // A page opened on this computer with ?cap= or ?testchain= pointing at 127.0.0.1
+  // talks only to that node. It must not race the public doors.
+  (function pinLab() {
+    if (!IS_LOCAL_HOST || typeof location === "undefined") return;
+    const raw = new URLSearchParams(location.search).get("cap") || new URLSearchParams(location.search).get("testchain");
+    if (!raw) return;
+    try {
+      const u = new URL(raw);
+      if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return;
+      root.VeylonLab = { origin: u.origin };
+    } catch (_) {}
+  })();
 
   // No fixed "main" nodes for Mainnet: every door is equal. The list of known doors is read at
   // run time from the published seed list, then grows from /api/mesh/peers and the local cache.
@@ -114,6 +127,7 @@
   }
 
   function getCandidates(net, extraSeeds) {
+    if (root.VeylonLab && root.VeylonLab.origin) return [root.VeylonLab.origin];
     const n = net === "testnet" ? "testnet" : "mainnet";
     const list = [];
     if (state.activeEndpoint[n]) list.push(state.activeEndpoint[n]);
@@ -200,7 +214,7 @@
     const o = opts || {};
     const net = o.net === "testnet" ? "testnet" : "mainnet";
     const timeoutMs = typeof o.timeoutMs === "number" ? o.timeoutMs : 4500;
-    if (net === "mainnet") {
+    if (net === "mainnet" && !(root.VeylonLab && root.VeylonLab.origin)) {
       await Promise.race([loadPublished().catch(() => []), new Promise((r) => setTimeout(r, 3500))]);
     }
     const candidates = getCandidates(net, o.extraSeeds);
@@ -213,7 +227,7 @@
       try {
         const data = await fetchJson(ep + "/api/status", timeoutMs);
         if (!data || data.loading === true) return null;
-        if (data.chain_id && data.chain_id !== wantChain) return null;
+        if (!(root.VeylonLab && root.VeylonLab.origin) && data.chain_id && data.chain_id !== wantChain) return null;
         if (wantGenesis && data.genesis_hash && data.genesis_hash !== wantGenesis) return null;
         const height = typeof data.height === "number" ? data.height : 0;
         const pruned = data.pruned === true || data.storage_mode === "pruned" || data.storage_mode === "light";

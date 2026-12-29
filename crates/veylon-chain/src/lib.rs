@@ -913,4 +913,6 @@ mod treasury_tests;
 #[cfg(test)]
 mod dex_tests;
 #[cfg(test)]
+mod vault_tests;
+#[cfg(test)]
 mod l2_tests;

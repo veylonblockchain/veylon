@@ -261,6 +261,12 @@
   }
 
   async function meshApi(path, opts) {
+    if (window.VeylonLab && window.VeylonLab.origin) {
+      const r = await fetch(window.VeylonLab.origin + path, (opts && opts.init) || {});
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+      return data;
+    }
     const net = getNet();
     if (window.VeylonMesh && typeof window.VeylonMesh.fetchWithFailover === "function") {
       return await window.VeylonMesh.fetchWithFailover(path, {

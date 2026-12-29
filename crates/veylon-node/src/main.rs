@@ -4,6 +4,7 @@ mod capsule;
 mod capsule_files;
 mod capsule_worker;
 mod config;
+mod dexmeta;
 mod door;
 mod onion;
 mod dual;
@@ -389,8 +390,7 @@ struct PoolArgs {
     /// address that receives the fee (required when --pool-fee-bps > 0)
     #[arg(long)]
     pool_fee_address: Option<String>,
-    /// open pool for weak machines: turns on the per-connection hashrate cap, the per-connection
-    /// payout cap and the network-share cap with their default numbers (see docs/POOL-SERVER.md)
+    /// public pool: share bank, payouts follow proven work, no hashrate cap and no payout cap
     #[arg(long)]
     pool_open: bool,
     /// highest hashrate (H/s) credited to one connection (0 = no limit)

@@ -97,6 +97,7 @@ export async function recipient(raw) {
   if (CHECKED && CHECKED.name === v.name && CHECKED.fingerprint === v.fingerprint && CHECKED.input === t) return {address: v.address, payee: v};
   CHECKED = {name: v.name, fingerprint: v.fingerprint, input: t};
   const r = review(v);
+  if (/\.vey$/i.test(t)) r.lines.unshift(t.toLowerCase() + ' is owned by ' + v.name + '.'); // say how the typed name led here
   $('s-name-title').textContent = v.name;
   $('s-name-fp').textContent = v.fingerprint;
   $('s-name-lines').textContent = r.lines.join('\n');

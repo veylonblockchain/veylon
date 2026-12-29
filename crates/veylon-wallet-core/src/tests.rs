@@ -537,6 +537,37 @@ fn dex_builders_sign_account_transactions() {
     assert_eq!(txs[4].account_fee(), Some(10_000));
 }
 
+/// Buy lock: the secret stays with the buyer. The seller locks VEY to the buyer. A wrong-length
+/// lock or secret is refused before it is signed.
+#[test]
+fn htlc_builders_sign_and_refuse_bad_lengths() {
+    let seller = Wallet::generate();
+    let buyer = Wallet::generate();
+    let chain = seller.data.chain_id.clone();
+    let secret = [7u8; HTLC_PREIMAGE_LEN];
+    let lock = HashLock::Sha256.digest(&secret);
+    let bad = seller.build_htlc_create(buyer.account_id(), 5 * UNIT, HashLock::Sha256, vec![1, 2, 3], 100, 10_000, 1);
+    assert!(bad.is_err());
+    let create = seller.build_htlc_create(buyer.account_id(), 5 * UNIT, HashLock::Sha256, lock, 100, 10_000, 1).unwrap();
+    let id = veylon_crypto::hash::hash("test.htlc", &[b"1"]);
+    let claim = buyer.build_htlc_claim(id, secret.to_vec(), 10_000, 2).unwrap();
+    assert!(buyer.build_htlc_claim(id, vec![1], 10_000, 3).is_err());
+    let refund = seller.build_htlc_refund(id, 10_000, 4).unwrap();
+    for tx in [&create, &claim, &refund] {
+        let m = tx.account_sighash(&chain).unwrap();
+        let (pk, sig) = match tx {
+            Tx::HtlcCreate { from_pk, sig, .. } => (from_pk, sig),
+            Tx::HtlcClaim { claimer_pk, sig, .. } => (claimer_pk, sig),
+            Tx::HtlcRefund { sender_pk, sig, .. } => (sender_pk, sig),
+            _ => panic!("not a lock tx"),
+        };
+        assert!(veylon_crypto::agility::verify_any(pk, &m, sig, |_| true).is_some());
+    }
+    assert_eq!(create.kind(), "htlc_create");
+    assert_eq!(claim.kind(), "htlc_claim");
+    assert_eq!(refund.kind(), "htlc_refund");
+}
+
 #[test]
 fn merge_rounds_make_many_small_notes_payable_at_once() {
     let mut e = Env::new();

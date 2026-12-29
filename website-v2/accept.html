@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Accept VEY: Veylon Blockchain</title><meta name="description" content="Take VEY payments with one line of code: a Pay with Veylon button and QR code that open the buyer's wallet with the form filled in."><meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="stylesheet" href="./assets/site.css?v=3.0.38">
+<style>
+.ac{max-width:620px;margin:0 auto}
+.ac label{display:block;margin:12px 0 4px;font-weight:600}
+.ac input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.6);color:inherit;font:inherit}
+.ac pre{white-space:pre-wrap;word-break:break-all;background:rgba(15,23,42,.75);border:1px solid rgba(148,163,184,.25);border-radius:10px;padding:12px;font-size:.82rem}
+#ac-preview{min-height:60px;text-align:center;margin:14px 0}
+</style>
+</head><body>
+<main class="wrap"><div class="ac">
+<div class="hero"><h1>Accept <span class="grad">VEY</span></h1>
+<p class="lead">One line on your page shows a <b>Pay with Veylon</b> button and QR code. They open the buyer's wallet with your name, the amount and the order number filled in. The buyer checks them and presses Send.</p></div>
+
+<div class="card" style="padding:16px">
+<label for="ac-to">Your short name (vey1@...) or .vey name</label><input id="ac-to" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="vey1@yourshop">
+<label for="ac-amt">Amount in VEY (optional)</label><input id="ac-amt" inputmode="decimal" placeholder="5">
+<label for="ac-note">Note (optional, for example an order number)</label><input id="ac-note" maxlength="120" placeholder="Order 12">
+<div id="ac-preview"></div>
+<p class="mut" id="ac-hint">Type your name to see your button. The free short name is in the wallet, under Receive.</p>
+<pre id="ac-code" hidden></pre>
+<button type="button" class="btn" id="ac-copy" hidden>Copy the line</button>
+</div>
+
+<section><h2>Know when you are paid</h2><div class="card">
+<p>The button does not tell your shop that the money arrived, so never ship on a button press. Check the payment itself:</p>
+<ul>
+<li>In the wallet: the payment shows under Receive, in "Payments received with a note".</li>
+<li>For a server: <code>veylon-wallet deposits --json</code> lists each payment with its amount, note, transaction id and number of confirmations. It can run with a viewing key, which cannot spend.</li>
+</ul>
+<p class="mut">The note travels privately on the chain, but it is also part of the button's link: keep personal data out of it. There is no automatic notice to your server (webhook) yet. Payments are final: a refund is a new payment from you. A payment from the web wallet takes some seconds to sign, then waits for a block.</p>
+</div></section>
+</div></main>
+<script src="./wallet/qr.js"></script>
+<script src="./assets/site.js?v=3.0.38" data-root="./" data-net="mainnet"></script>
+<script>
+veyHeader('accept.html'); veyFooter();
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var PUBLIC = 'https://aegisai-sol.github.io/veylon-site/pay.js';
+  var esc = function (t) { return t.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); };
+  function draw() {
+    var to = $('ac-to').value.trim(), amount = $('ac-amt').value.trim().replace(',', '.'), note = $('ac-note').value.trim();
+    var box = $('ac-preview'); box.textContent = '';
+    var ok = /^(vey1@[a-z0-9._-]{1,60}|[a-z0-9][a-z0-9.-]{0,60}\.vey)$/i.test(to) && (!amount || (/^\d{1,12}(\.\d{1,9})?$/.test(amount) && Number(amount) > 0));
+    $('ac-code').hidden = $('ac-copy').hidden = !ok;
+    $('ac-hint').textContent = ok ? 'This is your button. Paste the line where the button should be.' : to ? 'Check the name (vey1@... or name.vey) and the amount.' : 'Type your name to see your button. The free short name is in the wallet, under Receive.';
+    if (!ok) return;
+    $('ac-code').textContent = '<script src="' + PUBLIC + '" data-to="' + esc(to) + '"' + (amount ? ' data-amount="' + amount + '"' : '') + (note ? ' data-note="' + esc(note) + '"' : '') + ' data-qr="1"><\/script>';
+    var s = document.createElement('script');
+    s.src = './pay.js'; s.setAttribute('data-to', to); s.setAttribute('data-amount', amount); s.setAttribute('data-note', note); s.setAttribute('data-qr', '1');
+    var testchain = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).get('testchain');
+    if (testchain) s.setAttribute('data-wallet', new URL('wallet/index.html?testchain=' + encodeURIComponent(testchain), location.href).href);
+    box.appendChild(s);
+  }
+  var timer = 0;
+  ['ac-to', 'ac-amt', 'ac-note'].forEach(function (id) { $(id).addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(draw, 250); }); });
+  $('ac-copy').onclick = function () { navigator.clipboard.writeText($('ac-code').textContent).then(function () { $('ac-copy').textContent = 'Copied'; setTimeout(function () { $('ac-copy').textContent = 'Copy the line'; }, 1500); }); };
+})();
+</script>
+</body></html>

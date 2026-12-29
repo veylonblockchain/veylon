@@ -972,6 +972,18 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
     if req.path.starts_with("/p2p/punch/") {
         return crate::punch::handle(net, req);
     }
+    // a peer asks for a token page bundle it lacks; it checks the hash itself
+    if let Some(name) = req.path.strip_prefix(crate::dexmeta::P2P_PREFIX) {
+        let Ok(h) = from_hex32(name) else { return Response::error(400, "bad hash") };
+        if req.method != "GET" {
+            return Response::error(405, "GET only");
+        }
+        let dir = node.lock().unwrap().cfg.data_dir.clone();
+        return match crate::dexmeta::load(&dir, &h) {
+            Some(b) => Response::bytes(200, "application/json", b),
+            None => Response::error(404, "not here"),
+        };
+    }
     // names have their own limits (a published site is larger than a peer message)
     if crate::vey::is_route(&req.path) {
         return crate::vey::handle(node, net, req);
@@ -1963,10 +1975,73 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
         }
         // Module DEX v1 ("Veylon Pools"): every token on the chain is listed; a token with a pool shows its numbers.
         ("GET", ["dex"]) | ("GET", ["dex", "pools"]) => Response::json(&dex_info(&node.lock().unwrap().chain.state)),
+        ("GET", ["dex", "token", id]) => {
+            let n = node.lock().unwrap();
+            market_page(&n.chain.state, id, req.q("frame").as_deref().unwrap_or("1m"))
+        }
+        // Token page text and picture, named on chain by their SHA-256 (see dexmeta.rs).
+        ("GET", ["dex", "meta", hash]) => {
+            let Ok(h) = from_hex32(hash) else { return Response::error(400, "hash must be 64 hex characters") };
+            let (dir, named) = dex_meta_place(node, &h);
+            if !named {
+                return Response::error(404, "no token on this chain names this content");
+            }
+            let found = crate::dexmeta::load(&dir, &h).or_else(|| {
+                let mut peers = net.peer_addrs();
+                for p in net.shareable_peers() {
+                    if !peers.contains(&p) {
+                        peers.push(p);
+                    }
+                }
+                crate::dexmeta::pull(&dir, &h, &peers)
+            });
+            match found {
+                Some(b) => Response::bytes(200, "application/json", b),
+                None => Response::error(404, "this node does not have it yet"),
+            }
+        }
+        ("POST", ["dex", "meta"]) => {
+            if req.body.len() > crate::dexmeta::MAX_META {
+                return Response::error(413, "too large: 64 KB at most");
+            }
+            let h = crate::dexmeta::hash_of(&req.body);
+            let (dir, named) = dex_meta_place(node, &h);
+            if !named {
+                return Response::error(404, "no token on this chain names this content: create the token first");
+            }
+            match crate::dexmeta::store(&dir, &req.body) {
+                Ok(h) => Response::json(&json!({"hash": to_hex(&h)})),
+                Err(e) => Response::error(400, e),
+            }
+        }
         ("GET", ["dex", "quote"]) => {
             let n = node.lock().unwrap();
             let s = &n.chain.state;
             let Some(token) = req.q("token").and_then(|x| from_hex32(&x).ok()) else { return Response::error(400, "token=<64 hex>") };
+            let want_curve = matches!(req.q("curve").as_deref(), Some("1") | Some("true"));
+            if want_curve {
+                let Some(curve) = s.dex_curves.get(&to_hex(&token)) else { return Response::error(404, "this token is not on the curve") };
+                if curve.graduated {
+                    return Response::error(409, "this token has graduated: trade it in the pool");
+                }
+                let vey_in = matches!(req.q("vey_in").as_deref(), Some("1") | Some("true"));
+                let Some(amount) = req.q("amount").and_then(|x| x.parse::<u64>().ok()) else { return Response::error(400, "amount=<base units>") };
+                let q = if vey_in {
+                    veylon_types::dex::curve_quote(curve.virtual_vey, curve.virtual_tok, amount)
+                } else {
+                    veylon_types::dex::curve_quote(curve.virtual_tok, curve.virtual_vey, amount)
+                };
+                return Response::json(&json!({
+                    "enabled": veylon_types::dex::curve_active(&s.chain_id, s.height),
+                    "kind": "curve",
+                    "quote": q,
+                    "reserve_vey": curve.real_vey,
+                    "reserve_tok": curve.tokens_left,
+                    "virtual_vey": curve.virtual_vey,
+                    "virtual_tok": curve.virtual_tok,
+                    "fee_bps": veylon_types::dex::CURVE_FEE_BPS as u64,
+                }));
+            }
             let Some(pool) = s.dex_pool(&token) else { return Response::error(404, "this token has no pool yet") };
             let vey_in = matches!(req.q("vey_in").as_deref(), Some("1") | Some("true"));
             let Some(amount) = req.q("amount").and_then(|x| x.parse::<u64>().ok()) else { return Response::error(400, "amount=<base units>") };
@@ -1988,6 +2063,12 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
                 })
                 .collect();
             Response::json(&json!({ "positions": rows }))
+        }
+        // Staking ("Resonance Vault", test chains only): the rules, the totals and one account's locks.
+        ("GET", ["vault"]) => Response::json(&vault_info(&node.lock().unwrap().chain.state, None)),
+        ("GET", ["vault", acc]) => {
+            let Ok(a) = from_hex32(acc) else { return Response::error(400, "bad account id") };
+            Response::json(&vault_info(&node.lock().unwrap().chain.state, Some(a)))
         }
         ("GET", ["tokens"]) => Response::json(&node.lock().unwrap().chain.state.tokens.values().cloned().collect::<Vec<_>>()),
         ("GET", ["tokens", acc]) => {
@@ -3200,6 +3281,303 @@ mod cfg_path_tests {
 }
 
 
+fn pct_text(bps: u64) -> String {
+    format!("{}.{:02}%", bps / 100, bps % 100)
+}
+
+fn share_text(v: Option<u64>) -> String {
+    match v {
+        Some(b) => pct_text(b),
+        None => "shielded".into(),
+    }
+}
+
+fn frame_ms(name: &str) -> u64 {
+    match name {
+        "5m" => 300_000,
+        "1h" => 3_600_000,
+        "1d" => 86_400_000,
+        _ => 60_000,
+    }
+}
+
+/// Price of one whole token in VEY, times 10^18 (`price_decimals`), so that very cheap tokens keep their digits.
+fn price_e18(vey: u64, tok: u64, decimals: u8) -> u128 {
+    if tok == 0 {
+        return 0;
+    }
+    // VEY has 9 decimals: (vey / 1e9) / (tok / 10^decimals) * 1e18 = vey * 10^decimals * 1e9 / tok.
+    let a = (vey as u128).saturating_mul(10u128.saturating_pow(decimals as u32));
+    let tok = tok as u128;
+    (a / tok).saturating_mul(1_000_000_000).saturating_add((a % tok).saturating_mul(1_000_000_000) / tok)
+}
+
+#[cfg(test)]
+mod price_tests {
+    #[test]
+    fn cheap_tokens_keep_their_digits() {
+        // 1 VEY for 1 whole token.
+        assert_eq!(super::price_e18(1_000_000_000, 1_000_000_000, 9), 1_000_000_000_000_000_000);
+        // 1 VEY for a billion tokens with 6 decimals: 0.000000001 VEY each.
+        assert_eq!(super::price_e18(1_000_000_000, 1_000_000_000_000_000, 6), 1_000_000_000);
+        assert_eq!(super::price_e18(1, 0, 6), 0);
+    }
+
+    #[test]
+    fn candles_show_the_price_after_each_trade() {
+        const V: u64 = 1_000_000_000;
+        let tick = |time_ms, reserve_vey, reserve_tok, curve| veylon_types::dex::DexTick { height: 1, time_ms, vey: V, tok: V, buy: true, reserve_vey, reserve_tok, curve };
+        // Two curve trades (real reserve, priced 4 VEY higher), then one pool trade in the next minute.
+        let ticks = [tick(1_000, 2 * V, 100 * V, true), tick(2_000, 6 * V, 100 * V, true), tick(61_000, 5 * V, 100 * V, false)];
+        let start = Some(super::price_e18(5 * V, 100 * V, 9));
+        let rows = super::build_candles(&ticks, 60_000, 9, start);
+        let e = |vey| super::price_e18(vey * V, 100 * V, 9).to_string();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((&rows[0]["open"], &rows[0]["low"], &rows[0]["close"]), (&e(5).into(), &e(5).into(), &e(10).into()));
+        assert_eq!((&rows[1]["open"], &rows[1]["high"], &rows[1]["close"]), (&e(10).into(), &e(10).into(), &e(5).into()));
+        // Younger than a day: from the launch price (5) to the price now (5).
+        assert_eq!(super::change_24h(&ticks, 61_000, 9, start), Some(0));
+        // A day later only the last trade is inside the window: measured from the price before it (10).
+        assert_eq!(super::change_24h(&ticks, 86_400_000 + 60_000, 9, start), Some(-5_000));
+        // No trade for more than a day: the price did not move.
+        assert_eq!(super::change_24h(&ticks, 3 * 86_400_000, 9, start), Some(0));
+        assert_eq!(super::change_24h(&[], 61_000, 9, start), None);
+    }
+
+    #[test]
+    fn a_hand_opened_pool_shows_the_move_of_its_first_trade() {
+        const V: u64 = 1_000_000_000;
+        let tick = |vey, tok, buy, reserve_vey, reserve_tok| veylon_types::dex::DexTick { height: 1, time_ms: 1_000, vey, tok, buy, reserve_vey, reserve_tok, curve: false };
+        let spot = |vey, tok| super::price_e18(vey, tok, 9).to_string();
+        // Pool of 4 VEY and 100 tokens; 1 VEY buys 20 of them.
+        let buy = [tick(V, 20 * V, true, 5 * V, 80 * V)];
+        let row = &super::build_candles(&buy, 60_000, 9, None)[0];
+        assert_eq!((&row["open"], &row["close"]), (&spot(4 * V, 100 * V).into(), &spot(5 * V, 80 * V).into()));
+        assert_eq!(super::change_24h(&buy, 2_000, 9, None), Some(5_625));
+        // The same trade the other way round brings the price back down.
+        let sell = [tick(V, 20 * V, false, 4 * V, 100 * V)];
+        assert_eq!(super::change_24h(&sell, 2_000, 9, None), Some(-3_600));
+    }
+}
+
+/// The price right after a trade. A curve trade records the real reserve; the curve prices with the
+/// virtual one, which is larger by a fixed amount.
+fn spot_e18(t: &veylon_types::dex::DexTick, decimals: u8) -> u128 {
+    let extra = if t.curve { veylon_types::dex::CURVE_VIRTUAL_VEY - veylon_types::dex::CURVE_SEED_VEY } else { 0 };
+    price_e18(t.reserve_vey.saturating_add(extra), t.reserve_tok, decimals)
+}
+
+/// The price just before a pool trade: undo the trade on the reserves it left behind. A token
+/// whose pool was opened by hand has no launch price, so this is where its chart starts.
+fn before_e18(t: &veylon_types::dex::DexTick, decimals: u8) -> Option<u128> {
+    if t.curve {
+        return None;
+    }
+    let (vey, tok) = if t.buy {
+        (t.reserve_vey.checked_sub(t.vey)?, t.reserve_tok.checked_add(t.tok)?)
+    } else {
+        (t.reserve_vey.checked_add(t.vey)?, t.reserve_tok.checked_sub(t.tok)?)
+    };
+    Some(price_e18(vey, tok, decimals)).filter(|p| *p > 0)
+}
+
+/// Candles of the price after each anonymous trade, as `price_e18`. A candle opens where the one
+/// before closed, so the last close is the price now. `start` is the price before the first trade,
+/// when it is known.
+fn build_candles(ticks: &[veylon_types::dex::DexTick], frame: u64, decimals: u8, start_price: Option<u128>) -> Vec<Value> {
+    if ticks.is_empty() || frame == 0 {
+        return Vec::new();
+    }
+    let mut rows: Vec<Value> = Vec::new();
+    let mut cur: Option<(u64, u128, u128, u128, u128, u128, u64, u64)> = None;
+    let flush = |rows: &mut Vec<Value>, b: (u64, u128, u128, u128, u128, u128, u64, u64)| {
+        rows.push(json!({
+            "start_ms": b.0,
+            "open": b.1.to_string(),
+            "high": b.2.to_string(),
+            "low": b.3.to_string(),
+            "close": b.4.to_string(),
+            "volume_vey": b.5.to_string(),
+            "liquidity_vey": b.6,
+            "liquidity_tok": b.7,
+        }));
+    };
+    for t in ticks {
+        if t.tok == 0 {
+            continue;
+        }
+        let p = spot_e18(t, decimals);
+        let start = t.time_ms / frame * frame;
+        match cur {
+            Some(b) if b.0 == start => {
+                cur = Some((b.0, b.1, b.2.max(p), b.3.min(p), p, b.5 + t.vey as u128, t.reserve_vey, t.reserve_tok));
+            }
+            Some(b) => {
+                flush(&mut rows, b);
+                cur = Some((start, b.4, b.4.max(p), b.4.min(p), p, t.vey as u128, t.reserve_vey, t.reserve_tok));
+            }
+            None => {
+                let open = start_price.or_else(|| before_e18(t, decimals)).unwrap_or(p);
+                cur = Some((start, open, open.max(p), open.min(p), p, t.vey as u128, t.reserve_vey, t.reserve_tok));
+            }
+        }
+    }
+    if let Some(b) = cur {
+        flush(&mut rows, b);
+    }
+    rows
+}
+
+/// The price a launch started at. Known only while no old trade was dropped from the list.
+fn launch_price(s: &veylon_state::State, token: &str, decimals: u8) -> Option<u128> {
+    let kept = s.dex_ticks.get(token).map_or(0, |v| v.len());
+    s.dex_curves.get(token).filter(|_| kept < veylon_types::dex::DEX_TICK_KEEP).map(|c| {
+        let on_curve = c.supply as u128 * 10_000u128.saturating_sub(c.creator_bps as u128) / 10_000;
+        price_e18(veylon_types::dex::CURVE_VIRTUAL_VEY, on_curve as u64, decimals)
+    })
+}
+
+/// One token page: reserves, anonymous candles, anonymous trades, holder percentages.
+/// No account id is returned.
+fn market_page(s: &veylon_state::State, id_hex: &str, frame_name: &str) -> Response {
+    let Ok(id) = from_hex32(id_hex) else { return Response::error(400, "token id must be 64 hex characters") };
+    let Some(info) = s.tokens.get(&id) else { return Response::error(404, "unknown token") };
+    let frame = frame_ms(frame_name);
+    let ticks = s.dex_ticks.get(&info.id).map(|v| v.as_slice()).unwrap_or(&[]);
+    let start_price = launch_price(s, &info.id, info.decimals);
+    let candles = build_candles(ticks, frame, info.decimals, start_price);
+    let trades: Vec<Value> = ticks.iter().rev().take(50).map(|t| {
+        json!({
+            "time_ms": t.time_ms,
+            "height": t.height,
+            "vey": t.vey,
+            "tok": t.tok,
+            "buy": t.buy,
+            "price": price_e18(t.vey, t.tok, info.decimals).to_string(),
+        })
+    }).collect();
+    let shares = s.public_token_shares(&id);
+    let holders = match shares {
+        Some(h) => json!({
+            "largest_holder": share_text(h.largest_bps),
+            "top_5": share_text(h.top5_bps),
+            "top_10": share_text(h.top10_bps),
+            "creator_allocation": share_text(h.creator_bps),
+            "locked_share": match h.locked_lp_bps { Some(b) => pct_text(b), None => "no pool yet".into() },
+            "burned_share": match h.burned_bps {
+                Some(0) if h.ledger_matches_supply => "0.00% (this token cannot be burned; the public ledger matches the supply)".to_string(),
+                Some(b) => pct_text(b),
+                None => "shielded".into(),
+            },
+            "pool_share": pct_text(h.pool_bps),
+            "curve_share": pct_text(h.curve_bps),
+            "note": "Percentages are from the public token ledger. No names. VEY balances stay shielded and are not in this list.",
+        }),
+        None => json!({
+            "largest_holder": "shielded", "top_5": "shielded", "top_10": "shielded",
+            "creator_allocation": "shielded", "locked_share": "shielded", "burned_share": "shielded",
+            "pool_share": "shielded", "curve_share": "shielded",
+            "note": "These figures cannot be shown without guessing. Nothing was invented.",
+        }),
+    };
+    let pool = s.dex_pool(&id).map(|p| json!({
+        "reserve_vey": p.reserve_vey, "reserve_tok": p.reserve_tok, "shares": p.shares, "swaps": p.swaps,
+    }));
+    let curve = s.dex_curves.get(&info.id).map(|c| {
+        let left = c.created_height.saturating_add(veylon_types::dex::CURVE_SNIPER_BLOCKS).saturating_sub(s.height);
+        json!({
+            "real_vey": c.real_vey, "tokens_left": c.tokens_left, "graduated": c.graduated,
+            "virtual_vey": c.virtual_vey, "virtual_tok": c.virtual_tok,
+            "virtual_note": "Virtual reserves set the price. They are not coins anyone can withdraw.",
+            "graduate_vey": veylon_types::dex::CURVE_GRADUATE_VEY,
+            "creator_bps": c.creator_bps, "sniper": c.sniper, "max_trade_bps": c.max_trade_bps,
+            "sniper_blocks_left": left,
+            "logo_hash": veylon_crypto::hash::to_hex(&c.logo_hash),
+        })
+    });
+    let external = json!([
+        {"asset": "BTC", "reserve": null, "status": "no public reserve on this chain"},
+        {"asset": "ETH", "reserve": null, "status": "no public reserve on this chain"},
+        {"asset": "BNB", "reserve": null, "status": "no public reserve on this chain"},
+        {"asset": "SOL", "reserve": null, "status": "no public reserve on this chain"},
+        {"asset": "USDT", "reserve": null, "status": "no public reserve on this chain"},
+        {"asset": "USDC", "reserve": null, "status": "no public reserve on this chain"}
+    ]);
+    Response::json(&json!({
+        "symbol": info.symbol,
+        "name": info.name,
+        "decimals": info.decimals,
+        "supply": info.supply,
+        "frame": if frame_name == "5m" || frame_name == "1h" || frame_name == "1d" { frame_name } else { "1m" },
+        "change_bps": change_24h(ticks, s.block_ts_ms, info.decimals, start_price),
+        "price_decimals": 18,
+        "candles": candles,
+        "trades": trades,
+        "trades_kept": ticks.len(),
+        "trades_keep_max": veylon_types::dex::DEX_TICK_KEEP,
+        "pool": pool,
+        "curve": curve,
+        "holders": holders,
+        "external": external,
+        "curve_enabled": veylon_types::dex::curve_active(&s.chain_id, s.height),
+    }))
+}
+
+/// Where token page bundles live, and whether a curve on this chain names this one.
+fn dex_meta_place(node: &Shared, hash: &[u8; 32]) -> (PathBuf, bool) {
+    let n = node.lock().unwrap();
+    let named = *hash != [0u8; 32] && n.chain.state.dex_curves.values().any(|c| c.logo_hash == *hash);
+    (n.cfg.data_dir.clone(), named)
+}
+
+/// Price move over the last 24 hours of block time: the price then against the price now, both right
+/// after a public trade. A launch younger than that is measured from its starting price. The token
+/// list and the token page show this same figure.
+fn change_24h(ticks: &[veylon_types::dex::DexTick], now_ms: u64, decimals: u8, start_price: Option<u128>) -> Option<i64> {
+    let from = now_ms.saturating_sub(86_400_000);
+    let (mut then, mut first, mut now) = (start_price, None, None);
+    for t in ticks.iter().filter(|t| t.tok > 0) {
+        let p = spot_e18(t, decimals);
+        if t.time_ms < from {
+            then = Some(p);
+        } else {
+            first = first.or(before_e18(t, decimals)).or(Some(p));
+        }
+        now = Some(p);
+    }
+    let (then, now) = (i128::try_from(then.or(first)?).ok()?, i128::try_from(now?).ok()?);
+    (then > 0).then(|| ((now - then).saturating_mul(10_000) / then).clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+}
+
+/// Staking: what the Stake screen shows. Amounts are base units; no rate is computed or promised.
+fn vault_info(s: &veylon_state::State, account: Option<[u8; 32]>) -> Value {
+    use veylon_types::vault::*;
+    let v = &s.vault;
+    let day = vault_blocks_per_day(&s.chain_id);
+    let positions: Vec<Value> = account
+        .map(|a| {
+            s.vault_positions_of(&a)
+                .into_iter()
+                .map(|(id, p)| {
+                    let exit_bps = vault_tier(p.days).map_or(0, |t| t.1);
+                    let early = if s.height + 1 < p.unlock_height { (p.amount as u128 * exit_bps as u128 / 10_000) as u64 } else { 0 };
+                    json!({ "id": id, "amount": p.amount, "days": p.days, "earning": p.earning, "leaving": p.release_height > 0,
+                        "active_from": p.active_from, "unlock_height": p.unlock_height, "release_height": p.release_height,
+                        "reward": v.reward_of(p), "early_exit_cost": if p.release_height > 0 { 0 } else { early } })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "chain_id": s.chain_id, "height": s.height, "enabled": s.vault_enabled(), "block_time_ms": s.params.block_time_ms,
+        "blocks_per_day": day, "cut_bps": VAULT_CUT_BPS as u64, "min_lock": VAULT_MIN_LOCK, "exit_days": VAULT_EXIT_DAYS,
+        "warmup_days": VAULT_WARMUP_DAYS, "max_positions": VAULT_MAX_POSITIONS,
+        "tiers": VAULT_TIERS.iter().map(|(d, w, f)| json!({"days": d, "weight_bps": w, "early_exit_bps": f})).collect::<Vec<_>>(),
+        "locked": v.locked, "pot": v.pot, "weight": v.weight, "earned": v.earned, "paid": v.paid, "exit_fees": v.exit_fees,
+        "locks": v.positions.len(), "positions": positions,
+    })
+}
+
 /// Module DEX v1: the list a wallet or the DEX page shows. Every token on the chain is listed
 /// (automatically, at its creation); `pool` is null until someone opens its pool.
 fn dex_info(s: &veylon_state::State) -> Value {
@@ -3218,7 +3596,15 @@ fn dex_info(s: &veylon_state::State) -> Value {
                     "created_height": p.created_height, "treasury_shares": treasury_shares, "locked_shares": veylon_types::dex::DEX_MIN_LIQUIDITY,
                 })
             });
-            json!({ "token": t.id, "symbol": t.symbol, "name": t.name, "decimals": t.decimals, "supply": t.supply, "creator": t.creator, "pool": pool })
+            let curve = s.dex_curves.get(&t.id).map(|c| json!({
+                "real_vey": c.real_vey, "tokens_left": c.tokens_left, "graduated": c.graduated,
+                "virtual_vey": c.virtual_vey, "virtual_tok": c.virtual_tok, "created_height": c.created_height,
+                "creator_bps": c.creator_bps, "sniper": c.sniper, "max_trade_bps": c.max_trade_bps,
+                "graduate_vey": veylon_types::dex::CURVE_GRADUATE_VEY, "logo_hash": veylon_crypto::hash::to_hex(&c.logo_hash),
+            }));
+            let ticks = s.dex_ticks.get(&t.id).map(|v| v.as_slice()).unwrap_or(&[]);
+            json!({ "token": t.id, "symbol": t.symbol, "name": t.name, "decimals": t.decimals, "supply": t.supply, "creator": t.creator, "pool": pool, "curve": curve,
+                "change_bps": change_24h(ticks, s.block_ts_ms, t.decimals, launch_price(s, &t.id, t.decimals)), "trades": ticks.len() })
         })
         .collect();
     json!({
@@ -3229,6 +3615,13 @@ fn dex_info(s: &veylon_state::State) -> Value {
         "launch_enabled": veylon_types::dex::dex_launch_active(&s.chain_id, s.height + 1),
         "launch_from": veylon_types::dex::DEX_LAUNCH_CHAINS.iter().find(|(c, _)| *c == s.chain_id).map(|(_, h)| *h).filter(|h| *h != u64::MAX),
         "launch_fee": veylon_types::fee_schedule(&s.chain_id).token_launch_fee, "lock_max_ahead": veylon_types::dex::DEX_LOCK_MAX_AHEAD, "block_time_ms": s.params.block_time_ms,
+        "curve_enabled": veylon_types::dex::curve_active(&s.chain_id, s.height),
+        "curve_graduate_vey": veylon_types::dex::CURVE_GRADUATE_VEY,
+        "curve_creator_bps": veylon_types::dex::CURVE_CREATOR_BPS,
+        "curve_virtual_vey": veylon_types::dex::CURVE_VIRTUAL_VEY,
+        "curve_seed_vey": veylon_types::dex::CURVE_SEED_VEY,
+        "curve_sniper_blocks": veylon_types::dex::CURVE_SNIPER_BLOCKS,
+        "curve_sniper_bps": veylon_types::dex::CURVE_SNIPER_BPS,
         "vey_in_pools": s.dex_locked, "listed_tokens": rows.len(), "pools": rows.iter().filter(|r| !r["pool"].is_null()).count(),
         "tokens": rows,
     })

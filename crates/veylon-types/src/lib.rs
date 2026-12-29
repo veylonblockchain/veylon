@@ -2,6 +2,7 @@
 pub mod handle;
 pub mod purse;
 pub mod dex;
+pub mod vault;
 pub mod fastpay;
 pub mod wide;
 pub mod modules;
@@ -646,6 +647,40 @@ pub enum Tx {
         #[serde(with = "bytes")]
         sig: Vec<u8>,
     },
+    /// Test chain only. Lock `amount` VEY in the Resonance Vault (`days` = 0 flexible, 30, 90 or
+    /// 180) to receive a share of real trading fees. See `vault`.
+    VaultLock {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        amount: u64,
+        days: u16,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Take the reward one of the sender's locks has earned so far.
+    VaultClaim {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        #[serde(with = "h256")]
+        position: H256,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Stop a lock. It is paid back, with its reward, after the exit delay.
+    VaultExit {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        #[serde(with = "h256")]
+        position: H256,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
     /// Module DEX v1, one-transaction launch (QIP-0031 D4): creates the token, opens its pool with
     /// `vey_amount` VEY and `token_amount` of the new supply, and locks the creator's pool shares
     /// until block `lock_until` (0 = no lock). All or nothing. `fee` must be at least the chain's
@@ -660,6 +695,94 @@ pub enum Tx {
         vey_amount: u64,
         token_amount: u64,
         lock_until: u64,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Move public VEY into the L2 escrow. The same account can take it back
+    /// with `L2ExitClaim` after an anchored batch credited this lock and withdrew the same amount.
+    /// Nothing is burned. Mainnet rejects this.
+    L2Deposit {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        rollup: u32,
+        amount: u64,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Return a deposit that no anchored batch has credited yet.
+    L2DepositRefund {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        #[serde(with = "h256")]
+        lock: H256,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Pay a credited lock back to the same public account. The withdrawal blob
+    /// must be an L2 batch already anchored on this chain, and it must withdraw the same amount.
+    L2ExitClaim {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        #[serde(with = "h256")]
+        lock: H256,
+        #[serde(with = "bytes")]
+        withdraw_blob: Vec<u8>,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Create a token and list it on a VEY bonding curve.
+    /// `creator_bps` is the share the creator keeps (0 to 9_999). The rest sits on the curve.
+    /// `sniper` turns on the short early-buy limit. `max_trade_bps` of 0 means no extra trade limit.
+    /// Nothing is burned. Mainnet rejects this. `logo_hash` is the fingerprint of the picture, not the picture.
+    CurveCreate {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        symbol: String,
+        name: String,
+        decimals: u8,
+        supply: u64,
+        #[serde(with = "h256")]
+        logo_hash: H256,
+        creator_bps: u64,
+        sniper: bool,
+        max_trade_bps: u64,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Buy the curve token with public VEY. `vey_in` is the whole payment.
+    /// The 0.30 % fee stays inside the price. `min_out` is required.
+    CurveBuy {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        #[serde(with = "h256")]
+        token: H256,
+        vey_in: u64,
+        min_out: u64,
+        deadline: u64,
+        fee: u64,
+        nonce: u64,
+        #[serde(with = "bytes")]
+        sig: Vec<u8>,
+    },
+    /// Test chain only. Sell the curve token back, up to the VEY the curve actually holds.
+    CurveSell {
+        #[serde(with = "bytes")]
+        from_pk: Vec<u8>,
+        #[serde(with = "h256")]
+        token: H256,
+        token_in: u64,
+        min_out: u64,
+        deadline: u64,
         fee: u64,
         nonce: u64,
         #[serde(with = "bytes")]
@@ -709,6 +832,9 @@ pub const TOKEN_LAUNCH_BURN: u64 = UNIT / 10;
 /// Max DA blob per L2Commit and the extra fee per byte.
 pub const L2_MAX_DATA: usize = 32 * 1024;
 pub const L2_FEE_PER_BYTE: u64 = 1_000;
+/// Test chains only. After this many blocks with no new fast-lane commit, an unspent lock
+/// can come back on L1. Not a mainnet rule: mainnet refuses the lock and the exit.
+pub const L2_HALT_BLOCKS: u64 = 6;
 pub const MAX_COINBASE_OUTPUTS: usize = 16;
 
 // ------------------------------------------------------------------ T7: ".vey" domain registry
@@ -1231,6 +1357,15 @@ impl Tx {
             Tx::PoolSwap { .. } => "pool_swap",
             Tx::PoolLock { .. } => "pool_lock",
             Tx::TokenLaunch { .. } => "token_launch",
+            Tx::L2Deposit { .. } => "l2_deposit",
+            Tx::L2DepositRefund { .. } => "l2_deposit_refund",
+            Tx::L2ExitClaim { .. } => "l2_exit_claim",
+            Tx::CurveCreate { .. } => "curve_create",
+            Tx::CurveBuy { .. } => "curve_buy",
+            Tx::CurveSell { .. } => "curve_sell",
+            Tx::VaultLock { .. } => "vault_lock",
+            Tx::VaultClaim { .. } => "vault_claim",
+            Tx::VaultExit { .. } => "vault_exit",
         }
     }
     /// The part of this tx's fee that the block's miner may claim in the coinbase
@@ -1270,6 +1405,15 @@ impl Tx {
             | Tx::PoolSwap { fee, .. }
             | Tx::PoolLock { fee, .. }
             | Tx::TokenLaunch { fee, .. }
+            | Tx::L2Deposit { fee, .. }
+            | Tx::L2DepositRefund { fee, .. }
+            | Tx::L2ExitClaim { fee, .. }
+            | Tx::CurveCreate { fee, .. }
+            | Tx::CurveBuy { fee, .. }
+            | Tx::CurveSell { fee, .. }
+            | Tx::VaultLock { fee, .. }
+            | Tx::VaultClaim { fee, .. }
+            | Tx::VaultExit { fee, .. }
             | Tx::PurseOpen { fee, .. }
             | Tx::PurseRedeem { fee, .. }
             | Tx::TreasuryPropose { fee, .. }
@@ -1296,6 +1440,15 @@ impl Tx {
             | Tx::PoolSwap { sig, .. }
             | Tx::PoolLock { sig, .. }
             | Tx::TokenLaunch { sig, .. }
+            | Tx::L2Deposit { sig, .. }
+            | Tx::L2DepositRefund { sig, .. }
+            | Tx::L2ExitClaim { sig, .. }
+            | Tx::CurveCreate { sig, .. }
+            | Tx::CurveBuy { sig, .. }
+            | Tx::CurveSell { sig, .. }
+            | Tx::VaultLock { sig, .. }
+            | Tx::VaultClaim { sig, .. }
+            | Tx::VaultExit { sig, .. }
             | Tx::PurseOpen { sig, .. }
             | Tx::PurseRedeem { sig, .. }
             | Tx::TreasuryPropose { sig, .. }
@@ -1331,7 +1484,7 @@ impl Tx {
     /// The non-note leaf a cross-chain transaction adds to the note tree when it is applied.
     pub fn account_leaf(&self) -> Option<H256> {
         match self {
-            Tx::EvmDeploy { .. } | Tx::EvmCall { .. } | Tx::BridgeDeposit { .. } | Tx::BridgeWithdraw { .. } | Tx::BridgeRelease { .. } | Tx::BridgeForcedExit { .. } | Tx::HtlcCreate { .. } | Tx::HtlcClaim { .. } | Tx::HtlcRefund { .. } | Tx::PoolCreate { .. } | Tx::PoolAdd { .. } | Tx::PoolRemove { .. } | Tx::PoolSwap { .. } | Tx::PoolLock { .. } | Tx::TokenLaunch { .. } => {
+            Tx::EvmDeploy { .. } | Tx::EvmCall { .. } | Tx::BridgeDeposit { .. } | Tx::BridgeWithdraw { .. } | Tx::BridgeRelease { .. } | Tx::BridgeForcedExit { .. } | Tx::HtlcCreate { .. } | Tx::HtlcClaim { .. } | Tx::HtlcRefund { .. } | Tx::PoolCreate { .. } | Tx::PoolAdd { .. } | Tx::PoolRemove { .. } | Tx::PoolSwap { .. } | Tx::PoolLock { .. } | Tx::TokenLaunch { .. } | Tx::CurveCreate { .. } | Tx::CurveBuy { .. } | Tx::CurveSell { .. } | Tx::VaultLock { .. } | Tx::VaultClaim { .. } | Tx::VaultExit { .. } => {
                 Some(hash("veylon.transparent.leaf.v1", &[&self.hash()]))
             }
             _ => None,

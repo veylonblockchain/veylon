@@ -12,8 +12,9 @@
 //! * NO SHARE EXPIRES UNPAID: a share that has never been in a paid window stays in the next one, whatever
 //!   its age (the "share bank"). A small miner never loses work to bad luck.
 //! * The share of the block is added to the miner's balance (`owed`). The coinbase pays at most
-//!   `payee_slots` (15) balances plus the finder: the oldest balances that reached the minimum payout first
-//!   (`min_payout_bps` of `R`), then the largest. The coinbase always pays exactly `R`, never burns coins.
+//!   `payee_slots` (15) balances plus the finder. One seat is the weak miner who has waited longest
+//!   under the minimum (`min_payout_bps` of `R`). The other seats are the oldest balances that reached
+//!   that minimum, then the largest. The coinbase always pays exactly `R`, never burns coins.
 //! * One coinbase can hold 16 outputs (consensus), so a block can pay 15 balances; the average payout is
 //!   therefore at least `R / 15`. A smaller minimum cannot be kept without changing consensus.
 //! * Balances are claims on FUTURE blocks of this pool. The ledger never holds coins. The most a member
@@ -302,8 +303,11 @@ impl Ledger {
         }
     }
 
-    /// Who is paid in this coinbase (always exactly `reward`): balances that reached the minimum, oldest first,
-    /// then the largest ones; what the queue cannot take in 15 outputs goes to the finder as an advance.
+    /// Who is paid in this coinbase (always exactly `reward`). One seat is kept for the weak miner who
+    /// has been waiting longest with a balance under the minimum, so a small machine is paid from the
+    /// next blocks instead of saving up for weeks. The other seats go to balances that reached the
+    /// minimum, oldest first, then the largest remaining. What 15 outputs cannot carry goes to the finder.
+    /// A weak seat pays only what that miner already earned. Splitting into many names does not earn more.
     fn plan_payouts(&self, reward: u64, finder: &str) -> Vec<(String, u64)> {
         let theta = (reward as u128 * self.params.min_payout_bps as u128 / 10_000) as i64;
         let mut eligible: Vec<(u64, String)> = vec![];
@@ -320,7 +324,15 @@ impl Ledger {
         }
         eligible.sort(); // oldest first, then address
         small.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); // largest first
-        let order = eligible.into_iter().map(|x| x.1).chain(small.into_iter().map(|x| x.1));
+        let weak = small
+            .iter()
+            .map(|(_, a)| {
+                let since = self.balances[a].since;
+                (since, a.clone())
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, a)| a);
+        let order = weak.clone().into_iter().chain(eligible.into_iter().map(|x| x.1).filter(|a| Some(a) != weak.as_ref())).chain(small.into_iter().map(|x| x.1).filter(|a| Some(a) != weak.as_ref()));
 
         // the finder is ALWAYS in his own coinbase (a miner can check that the block pays him): his bonus is
         // reserved first, the queue takes the rest, and what the queue cannot take also goes to the finder
@@ -517,6 +529,16 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_weak_miner_is_paid_from_the_next_block() {
+        let mut l = Ledger::new(LedgerParams::default()).unwrap();
+        l.add_share("weak", 1_000).unwrap();
+        l.add_share("whale", D * 20).unwrap();
+        let out = l.on_block(R, D, "whale").unwrap();
+        check_block(&out);
+        assert!(out.iter().any(|x| x.0 == "weak" && x.1 > 0), "the weak miner is in this block: {out:?}");
+    }
+
+    #[test]
     fn a_share_never_expires_unpaid() {
         let mut l = Ledger::new(LedgerParams::default()).unwrap();
         l.add_share("small", 1_000).unwrap();
@@ -566,7 +588,7 @@ mod tests {
         let r = run_pool(&hs, 3.0, 9, LedgerParams::default());
         let h = r.first_paid_h[0];
         println!("100 H/s miner in a 1000-miner pool: first payout after {:.1} h; {} blocks in {} h; max outputs {}", h, r.blocks, r.hours, r.max_outputs);
-        assert!(h.is_finite() && h < 36.0, "first payout of the 100 H/s miner: {h} h");
+        assert!(h.is_finite() && h < 1.0, "first payout of the 100 H/s miner: {h} h");
         assert!(r.max_outputs <= 16);
     }
 

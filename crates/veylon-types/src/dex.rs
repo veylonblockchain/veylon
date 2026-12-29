@@ -45,6 +45,39 @@ pub const DEX_LAUNCH_TESTNET_HEIGHT: u64 = 1200;
 /// A lock may end at most this many blocks ahead (about 16 years at 10 s blocks).
 pub const DEX_LOCK_MAX_AHEAD: u64 = 50_000_000;
 
+/// Launchpad curve. Test chains only. Mainnet is refused in `curve_active`.
+/// These numbers are the lab parameters, not a mainnet rule.
+pub const CURVE_CHAINS: &[(&str, u64)] = &[("veylon-devnet-flex", 0)];
+/// Same 0.30 % as a pool. It stays inside the price. It is not a second charge and it is not burned.
+pub const CURVE_FEE_BPS: u128 = DEX_FEE_BPS;
+/// Virtual VEY the price formula starts with, so the first price is not zero.
+/// Not coins anyone deposited, and not liquidity a sale can withdraw.
+pub const CURVE_VIRTUAL_VEY: u64 = 5 * crate::UNIT;
+/// VEY the creator pays at creation. It is the first real reserve, not a fee that is burned.
+/// Lab parameter, not a dollar price and not a mainnet rule.
+pub const CURVE_SEED_VEY: u64 = crate::UNIT;
+/// Share of the supply the creator keeps, in parts per 10_000. The rest sits on the curve.
+pub const CURVE_CREATOR_BPS: u64 = 2_000;
+/// Real VEY paid into the curve that opens the locked pool. Lab parameter, not the mainnet figure.
+pub const CURVE_GRADUATE_VEY: u64 = 10 * crate::UNIT;
+/// First blocks after creation: one buyer cannot hold more than `CURVE_SNIPER_BPS` of the supply.
+pub const CURVE_SNIPER_BLOCKS: u64 = 6;
+pub const CURVE_SNIPER_BPS: u64 = 200;
+/// Public trades kept per token for the chart. Older ones drop. The page says so.
+pub const DEX_TICK_KEEP: usize = 4_096;
+
+pub fn curve_active(chain_id: &str, height: u64) -> bool {
+    if chain_id.contains("mainnet") {
+        return false;
+    }
+    CURVE_CHAINS.iter().find(|(c, _)| *c == chain_id).is_some_and(|(_, h)| height >= *h)
+}
+
+/// Account that holds a curve's unsold tokens. No key maps here.
+pub fn dex_curve_account(token: &H256) -> H256 {
+    hash("veylon.dex.curve.v1", &[token])
+}
+
 pub fn dex_launch_active(chain_id: &str, height: u64) -> bool {
     dex_active(chain_id, height) && DEX_LAUNCH_CHAINS.iter().find(|(c, _)| *c == chain_id).is_some_and(|(_, h)| *h != u64::MAX && height >= *h)
 }
@@ -130,10 +163,84 @@ pub struct Quote {
 }
 
 pub fn quote(pool: &Pool, vey_in: bool, amount_in: u64) -> Quote {
-    let (rin, rout) = if vey_in { (pool.reserve_vey, pool.reserve_tok) } else { (pool.reserve_tok, pool.reserve_vey) };
+    quote_reserves(if vey_in { pool.reserve_vey } else { pool.reserve_tok }, if vey_in { pool.reserve_tok } else { pool.reserve_vey }, amount_in, DEX_FEE_BPS)
+}
+
+/// Same shape as a pool quote, for the launchpad curve (virtual reserves).
+pub fn curve_quote(reserve_in: u64, reserve_out: u64, amount_in: u64) -> Quote {
+    quote_reserves(reserve_in, reserve_out, amount_in, CURVE_FEE_BPS)
+}
+
+fn quote_reserves(rin: u64, rout: u64, amount_in: u64, fee_bps: u128) -> Quote {
     let out = swap_out(amount_in, rin, rout);
-    // spot price out per in = rout/rin; execution price = out/amount_in
     let ideal = if rin == 0 { 0 } else { (amount_in as u128 * rout as u128 / rin as u128) as u64 };
     let impact = if ideal == 0 || out >= ideal { 0 } else { ((ideal - out) as u128 * 10_000 / ideal as u128) as u64 };
-    Quote { amount_in, amount_out: out, fee_paid: (amount_in as u128 * DEX_FEE_BPS / 10_000) as u64, impact_bps: impact }
+    Quote { amount_in, amount_out: out, fee_paid: (amount_in as u128 * fee_bps / 10_000) as u64, impact_bps: impact }
+}
+
+/// One public trade. No account, no name. Used for candles and the trade list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DexTick {
+    pub height: u64,
+    pub time_ms: u64,
+    pub vey: u64,
+    pub tok: u64,
+    pub buy: bool,
+    pub reserve_vey: u64,
+    pub reserve_tok: u64,
+    /// A trade on the launch curve, where `reserve_vey` is the real reserve and not the priced one.
+    /// Left out when false, so pool trades keep their old bytes in snapshots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub curve: bool,
+}
+
+/// Tokens that go into the pool at graduation: as many as keep the price the curve had reached.
+/// The rest stays in the keyless curve account, where nobody can take it.
+pub fn curve_pool_tokens(real_vey: u64, virtual_vey: u64, tokens_left: u64) -> u64 {
+    if virtual_vey == 0 || real_vey > virtual_vey {
+        return tokens_left;
+    }
+    (tokens_left as u128 * real_vey as u128 / virtual_vey as u128) as u64
+}
+
+/// A launchpad curve of one token against VEY. External coins are not a reserve here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Curve {
+    #[serde(with = "h256")]
+    pub token: H256,
+    pub virtual_vey: u64,
+    pub virtual_tok: u64,
+    pub real_vey: u64,
+    pub tokens_left: u64,
+    pub created_height: u64,
+    #[serde(with = "h256")]
+    pub creator: H256,
+    pub supply: u64,
+    pub graduated: bool,
+    #[serde(with = "h256")]
+    pub logo_hash: H256,
+    /// Share the creator chose at launch, in parts per 10_000. Stays at that number after they trade.
+    #[serde(default)]
+    pub creator_bps: u64,
+    /// When true, the first blocks cap one wallet. Chosen at creation. Off means no such cap.
+    #[serde(default)]
+    pub sniper: bool,
+    /// One trade may move at most this many parts per 10_000. 0 means no extra limit.
+    #[serde(default)]
+    pub max_trade_bps: u64,
+}
+
+/// Holder facts the page may show. Percentages of supply, or of pool shares for the lock.
+/// No account id is in here.
+#[derive(Clone, Debug)]
+pub struct PublicShares {
+    pub largest_bps: Option<u64>,
+    pub top5_bps: Option<u64>,
+    pub top10_bps: Option<u64>,
+    pub creator_bps: Option<u64>,
+    pub locked_lp_bps: Option<u64>,
+    pub pool_bps: u64,
+    pub curve_bps: u64,
+    pub burned_bps: Option<u64>,
+    pub ledger_matches_supply: bool,
 }

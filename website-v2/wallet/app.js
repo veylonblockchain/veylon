@@ -4,9 +4,10 @@ import init, {WebWallet, set_network, domain_quote_for, domain_rules, token_crea
 import {b64, unb64, saveState, loadState, dropState} from './store.js';
 import {initNames, refreshName, recipient, rememberPaid, clearCheck, resolveName, review, asName} from './handles.js';
 import {initBook, addRecent, sendAnim} from './book.js';
-import {initSession, sessionOpened, lockNow, openTab} from './session.js';
-import {initDex, dexEnter, dexAfterSync} from './dex.js';
-import {initL2, l2Enter, l2AfterSync} from './l2.js';
+import {initSession, sessionOpened, lockNow, openTab, dropRequest} from './session.js';
+import {initDex, dexEnter, dexAfterSync} from './dex.js?v=live2';
+import {initL2, l2Enter, l2AfterSync} from './l2.js?v=names2';
+import {initStake, stakeEnter, stakeAfterSync} from './stake.js';
 import {initLaunch, launchEnter, launchAfterSync} from './launch.js';
 import {receivedCard} from './received.js';
 import {initFiles, filesEnter, filesAfterSync} from './files.js';
@@ -273,7 +274,23 @@ async function syncNode() {
     }
     if (DEV) { if (GEN.chain_id !== (await veyCfg()).testnet.chain_id) throw new Error('Connected node is not the Veylon testnet (' + GEN.chain_id + ').'); }
     else if (VEY.testchain ? !/devnet|testnet|local/.test(GEN.chain_id) : GEN.chain_id !== 'veylon-mainnet') throw new Error('Connected node is not Veylon mainnet (' + GEN.chain_id + ').');
-    if (Number(W.synced_height()) === 0) { try { W.ingest_genesis(JSON.stringify(GEN)); } catch (e) { if (!String(e).includes('already')) throw e; } }
+    // A test chain can be started again from nothing, with a new genesis or the same one. What was read from the old one is
+    // not on the new one, so it is read anew; the first block tells them apart.
+    if (GEN.chain_id !== 'veylon-mainnet') {
+      const first = await veyApi('/api/block/1').catch(() => null);
+      if (first && first.hash) {
+        const seen = 'vey_first_' + GEN.chain_id + '_' + W.address().slice(-16);
+        if (Number(W.synced_height()) > 0 && localStorage.getItem(seen) !== first.hash) W.reset_state();
+        localStorage.setItem(seen, first.hash);
+      }
+    }
+    if (Number(W.synced_height()) === 0 || GEN.chain_id !== 'veylon-mainnet') {
+      try { W.ingest_genesis(JSON.stringify(GEN)); }
+      catch (e) {
+        if (String(e).includes('different genesis')) { W.reset_state(); W.ingest_genesis(JSON.stringify(GEN)); }
+        else if (!String(e).includes('already')) throw e;
+      }
+    }
     // Pages are fetched one after the other, but the slow part (finding the wallet's own coins, about 1 ms per output) runs in
     // background workers while the next pages are fetched; the main wallet then only does the cheap part, strictly in order.
     const inflight = [];
@@ -399,24 +416,43 @@ function countTo(to) {
   };
   step(start);
 }
+// What a payment of ours takes out (amount and fee) while the chain has not confirmed it. The coins it uses are locked as a
+// whole until then, so without this the balance would read as if everything was gone.
+const leavingKey = () => 'vey.leaving.' + W.address().slice(-16);
+function leaving(v) {
+  localStorage.setItem(leavingKey(), String(BigInt(localStorage.getItem(leavingKey()) || 0) + v));
+  if (PEAK !== null) PEAK -= v; // money received later is announced again
+}
+function held() {
+  const b = JSON.parse(W.balance()), pend = toBase(b.pending);
+  if (!pend) localStorage.removeItem(leavingKey());
+  const out = BigInt(localStorage.getItem(leavingKey()) || 0);
+  return {priv: BigInt(b.spendable_base), pend, out, back: pend > out ? pend - out : 0n};
+}
 function balanceUi() {
-  const b = JSON.parse(W.balance()), priv = BigInt(b.spendable_base), total = priv + (PUB || 0n);
+  const {priv, pend, out, back} = held(), total = priv + back + (PUB || 0n);
   const hidden = localStorage.getItem(HIDE) === '1';
   $('m-hide').textContent = hidden ? 'Show amount' : 'Hide amount';
   $('m-parts').classList.toggle('hidden', hidden || !PUB);
-  $('m-priv').textContent = amountText(priv); $('m-pub').textContent = amountText(PUB || 0n);
+  $('m-priv').textContent = amountText(priv + back); $('m-pub').textContent = amountText(PUB || 0n);
   if (PUB !== null) {
-    const owned = total + toBase(b.pending);
     if (PEAK !== null && total > PEAK) {
       $('m-gain').textContent = '+' + amountText(total - PEAK) + ' VEY'; $('m-gain').style.opacity = 1;
       clearTimeout(gainOff); gainOff = setTimeout(() => { $('m-gain').style.opacity = 0; }, 8000);
       if (!document.hidden) receivedCard(amountText(total - PEAK), hidden); else late += total - PEAK; // shown when the page comes back
     }
-    if (PEAK === null || owned > PEAK) PEAK = owned;
+    if (PEAK === null || total > PEAK) PEAK = total;
   }
   if (hidden) { cancelAnimationFrame(anim); SHOWN = null; $('m-gain').textContent = ''; $('m-bal').innerHTML = '<b>&bull;&bull;&bull;&bull;&bull;&bull;</b><em>VEY</em>'; }
   else countTo(total);
-  $('m-pend').textContent = b.pending !== '0 VEY' && !hidden ? 'Awaiting confirmation: ' + b.pending + ' (change returns after 3 confirmations)' : '';
+  $('m-pend').textContent = pend && !hidden ? (out ? 'Sending ' + amountText(out) + ' VEY (with the fee). ' : 'Confirming. ') + 'The rest can be spent again in a few seconds.' : '';
+}
+// The wallet's own trade is about to change the balance: count "coins received" from here, so the
+// proceeds of a sale are announced in full and not only what exceeds an older, higher balance.
+function rebaseBalance() {
+  if (!W || PUB === null) return;
+  const h = held();
+  PEAK = h.priv + h.back + PUB;
 }
 async function publicBalance() {
   const w = W; if (!w) return;
@@ -440,9 +476,31 @@ function render() {
   const ad = W.address(); $('r-addr').textContent = ad; $('r-short').textContent = ad.slice(0, 20) + '…' + ad.slice(-12); $('r-acc').textContent = W.account_id();
   coinUi();
   dexAfterSync();
+  stakeAfterSync();
   l2AfterSync();
   launchAfterSync(); filesAfterSync();
   purseAfterSync();
+  notesUi();
+}
+// Payments that came with a private note (a shop's order number, for example). The note is the sender's text.
+function notesUi() {
+  const after = $('rq-box') || $('h-box'); if (!after) return;
+  const own = new Set(['change', 'merge', 'coinbase']);
+  const list = JSON.parse(W.notes()).filter(n => n.memo && n.memo.trim() && !own.has(n.memo)).sort((a, b) => b.height - a.height).slice(0, 10);
+  let box = $('rx-memos');
+  if (!list.length) return void box?.remove();
+  if (!box) {
+    box = document.createElement('details'); box.id = 'rx-memos'; box.className = 'card'; box.style.cssText = 'padding:14px;margin-bottom:14px';
+    const s = document.createElement('summary'), b = document.createElement('b'); b.textContent = 'Payments received with a note'; s.append(b);
+    box.append(s, document.createElement('ul'));
+    after.insertAdjacentElement('afterend', box);
+  }
+  const ul = box.querySelector('ul'), hidden = localStorage.getItem(HIDE) === '1';
+  ul.textContent = '';
+  for (const n of list) {
+    const li = document.createElement('li'), b = document.createElement('b'); li.className = 'small'; li.style.wordBreak = 'break-word';
+    b.textContent = (hidden ? '••••' : '+' + String(n.value).replace(/\s*VEY$/i, '')) + ' VEY'; li.append(b, ' · ' + n.memo + ' · block ' + n.height); ul.append(li);
+  }
 }
 // ---------- small coins ----------
 // The payment proof takes at most 4 coins (16 from block 58 000). A mining wallet holds thousands of small rewards, so it can
@@ -506,7 +564,7 @@ async function sendTreasury() {
     const tx = W.build_unshield_to(TREASURY_MAINNET, amount, fee);
     let r;
     try { r = await veyPost('/api/submit', tx); } catch (e) { W.clear_pending(); throw e; }
-    await persist(); render();
+    leaving(amount + fee); await persist(); render();
     err('tr-ok', 'Sent ' + fromBase(amount) + ' VEY to the Treasury. Transaction ' + r.tx_hash.slice(0, 16) + '... is waiting for a block.');
     $('tr-amt').value = ''; trMax = false; msg('');
   } catch (e) { err('tr-err', e.message || String(e)); }
@@ -536,7 +594,10 @@ function swCancel() {
   swWait.clear();
 }
 const netName = () => DEV ? 'testnet' : VEY.testchain ? 'devnet' : 'mainnet';
+let signing = 0;
 async function signMerge(to, amount, fee, memo) {
+  signing++;
+  if (syncP) { try { await syncP; } catch (_) {} } // sign on a coin list that no longer changes
   const h = String(W.synced_height());
   try {
     const r = await swCall({network: netName(), addr: W.address(), seed: W.seed(), state: W.export_state(), to, amount, fee, memo: memo || ''});
@@ -545,7 +606,7 @@ async function signMerge(to, amount, fee, memo) {
   } catch (e) {
     if (String(W.synced_height()) !== h || (e && e.message === 'cancelled')) throw e;
     return {tx: W.build_send(to, amount, fee, memo || ''), state: null}; // fallback: sign on the page
-  }
+  } finally { signing--; }
 }
 // Merge small coins into bigger ones (self-payments, normal fee each). Stops when one payment can already move
 // `need` (base units), when at most `keep` free coins are left, or when new coins arrive as fast as they are merged.
@@ -616,6 +677,21 @@ async function autoTidy() {
   } finally { tidyBusy = false; }
 }
 function startAutoTidy() { setInterval(() => { autoTidy().catch(() => {}); }, TIDY_EVERY_MS); }
+// The balance follows the chain by itself, so a payment shows up without pressing Refresh. Nothing is read while the wallet
+// signs, sends or merges, so a signature never has its coin list change under it.
+const LIVE_EVERY_MS = 5000;
+let peeking = false;
+const busyNow = () => !W || syncing || signing || tidyBusy || combining || flushing || document.hidden
+  || $('v-main').classList.contains('hidden') || $('s-go').disabled;
+async function live() {
+  if (peeking || busyNow()) return;
+  peeking = true;
+  try {
+    const height = Number((await veyApi('/api/status')).height);
+    if (!busyNow() && height > Number(W.synced_height())) await sync();
+  } catch (_) {} // the next turn tries again; a node that is gone is reported by the next action
+  finally { peeking = false; }
+}
 async function combine() {
   if (outboxBusy('s-err') || combining) return; combining = true;
   const btn = $('s-comb'), msg = t => $('s-comb-msg').textContent = t;
@@ -657,7 +733,7 @@ async function coins() {
      <p><a class="btn sec" href="mine.html">Mine on this phone (light miner)</a></p>
      <p class="small mut">Works only while the page is open and the screen is on. Slow next to a computer; no promise of any reward.</p>
      <p class="adv small mut">Mining payouts are shielded notes to the node wallet (<code>wallet.key</code> in the node folder). You can import that key here with "Restore" to see mined coins in this wallet.</p>`;
-  const fb = $('fc-go'); if (fb) fb.onclick = async () => { try { const r = await veyPost('/api/faucet', {address: W.address()}); $('fc-msg').textContent = 'Sent: tx ' + r.tx_hash; } catch (e) { $('fc-msg').textContent = e.message; } };
+  const fb = $('fc-go'); if (fb) fb.onclick = async () => { fb.disabled = true; try { await veyPost('/api/faucet', {address: W.address()}); $('fc-msg').textContent = 'Test coins are on the way. They show in your balance after the next block.'; } catch (e) { $('fc-msg').textContent = e.message; } finally { fb.disabled = false; } };
 }
 // Test wallet only: ask the testnet faucet, then keep syncing until the coins show up.
 async function devCoins(s) {
@@ -773,16 +849,16 @@ async function send() {
       } else {
         if (!APP || !netError(e)) throw e;
         OUT = {tx, to, amt, fee, memo: $('s-memo').value || '', payee: who.payee ? who.payee.name : '', at: Date.now()};
-        await persist(); await saveOutbox(); render(); renderOutbox();
+        leaving(toBase(amt) + toBase(fee)); await persist(); await saveOutbox(); render(); renderOutbox();
         rememberPaid(who.payee); addRecent(typed); clearCheck();
-        $('s-to').value = ''; $('s-amt').value = '';
+        $('s-to').value = ''; $('s-amt').value = ''; dropRequest();
         sendBar(null); return err('s-ok', 'Signed and saved on this device. It is sent when you are back online (see Home).');
       }
     }
-    await persist(); render(); sendBar(90, 'Waiting for a block');
+    leaving(toBase(amt) + toBase(fee)); await persist(); render(); sendBar(90, 'Waiting for a block');
     rememberPaid(who.payee); addRecent(typed); clearCheck();
     err('s-ok', 'Sent' + (who.payee ? ' to ' + who.payee.name : '') + '. Transaction ' + r.tx_hash.slice(0, 16) + '... is waiting for a block.');
-    $('s-to').value = ''; $('s-amt').value = ''; maxMode = false;
+    $('s-to').value = ''; $('s-amt').value = ''; maxMode = false; dropRequest();
     waitTx(r.tx_hash);
   } catch (e) { sendBar(null); err('s-err', 'Not sent: ' + (APP && netError(e) && /^vey1@|\.vey$/i.test(typed) ? 'you are offline, and a name must be checked online. Paste the full address instead.' : e.message || e)); W.clear_pending(); clearCheck(); }
   finally { $('s-go').disabled = false; if ($('s-go').textContent.endsWith('...')) $('s-go').textContent = 'Send'; }
@@ -800,9 +876,10 @@ async function tokens() {
     $('tk-list').innerHTML = mine.length ? '<table><tr><th>Token</th><th>Balance (base units)</th></tr>' + mine.map(([id, sym, v]) => `<tr><td><b>${veyEsc(sym || '?')}</b> <span class="adv small k" style="word-break:break-all">${veyEsc(id)}</span></td><td>${veyEsc(v)}</td></tr>`).join('') + '</table>' : 'No tokens yet. Create one below.';
   } catch (e) { $('tk-list').textContent = 'Cannot load tokens: ' + e.message; }
 }
-async function submitBuilt(build, okId, errId, label) {
+// true once the node has the transaction; onDone runs when it is in a block
+async function submitBuilt(build, okId, errId, label, onDone) {
   err(errId); err(okId);
-  if (outboxBusy(errId)) return;
+  if (outboxBusy(errId)) return false;
   try {
     await sync();
     await new Promise(r => setTimeout(r, 30));
@@ -810,8 +887,9 @@ async function submitBuilt(build, okId, errId, label) {
     const r = await veyPost('/api/submit', tx);
     await persist(); render();
     err(okId, label + ' submitted: transaction ' + r.tx_hash.slice(0, 16) + '... It appears after the next block.');
-    (async () => { for (let i = 0; i < 120; i++) { await new Promise(z => setTimeout(z, 5000)); try { const t = await veyApi('/api/tx/' + r.tx_hash); if (t.status === 'committed') { err(okId, `${label} confirmed in block ${t.height}.`); tokens(); sync(); return; } } catch (_) {} } })();
-  } catch (e) { W.clear_pending(); err(errId, label + ' failed: ' + (e.message || e)); }
+    (async () => { for (let i = 0; i < 120; i++) { await new Promise(z => setTimeout(z, 5000)); try { const t = await veyApi('/api/tx/' + r.tx_hash); if (t.status === 'committed') { const done = `${label} confirmed in block ${t.height}.`; err(okId, done); tokens(); sync(); if (onDone) onDone(done); return; } } catch (_) {} } })();
+    return true;
+  } catch (e) { W.clear_pending(); err(errId, label + ' failed: ' + (e.message || e)); return false; }
 }
 async function forgeCreate() {
   const sym = $('f-sym').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), name = $('f-name').value.trim();
@@ -883,7 +961,7 @@ async function domCheck() {
   err('d-err'); err('d-ok'); err('d-warn'); DOM = null; $('d-go').disabled = true; $('d-before').classList.add('hidden');
   if (flex) domIntro();
   const path = name.toLowerCase().replace(/\.vey$/, ''), sub = path.includes('.');
-  $('d-sub').classList.add('hidden'); $('d-rm').classList.add('hidden'); $('d-dur').classList.toggle('hidden', sub);
+  $('d-sub').classList.add('hidden'); $('d-rm').classList.add('hidden'); $('d-rm').disabled = false; $('d-dur').classList.toggle('hidden', sub);
   if (!name) { $('d-res').classList.add('hidden'); $('d-go').textContent = 'Register'; return; }
   if (sub) return domSubCheck(path, seq);
   let q; try { q = domQuoteLocal(name, terms); } catch (e) { $('d-res').classList.add('hidden'); return err('d-err', e.message); }
@@ -916,6 +994,7 @@ async function domCheck() {
       return;
     }
     if (rec) { $('d-owner').innerHTML = (mine ? 'Yours' : 'Expired') + ` · ${domExp(rec)}`; $('d-owner').classList.remove('hidden'); }
+    if (mine) domPayHint(seq);
     if (mine && domNever(rec)) { $('d-state').textContent = 'Yours forever'; $('d-state').className = 'pill ok'; return; }
     $('d-state').textContent = mine ? 'Yours (renew)' : 'Available'; $('d-state').className = 'pill ok';
     DOM = {label: q.label, terms, price: Number(q.price_base), available: true};
@@ -937,7 +1016,8 @@ function domTotal(priceBase, q) {
   const fee = domFeeBase(), price = Number(priceBase);
   $('d-b-name').textContent = fmtVey(price); $('d-b-fee').textContent = fmtVey(fee);
   $('d-b-total').textContent = fmtVey(price + fee);
-  const toT = Number(q && q.to_treasury_base) || 0, burned = Number(q && q.burned_base) || 0;
+  // the node's price answer says to_treasury and burned, the wallet's own quote adds _base
+  const toT = Number(q && (q.to_treasury ?? q.to_treasury_base)) || 0, burned = Number(q && (q.burned ?? q.burned_base)) || 0;
   $('d-b-money').innerHTML = toT > 0
     ? `<b>${fmtVey(toT)}</b> goes whole to the <b>Genesis Treasury</b>: a public address with no private key. Nothing is burned.`
     : burned > 0
@@ -977,6 +1057,17 @@ async function domBefore(seq, q, terms, renewing, p) {
   $('d-b-until').textContent = new Date(Date.now() + (end - Number(s.height)) * blockSec * 1000).toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'}) + ' (block ' + end.toLocaleString('en-US') + ')';
   $('d-before').classList.remove('hidden');
 }
+// A .vey name pays its owner's short name, so an owner without one cannot be paid on it yet.
+async function domPayHint(seq) {
+  try {
+    const [a, s] = await Promise.all([veyApi('/api/account/' + W.account_id()), veyApi('/api/status')]);
+    if (seq === domSeq && !a.handle && s.handles && s.handles.enabled && !$('d-warn').textContent)
+      err('d-warn', 'Nobody can pay this name yet, because your wallet has no short name. Get one on the Receive tab, it is free.');
+  } catch (_) {}
+}
+// After a confirmed name payment, show what is true now. Without this the screen still offers "Register"
+// and a second press pays again.
+const domRecheck = typed => msg => { if ($('d-name').value === typed) { domCheck(); err('d-ok', msg); } };
 // Names under a name (pay.alice.vey): no name price, only the network fee (QIP-0027)
 const domLabelOk = p => /^[a-z0-9-]{1,100}$/.test(p) && !p.startsWith('-') && !p.endsWith('-') && p.slice(2, 4) !== '--';
 function domTarget(text) {
@@ -1015,9 +1106,10 @@ async function domSubCheck(path, seq) {
     }
   } catch (e) { if (seq === domSeq) { $('d-state').textContent = 'unknown'; err('d-err', 'Cannot check the name: ' + (e.message || e)); } }
 }
-// Names are paid from the public balance. Coins that are still private (mined or received) are moved
-// there first, only after the owner says yes, because the moved amount becomes visible.
-async function domFunds(need) {
+// Some things are paid from the public balance (names, offline purses). Coins that are still private
+// (mined or received) are moved there first, only after the owner says yes, because the moved amount
+// becomes visible.
+async function domFunds(need, why = 'Names are paid from your public balance.', say = t => err('d-ok', t)) {
   let a = await veyApi('/api/account/' + W.account_id());
   const have = Number(a.available || 0);
   if (have >= need) return a;
@@ -1029,18 +1121,18 @@ async function domFunds(need) {
     const b = JSON.parse(W.balance());
     free = Number(b.spendable_base);
     if (free >= move + MINFEE || b.pending === '0 VEY') break;
-    err('d-ok', 'Your coins are still being confirmed, waiting...');
+    say('Your coins are still being confirmed, waiting...');
     await new Promise(z => setTimeout(z, 5000));
   }
-  err('d-ok');
+  say('');
   if (free < move + MINFEE) throw new Error(`needs ${fmtVey(need)}; your public balance is ${fmtVey(have)} and your private balance cannot cover the rest. If you just received coins, try again after a few blocks.`);
   const amount = Math.min(move + spare, free - MINFEE);
-  if (!confirm(`Names are paid from your public balance.\n\nMove ${fmtVey(amount)} there from your private balance first (network fee ${fmtVey(MINFEE)})? The moved amount becomes visible to everyone.`)) throw new Error('you did not confirm the move, nothing was paid');
+  if (!confirm(`${why}\n\nMove ${fmtVey(amount)} there from your private balance first (network fee ${fmtVey(MINFEE)})? The moved amount becomes visible to everyone.`)) throw new Error('you did not confirm the move, nothing was paid');
   try {
     await veyPost('/api/submit', W.build_unshield(BigInt(amount), BigInt(MINFEE)));
     await persist(); render();
   } catch (e) { W.clear_pending(); throw e; }
-  err('d-ok', 'Moving ' + fmtVey(amount) + ' to your public balance. The payment follows after the next block.');
+  say('Moving ' + fmtVey(amount) + ' to your public balance. It continues by itself after the next block.');
   for (let i = 0; i < 120; i++) {
     await new Promise(z => setTimeout(z, 5000));
     a = await veyApi('/api/account/' + W.account_id());
@@ -1055,12 +1147,14 @@ async function domSubSend(remove) {
   const fee = ($('d-fee').value || '').trim() || String(MINFEE / 1e9);
   if (remove && !confirm('Remove ' + d.path + '.vey and every name under it?')) return;
   $('d-go').disabled = true; $('d-rm').disabled = true;
+  const typed = $('d-name').value;
+  let sent = false;
   try {
     const target = remove ? '' : domTarget($('d-target').value);
     const a = await domFunds(Math.round(Number(fee) * 1e9));
-    await submitBuilt(() => W.build_domain_sub(d.parent, d.label, target, fee, BigInt(a.nonce || 0)), 'd-ok', 'd-err', (remove ? 'Removal of ' : '') + d.path + '.vey');
+    sent = await submitBuilt(() => W.build_domain_sub(d.parent, d.label, target, fee, BigInt(a.nonce || 0)), 'd-ok', 'd-err', (remove ? 'Removal of ' : '') + d.path + '.vey', domRecheck(typed));
   } catch (e) { err('d-err', 'Not sent: ' + (e.message || e)); }
-  finally { $('d-go').disabled = false; $('d-rm').disabled = false; }
+  finally { $('d-go').disabled = sent; $('d-rm').disabled = sent; }
 }
 async function domRegister() {
   if (!DOM) return;
@@ -1068,12 +1162,14 @@ async function domRegister() {
   err('d-err'); err('d-ok');
   const fee = ($('d-fee').value || '').trim() || String(MINFEE / 1e9), d = DOM;
   $('d-go').disabled = true;
+  const typed = $('d-name').value;
+  let sent = false;
   try {
     const a = await domFunds(d.price + Math.round(Number(fee) * 1e9));
     const nonce = BigInt(a.nonce || 0);
-    await submitBuilt(() => W.build_domain_register(d.label, d.terms, fee, nonce, nextHeight()), 'd-ok', 'd-err', d.label + '.vey');
+    sent = await submitBuilt(() => W.build_domain_register(d.label, d.terms, fee, nonce, nextHeight()), 'd-ok', 'd-err', d.label + '.vey', domRecheck(typed));
   } catch (e) { err('d-err', 'Not registered: ' + (e.message || e)); }
-  finally { $('d-go').disabled = false; }
+  finally { $('d-go').disabled = sent; }
 }
 function domIntro() {
   const r = domRules();
@@ -1144,6 +1240,7 @@ function showTab(name) {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === name));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 't-' + name || (name === 'tokens' && p.id === 't-launch')));
   if (name === 'dex' && W) setTimeout(() => dexEnter(), 0);
+  if (name === 'stake' && W) setTimeout(() => stakeEnter(), 0);
   if (name === 'l2' && W) setTimeout(() => l2Enter(), 0);
   if (name === 'tokens' && W) setTimeout(() => launchEnter(), 0);
   if (name === 'files' && W) setTimeout(() => filesEnter(), 0);
@@ -1173,17 +1270,26 @@ function forget() {
 }
 async function main() {
   // a flaky first fetch (page just reloaded, service worker switching, slow link) must not look like a broken browser: retry twice
-  try { for (let i = 0; ; i++) { try { await init({module_or_path: new URL('./pkg/veylon_wasm_bg.wasm', import.meta.url)}); break; } catch (e) { if (i >= 2) throw e; await new Promise(r => setTimeout(r, 1200 * (i + 1))); } } }
+  try { for (let i = 0; ; i++) { try {
+    const wasmUrl = new URL('./pkg/veylon_wasm_bg.wasm', import.meta.url);
+    const wasmStop = new AbortController();
+    const wasmTimer = setTimeout(() => wasmStop.abort(), 20000);
+    const bytes = await (await fetch(wasmUrl, {cache: 'no-store', signal: wasmStop.signal})).arrayBuffer();
+    clearTimeout(wasmTimer);
+    await init(bytes);
+    break;
+  } catch (e) { if (i >= 2) throw e; await new Promise(r => setTimeout(r, 1200 * (i + 1))); } } }
   catch (e) { $('v-loading').innerHTML = '<h3>This browser cannot run the wallet engine</h3><p class="mut">WebAssembly failed to load: ' + veyEsc(e.message || e) + '</p>'; return; }
   set_network(DEV ? 'testnet' : VEY.testchain ? 'devnet' : 'mainnet');
-  if (VEY.testchain) document.querySelector('#v-main .pill').textContent = 'Local test chain \u00b7 no value';
+  if (VEY.testchain) { document.querySelector('#v-main .pill').textContent = 'Local test chain \u00b7 no value'; document.title = 'Veylon Blockchain Wallet (test chain)'; }
   initNames({wallet: () => W, chain: chainId, key: KEY, test: DEV || !!VEY.testchain, sync});
   initBook({key: KEY, test: DEV || !!VEY.testchain});
-  if ($('dx-token')) initDex({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE});
-  if ($('l2-send')) initL2({getWallet: () => W, api: veyApi, post: veyPost, esc: veyEsc});
-  if ($('f-pool')) initLaunch({chainId,getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, tokenFee: () => Number(token_create_fee(chainId())), submitBuilt, openTab});
+  if ($('t-dex')) initDex({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, endpoint: veyEndpoint, spending: rebaseBalance});
+  if ($('t-stake')) initStake({getWallet: () => W, api: veyApi, post: veyPost, sync, minFee: () => MINFEE, publicFunds: domFunds, spending: rebaseBalance});
+  if ($('l2-send')) initL2({getWallet: () => W, api: veyApi, post: veyPost, minFee: () => MINFEE, publicFunds: domFunds});
+  if ($('f-pool')) initLaunch({chainId,getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, tokenFee: () => Number(token_create_fee(chainId())), submitBuilt, openTab, publicFunds: domFunds});
   if ($('ff-go')) initFiles({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, endpoint: veyEndpoint});
-  if ($('pu-op-go')) initPurse({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, chain: chainId});
+  if ($('pu-op-go')) initPurse({getWallet: () => W, api: veyApi, post: veyPost, sync, esc: veyEsc, minFee: () => MINFEE, chain: chainId, publicFunds: domFunds});
   tabs(); balanceInit();
   initSession({isUnlocked: () => !!W, tab: showTab, lock: lockKeys});
   // a new node is picked up in place: reloading would ask for the password again
@@ -1213,7 +1319,7 @@ async function main() {
       else W = new WebWallet();
       const salt = crypto.getRandomValues(new Uint8Array(16)); AES = {key: await deriveKey(pw, salt), salt: b64(salt)};
       await persist(); $('c-pw').value = $('c-pw2').value = $('c-seed').value = '';
-      if (restoring) return openMain();
+      if (restoring) { restoring = false; return openMain(); }
       BK = await makeBackup(W.seed()); renderWords('bk-words', BK.words); $('bk-seed').textContent = BK.hex; $('bk-msg').textContent = ''; $('bk-ok').checked = false; $('bk-go').disabled = true; show('v-backup');
     } catch (e) { err('c-err', e.message || String(e)); }
   };
@@ -1249,6 +1355,7 @@ async function main() {
   $('st-resync').onclick = async () => { W.reset_state(); await sync(); };
   if ($('st-autotidy')) { $('st-autotidy').checked = tidyOn(); $('st-autotidy').onchange = e => { localStorage.setItem('vey_autotidy', e.target.checked ? '1' : '0'); if (!e.target.checked && $('s-auto')) $('s-auto').textContent = ''; }; }
   startAutoTidy();
+  setInterval(live, LIVE_EVERY_MS);
   const s = JSON.parse(localStorage.getItem(KEY) || 'null');
   if (!DEV && !s && localStorage.getItem(OLD_TESTNET_KEY)) $('legacy-hint').classList.remove('hidden');
   if (s) { $('u-addr').textContent = 'Address ' + s.addr.slice(0, 22) + '…' + s.addr.slice(-8); show('v-unlock'); } else show('v-welcome');

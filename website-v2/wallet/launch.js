@@ -126,9 +126,10 @@ async function launchOne() {
   if (x.t > supBase) return note('f-err', 'The pool cannot take more tokens than the total supply.', true);
   if (x.v < BigInt(DEX.min_pool_vey)) return note('f-err', `Put at least ${vey(DEX.min_pool_vey)} on the VEY side.`, true);
   if (!(x.days >= 0) || blocksFor(x.days) > Number(DEX.lock_max_ahead || 0)) return note('f-err', 'The lock is too long for this chain.', true);
-  if (x.v + fee > BigInt((ACC && ACC.available) || 0)) return note('f-err', `Not enough public VEY: the pool and the fee need ${vey(x.v + fee)}. Use Get coins, then the public balance.`, true);
   busy = true; $('f-go').disabled = true;
   try {
+    // private coins are moved to the public balance first (the owner is asked), never a dead end
+    await H.publicFunds(Number(x.v + fee), 'The pool and the launch fee are paid from your public balance.', t => note('f-ok', t));
     await H.sync();
     const acc = await H.api('/api/account/' + me());
     const st = await H.api('/api/status');
@@ -156,11 +157,11 @@ async function listIt() {
   if (v === null || t === null || v <= 0n || t <= 0n) return note('ln-err', 'Enter both amounts.', true);
   if (v < BigInt(DEX.min_pool_vey)) return note('ln-err', `Put at least ${vey(DEX.min_pool_vey)} on the VEY side.`, true);
   const mf = BigInt(H.minFee());
-  if (v + mf > BigInt((ACC && ACC.available) || 0)) return note('ln-err', 'Not enough public VEY for the pool and the network fee. Use Get coins, then the public balance.', true);
   const row = TOK.find(r => r[0] === PICK);
   if (!row || t > BigInt(row[2])) return note('ln-err', `Not enough ${d.symbol} in this public account.`, true);
   busy = true; $('ln-list-go').disabled = true;
   try {
+    await H.publicFunds(Number(v + mf), 'A pool holds VEY from your public balance.', t => note('ln-ok', t));
     await H.sync();
     const acc = await H.api('/api/account/' + me());
     const tx = W.build_pool_create(PICK, v.toString(), t.toString(), String(Number(mf) / 1e9), BigInt(acc.nonce || 0));

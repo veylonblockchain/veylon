@@ -629,6 +629,152 @@ fn b3_htlc_sha256_hash160_blake3_claim_and_timelocked_refund() {
     println!("METRICS B3 {}", serde_json::json!({"per_hashlock": timings, "refund_ms": ms_r, "refund_early_rejections": early_rejections, "fee_per_tx_veils": fee, "invariant_ok": true}));
 }
 
+/// The wallet's own lock commands (the ones the Buy screen signs) create, claim and refund on a mined chain.
+#[test]
+fn wallet_builders_lock_claim_and_refund() {
+    let mut t = T::new("veylon-devnet-htlc-wallet", pp_x(&relayers(10, 3), &relayers(40, 5)));
+    let alice = wallet_for(&t);
+    let bob = wallet_for(&t);
+    t.mine(&[]);
+    t.fund(&alice, 20 * UNIT);
+    let fee = t.fee();
+    let amount = 4 * UNIT;
+    let secret = [9u8; 32];
+    let n = t.nonce(&alice);
+    let refund_h = t.c.height() + 6;
+    let create = alice.build_htlc_create(bob.current_account_id(), amount, HashLock::Sha256, HashLock::Sha256.digest(&secret), refund_h, fee, n).unwrap();
+    let id = htlc_id(&t.c.genesis.chain_id, &alice.current_account_id(), n);
+    t.mine(&[create]);
+    assert_eq!(t.c.state.htlcs[&id].status, "locked");
+    assert_eq!(t.c.state.htlc_locked, amount);
+    let wrong = bob.build_htlc_claim(id, vec![1u8; 32], fee, t.nonce(&bob)).unwrap();
+    assert!(t.c.check_tx(&wrong, &[]).unwrap_err().contains("wrong preimage"));
+    let steal = alice.build_htlc_claim(id, secret.to_vec(), fee, t.nonce(&alice)).unwrap();
+    assert!(t.c.check_tx(&steal, &[]).is_err());
+    t.mine(&[bob.build_htlc_claim(id, secret.to_vec(), fee, t.nonce(&bob)).unwrap()]);
+    assert_eq!(t.c.state.htlcs[&id].status, "claimed");
+    assert_eq!(t.c.state.accounts[&bob.current_account_id()].available, amount - fee);
+    assert_eq!(t.c.state.htlc_locked, 0);
+
+    let n2 = t.nonce(&alice);
+    let back_h = t.c.height() + 3;
+    t.mine(&[alice.build_htlc_create(bob.current_account_id(), amount, HashLock::Sha256, HashLock::Sha256.digest(&[3u8; 32]), back_h, fee, n2).unwrap()]);
+    let id2 = htlc_id(&t.c.genesis.chain_id, &alice.current_account_id(), n2);
+    let early = alice.build_htlc_refund(id2, fee, t.nonce(&alice)).unwrap();
+    assert!(t.c.check_tx(&early, &[]).unwrap_err().contains("timelock"));
+    while t.c.height() + 1 < back_h {
+        t.mine(&[]);
+    }
+    let before = t.c.state.accounts[&alice.current_account_id()].available;
+    t.mine(&[alice.build_htlc_refund(id2, fee, t.nonce(&alice)).unwrap()]);
+    assert_eq!(t.c.height(), back_h);
+    assert_eq!(t.c.state.htlcs[&id2].status, "refunded");
+    assert_eq!(t.c.state.accounts[&alice.current_account_id()].available, before + amount - fee);
+    assert_eq!(t.c.state.htlc_locked, 0);
+    t.c.state.check_supply().unwrap();
+}
+
+/// Rules a Bitcoin-style SHA-256 lock must follow. This is not a Bitcoin node and it moves no BTC.
+struct ForeignLock {
+    from: String,
+    to: String,
+    amount: u64,
+    hash: Vec<u8>,
+    refund_at: u64,
+    revealed: Option<Vec<u8>>,
+    status: &'static str,
+}
+
+impl ForeignLock {
+    fn claim(&mut self, who: &str, preimage: &[u8], now: u64) -> Result<(), String> {
+        if self.status != "locked" {
+            return Err("not locked".into());
+        }
+        if who != self.to {
+            return Err("only the payee".into());
+        }
+        if now >= self.refund_at {
+            return Err("expired".into());
+        }
+        if HashLock::Sha256.digest(preimage) != self.hash {
+            return Err("wrong preimage".into());
+        }
+        self.revealed = Some(preimage.to_vec());
+        self.status = "claimed";
+        Ok(())
+    }
+    fn refund(&mut self, who: &str, now: u64) -> Result<(), String> {
+        if self.status != "locked" {
+            return Err("not locked".into());
+        }
+        if who != self.from {
+            return Err("only the payer".into());
+        }
+        if now < self.refund_at {
+            return Err("timelock".into());
+        }
+        self.status = "refunded";
+        Ok(())
+    }
+}
+
+/// Safe buy: the seller makes the secret and locks VEY first. The buyer locks the other coin
+/// second, with a shorter wait. The seller reveals the secret by taking that coin. Then the buyer
+/// takes the VEY. If the seller never takes the other coin, the secret stays hidden and both sides
+/// get their own coin back.
+#[test]
+fn safe_buy_seller_reveals_the_secret_by_taking_the_other_coin() {
+    let mut t = T::new("veylon-devnet-htlc-safe-buy", pp_x(&relayers(10, 3), &relayers(40, 5)));
+    let seller = wallet_for(&t);
+    let buyer = wallet_for(&t);
+    t.mine(&[]);
+    t.fund(&seller, 20 * UNIT);
+    let fee = t.fee();
+    let amount = 4 * UNIT;
+    let secret = [11u8; 32];
+    let hash = HashLock::Sha256.digest(&secret);
+    let n = t.nonce(&seller);
+    let vey_refund = t.c.height() + 8;
+    t.mine(&[seller.build_htlc_create(buyer.current_account_id(), amount, HashLock::Sha256, hash.clone(), vey_refund, fee, n).unwrap()]);
+    let id = htlc_id(&t.c.genesis.chain_id, &seller.current_account_id(), n);
+    // The buyer does not know the secret yet, so a guess does not open the VEY.
+    let guess = buyer.build_htlc_claim(id, vec![1u8; 32], fee, t.nonce(&buyer)).unwrap();
+    assert!(t.c.check_tx(&guess, &[]).unwrap_err().contains("wrong preimage"));
+
+    let mut other = ForeignLock { from: "buyer".into(), to: "seller".into(), amount: 100_000, hash: hash.clone(), refund_at: 4, revealed: None, status: "locked" };
+    assert!(other.claim("buyer", &secret, 1).is_err());
+    assert!(other.claim("seller", &[1u8; 32], 1).unwrap_err().contains("wrong preimage"));
+    other.claim("seller", &secret, 1).unwrap();
+    assert_eq!(other.status, "claimed");
+    assert_eq!(other.amount, 100_000);
+    let revealed = other.revealed.clone().unwrap();
+    t.mine(&[buyer.build_htlc_claim(id, revealed, fee, t.nonce(&buyer)).unwrap()]);
+    assert_eq!(t.c.state.htlcs[&id].status, "claimed");
+    assert_eq!(t.c.state.accounts[&buyer.current_account_id()].available, amount - fee);
+    assert_eq!(t.c.state.htlc_locked, 0);
+
+    let secret2 = [12u8; 32];
+    let n2 = t.nonce(&seller);
+    let back_h = t.c.height() + 6;
+    t.mine(&[seller.build_htlc_create(buyer.current_account_id(), amount, HashLock::Sha256, HashLock::Sha256.digest(&secret2), back_h, fee, n2).unwrap()]);
+    let id2 = htlc_id(&t.c.genesis.chain_id, &seller.current_account_id(), n2);
+    let mut abandoned = ForeignLock { from: "buyer".into(), to: "seller".into(), amount: 100_000, hash: HashLock::Sha256.digest(&secret2), refund_at: 4, revealed: None, status: "locked" };
+    assert!(abandoned.refund("buyer", 3).unwrap_err().contains("timelock"));
+    abandoned.refund("buyer", 4).unwrap();
+    assert_eq!(abandoned.amount, 100_000);
+    assert!(abandoned.revealed.is_none());
+    let still_hidden = buyer.build_htlc_claim(id2, vec![2u8; 32], fee, t.nonce(&buyer)).unwrap();
+    assert!(t.c.check_tx(&still_hidden, &[]).unwrap_err().contains("wrong preimage"));
+    while t.c.height() + 1 < back_h {
+        t.mine(&[]);
+    }
+    let before = t.c.state.accounts[&seller.current_account_id()].available;
+    t.mine(&[seller.build_htlc_refund(id2, fee, t.nonce(&seller)).unwrap()]);
+    assert_eq!(t.c.state.htlcs[&id2].status, "refunded");
+    assert_eq!(t.c.state.accounts[&seller.current_account_id()].available, before + amount - fee);
+    t.c.state.check_supply().unwrap();
+}
+
 /// A wallet that follows the chain through the scan data must keep the same note tree as the chain,
 /// also when blocks carry cross-chain transactions; otherwise every private spend is refused.
 #[test]

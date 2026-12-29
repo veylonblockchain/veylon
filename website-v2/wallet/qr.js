@@ -1,9 +1,9 @@
-// Small QR code encoder (byte mode, error correction M, versions 1 to 10, up to 213 bytes).
-// Used only to show short payment names as a QR code. No network, no libraries.
+// Small QR code encoder (byte mode, error correction M, versions 1 to 20, up to 666 bytes).
+// Used for short payment names and for the moving code of an offline cheque. No network, no libraries.
 (function () {
   'use strict';
-  const ECC = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];
-  const BLK = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+  const ECC = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26];
+  const BLK = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16];
   const rawModules = v => {
     let r = (16 * v + 128) * v + 64;
     if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; }
@@ -18,7 +18,7 @@
   function encode(text) {
     const bytes = Array.from(new TextEncoder().encode(String(text)));
     let ver = 0;
-    for (let v = 1; v <= 10; v++) { const cc = v < 10 ? 8 : 16; if (4 + cc + 8 * bytes.length <= dataWords(v) * 8) { ver = v; break; } }
+    for (let v = 1; v <= 20; v++) { const cc = v < 10 ? 8 : 16; if (4 + cc + 8 * bytes.length <= dataWords(v) * 8) { ver = v; break; } }
     if (!ver) return null;
     const bits = []; const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
     put(4, 4); put(bytes.length, ver < 10 ? 8 : 16); bytes.forEach(b => put(b, 8));
@@ -93,5 +93,5 @@
     for (let y = 0; y < q.size; y++) for (let x = 0; x < q.size; x++) if (q.modules[y][x]) d += 'M' + (x + 4) + ' ' + (y + 4) + 'h1v1h-1z';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" width="${px || 200}" height="${px || 200}" shape-rendering="crispEdges" role="img" aria-label="QR code"><rect width="${n}" height="${n}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
   }
-  window.VeyQR = {encode, svg, maxBytes: dataWords(10) - 3};
+  window.VeyQR = {encode, svg, maxBytes: dataWords(20) - 3};
 })();

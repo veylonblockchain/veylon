@@ -5,6 +5,7 @@ pub mod treasury;
 pub mod state;
 pub mod xchain;
 mod dex;
+mod vault;
 pub use xchain::*;
 pub use handle::*;
 pub use veylon_crypto::tree::CommitmentTree;

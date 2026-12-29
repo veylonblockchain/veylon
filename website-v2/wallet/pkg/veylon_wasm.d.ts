@@ -8,6 +8,18 @@ export class WebWallet {
     address(): string;
     balance(): string;
     /**
+     * Test chain only. Buy the curve. Amounts are base units. Returns the signed transaction.
+     */
+    build_curve_buy(token_hex: string, vey_in_base: string, min_out_base: string, deadline: bigint, fee: string, nonce: bigint): string;
+    /**
+     * Test chain only. List a token on the VEY curve. `supply_base` is base units. `logo_hex` is 64 hex or empty.
+     */
+    build_curve_create(symbol: string, name: string, decimals: number, supply_base: string, logo_hex: string, creator_bps: number, sniper: boolean, max_trade_bps: number, fee: string, nonce: bigint): string;
+    /**
+     * Test chain only. Sell back to the curve, up to the VEY it holds. Amounts are base units.
+     */
+    build_curve_sell(token_hex: string, token_in_base: string, min_out_base: string, deadline: bigint, fee: string, nonce: bigint): string;
+    /**
      * T7: register or renew a ".vey" name. Signed by the transparent account key; the price
      * (tiered by label length) is computed here and must match the chain's schedule.
      * nonce = the account's next transparent nonce (from /api/account).
@@ -27,9 +39,35 @@ export class WebWallet {
      */
     build_handle_update(name: string, to: string, active: boolean, seq: number, anchor_hex: string, pow_bits: number): string;
     /**
+     * Take a locked payment by showing the 32-byte secret (hex).
+     */
+    build_htlc_claim(htlc_hex: string, preimage_hex: string, fee: string, nonce: bigint): string;
+    /**
+     * Lock VEY for another account until a block. `hash_alg` is sha256, hash160 or blake3.
+     * `hashlock_hex` is the hash of a 32-byte secret the recipient keeps. The fee comes out of the lock.
+     */
+    build_htlc_create(to_account_hex: string, amount: string, hash_alg: string, hashlock_hex: string, refund_height: bigint, fee: string, nonce: bigint): string;
+    /**
+     * Take a locked payment back after the refund block.
+     */
+    build_htlc_refund(htlc_hex: string, fee: string, nonce: bigint): string;
+    /**
      * Forge L2: anchor a rollup state root (+ optional data blob, hex) on Veylon; this wallet is the sequencer.
      */
     build_l2_commit(rollup: number, l2_height: bigint, state_root_hex: string, data_hex: string, fee: string): string;
+    /**
+     * Test chain only. Lock public VEY. Returns the signed transaction and the lock id.
+     */
+    build_l2_deposit(rollup: number, amount_base: string, fee_base: string, nonce: bigint): string;
+    /**
+     * Test chain only. Return a lock that no batch has credited, or an unspent credited lock
+     * after the fast lane has posted nothing for the halt window. Returns the signed transaction.
+     */
+    build_l2_deposit_refund(lock_hex: string, fee_base: string, nonce: bigint): string;
+    /**
+     * Test chain only. Pay a credited lock back. `blob_hex` is the anchored withdrawal batch.
+     */
+    build_l2_exit_claim(lock_hex: string, blob_hex: string, fee_base: string, nonce: bigint): string;
     /**
      * DEX v1: add liquidity at the pool's current ratio; `token_max` caps the tokens taken.
      */
@@ -86,6 +124,18 @@ export class WebWallet {
      */
     build_unshield_to(to_account_hex: string, amount_base: bigint, fee_base: bigint): string;
     build_unstake(validator: number, amount: string, nonce: bigint): string;
+    /**
+     * Staking (test chain): take the reward of one lock.
+     */
+    build_vault_claim(position_hex: string, fee: string, nonce: bigint): string;
+    /**
+     * Staking (test chain): stop one lock.
+     */
+    build_vault_exit(position_hex: string, fee: string, nonce: bigint): string;
+    /**
+     * Staking (test chain): lock `amount` VEY base units; `days` is 0 (flexible), 30, 90 or 180.
+     */
+    build_vault_lock(amount: string, days: number, fee: string, nonce: bigint): string;
     build_withdraw(amount_base: bigint, nonce: bigint): string;
     /**
      * Developer testnet (Veylon Capsule): pack the files, split them into 8 fragments and sign the
@@ -104,6 +154,10 @@ export class WebWallet {
     contact_card(name: string): string;
     export_state(): string;
     static from_seed(seed_hex: string): WebWallet;
+    /**
+     * Lock id for a lock this wallet creates with `nonce`. Known before the transaction is in a block.
+     */
+    htlc_id(nonce: bigint): string;
     import_state(json: string): void;
     /**
      * `json` is an array of committed blocks (from /api/blocks).
@@ -299,11 +353,20 @@ export interface InitOutput {
     readonly webwallet_account_id: (a: number) => [number, number];
     readonly webwallet_address: (a: number) => [number, number];
     readonly webwallet_balance: (a: number) => [number, number];
+    readonly webwallet_build_curve_buy: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number, k: bigint) => [number, number, number, number];
+    readonly webwallet_build_curve_create: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: bigint) => [number, number, number, number];
+    readonly webwallet_build_curve_sell: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint, i: number, j: number, k: bigint) => [number, number, number, number];
     readonly webwallet_build_domain_register: (a: number, b: number, c: number, d: number, e: number, f: number, g: bigint, h: number) => [number, number, number, number];
     readonly webwallet_build_domain_sub: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: bigint) => [number, number, number, number];
     readonly webwallet_build_handle_claim: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly webwallet_build_handle_update: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+    readonly webwallet_build_htlc_claim: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint) => [number, number, number, number];
+    readonly webwallet_build_htlc_create: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: bigint, k: number, l: number, m: bigint) => [number, number, number, number];
+    readonly webwallet_build_htlc_refund: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
     readonly webwallet_build_l2_commit: (a: number, b: number, c: bigint, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly webwallet_build_l2_deposit: (a: number, b: number, c: number, d: number, e: number, f: number, g: bigint) => [number, number, number, number];
+    readonly webwallet_build_l2_deposit_refund: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
+    readonly webwallet_build_l2_exit_claim: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint) => [number, number, number, number];
     readonly webwallet_build_pool_add: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: bigint) => [number, number, number, number];
     readonly webwallet_build_pool_create: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: bigint) => [number, number, number, number];
     readonly webwallet_build_pool_lock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: bigint) => [number, number, number, number];
@@ -320,6 +383,9 @@ export interface InitOutput {
     readonly webwallet_build_unshield: (a: number, b: bigint, c: bigint) => [number, number, number, number];
     readonly webwallet_build_unshield_to: (a: number, b: number, c: number, d: bigint, e: bigint) => [number, number, number, number];
     readonly webwallet_build_unstake: (a: number, b: number, c: number, d: number, e: bigint) => [number, number, number, number];
+    readonly webwallet_build_vault_claim: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
+    readonly webwallet_build_vault_exit: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
+    readonly webwallet_build_vault_lock: (a: number, b: number, c: number, d: number, e: number, f: number, g: bigint) => [number, number, number, number];
     readonly webwallet_build_withdraw: (a: number, b: bigint, c: bigint) => [number, number, number, number];
     readonly webwallet_capsule_record: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly webwallet_check_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: bigint) => [number, number, number, number];
@@ -327,6 +393,7 @@ export interface InitOutput {
     readonly webwallet_contact_card: (a: number, b: number, c: number) => [number, number, number, number];
     readonly webwallet_export_state: (a: number) => [number, number];
     readonly webwallet_from_seed: (a: number, b: number) => [number, number, number];
+    readonly webwallet_htlc_id: (a: number, b: bigint) => [number, number];
     readonly webwallet_import_state: (a: number, b: number, c: number) => [number, number];
     readonly webwallet_ingest_blocks: (a: number, b: number, c: number) => [bigint, number, number];
     readonly webwallet_ingest_genesis: (a: number, b: number, c: number) => [number, number];

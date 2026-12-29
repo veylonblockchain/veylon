@@ -6,16 +6,19 @@
 //! on L1 with `Tx::L2Commit` signed by the node's own wallet. Anyone can read the blob back from L1/`/api/l2/batch/<h>`
 //! and replay it to the same root.
 //!
-//! Honest limits (also returned by `GET /api/l2`): no validity proof (L1 stores the root, it does not check the
-//! transition), no L1 <-> L2 bridge (L2 coins are test coins from the sequencer faucet; a withdrawal request only
-//! queues on L2), one sequencer, and a signed transaction is about 5.3 KB so a batch holds few of them.
+//! Public VEY can be locked on L1, credited 1:1 on L2 and moved back by the account that locked it.
+//! The sequencer credits only a lock that L1 holds, and accepts only a withdrawal that such a lock can pay.
 //!
-//! API: `GET /api/l2` | `GET /api/l2/account/<id>` | `GET /api/l2/batches` | `GET /api/l2/batch/<l2_height>` |
-//! `POST /api/l2/tx` | `POST|GET /api/l2/faucet`.
+//! Honest limits (also returned by `GET /api/l2`): no validity proof (L1 stores the root, it does not check the
+//! transition), L2 VEY received from somebody else cannot be moved to L1 yet, one sequencer, and a signed
+//! transaction is about 5.3 KB so a batch holds few of them.
+//!
+//! API: `GET /api/l2` | `GET /api/l2/account/<id>` | `GET /api/l2/locks/<id>` | `GET /api/l2/batches` |
+//! `GET /api/l2/batch/<l2_height>` | `POST /api/l2/tx` | `POST|GET /api/l2/faucet`.
 
 use crate::pownode::Shared;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -162,11 +165,61 @@ fn pick(state: &RollupState, pending: &[RollupTx]) -> usize {
     k
 }
 
+/// After a silence exit the L1 lock is closed and the coins are back in the public balance.
+/// The matching unspent L2 credit must disappear too, otherwise the lane would still show coins
+/// that no L1 lock backs. The reversal is a signed `TX_REVOKE_DEPOSIT` queued by the sequencer.
+fn reconcile_refunds(node: &Shared) {
+    let Some(m) = SEQ.get() else { return };
+    let refunded: Vec<(H256, u64)> = {
+        let n = node.lock().unwrap();
+        n.chain
+            .state
+            .l2_locks
+            .iter()
+            .filter(|(_, l)| l.refunded && l.rollup == ROLLUP)
+            .filter_map(|(k, l)| from_hex32(k).ok().map(|lock| (lock, l.amount)))
+            .collect()
+    };
+    if refunded.is_empty() {
+        return;
+    }
+    let mut s = m.lock().unwrap();
+    if s.desync.is_some() {
+        return;
+    }
+    for (lock, amount) in refunded {
+        // a credit that was still waiting must never be written: the coins are already back on L1
+        while let Some(i) = s.pending.iter().position(|t| t.kind == veylon_l2rollup::TX_DEPOSIT && t.to == lock) {
+            drop_pending(&mut s, i);
+        }
+        let Some((owner, credited)) = s.state.deposit_of(&lock) else { continue };
+        if credited != amount {
+            continue;
+        }
+        if s.pending.iter().any(|t| t.kind == veylon_l2rollup::TX_REVOKE_DEPOSIT && t.to == lock) {
+            continue;
+        }
+        // the same coins must not leave on L2 while the reversal waits behind them
+        while s.state.account(&owner).balance as u128 >= amount as u128 && (s.state.account(&owner).balance as u128) < pending_of(&s, &owner).1 + amount as u128 {
+            let Some(i) = s.pending.iter().rposition(|t| t.from_account() == owner && (t.kind == veylon_l2rollup::TX_TRANSFER || t.kind == veylon_l2rollup::TX_WITHDRAW)) else { break };
+            drop_pending(&mut s, i);
+        }
+        let nonce = s.state.account(&s.key_id).nonce + pending_of(&s, &s.key_id).0 as u64;
+        let tx = RollupTx::revoke_deposit(ROLLUP, &s.key, lock, amount, nonce);
+        match queue(&mut s, tx) {
+            Ok(_) => crate::pownode::log("l2", &format!("refund on L1 for lock {}: queued the L2 credit reversal", to_hex(&lock))),
+            Err(e) => crate::pownode::log("l2", &format!("refund reversal for lock {} waits: {e}", to_hex(&lock))),
+        }
+    }
+}
+
 fn tick(node: &Shared) {
     let Some(m) = SEQ.get() else { return };
+    // 0. close the L2 side of locks that were refunded on L1
+    reconcile_refunds(node);
     // 1. decide what to anchor (state is not changed yet)
     let (blob, k, height, next_root, start_state) = {
-        let s = m.lock().unwrap();
+        let mut s = m.lock().unwrap();
         if s.desync.is_some() || s.pending.is_empty() {
             return;
         }
@@ -179,13 +232,10 @@ fn tick(node: &Shared) {
         match next.apply_batch(&blob) {
             Ok(sum) => (blob, k, sum.l2_height, sum.state_root, s.state.clone()),
             Err(e) => {
-                drop(s);
-                // a transaction that no longer applies (state moved) is dropped from the front
-                let mut s = m.lock().unwrap();
+                // only the transaction that fails leaves the queue; good payments ahead of it stay
+                let bad = first_failing(&s.state, &s.pending[..k]);
                 s.last_error = Some(format!("dropped a transaction: {e}"));
-                if !s.pending.is_empty() {
-                    s.pending.remove(0);
-                }
+                drop_pending(&mut s, bad);
                 return;
             }
         }
@@ -213,9 +263,134 @@ fn tick(node: &Shared) {
     }
 }
 
+/// Index of the first pending transaction that no longer applies.
+fn first_failing(state: &RollupState, pending: &[RollupTx]) -> usize {
+    for n in 1..=pending.len() {
+        let ok = state.encode_batch(&pending[..n]).is_ok_and(|blob| state.clone().apply_batch(&blob).is_ok());
+        if !ok {
+            return n - 1;
+        }
+    }
+    0
+}
+
+/// Remove one pending transaction and the later ones of the same signer: their nonces no longer fit.
+fn drop_pending(s: &mut Seq, at: usize) {
+    if at >= s.pending.len() {
+        return;
+    }
+    let signer = s.pending[at].from_account();
+    let mut i = 0;
+    s.pending.retain(|t| {
+        let keep = i < at || t.from_account() != signer;
+        i += 1;
+        keep
+    });
+}
+
+/// Withdrawals of `account` that sit in a batch and have not paid an L1 lock yet: (L2 height, data hash, amount).
+fn unused_withdrawals(batches: &[BatchRec], account: &H256, used: &BTreeMap<String, u32>) -> Vec<(u64, String, u64)> {
+    let mut out = Vec::new();
+    for b in batches {
+        let Ok(batch) = Batch::decode(&b.blob) else { continue };
+        let mut pays: BTreeMap<u64, u32> = BTreeMap::new();
+        for t in batch.txs.iter().filter(|t| t.kind == veylon_l2rollup::TX_WITHDRAW && &t.from_account() == account) {
+            *pays.entry(t.amount).or_default() += 1;
+        }
+        if pays.is_empty() {
+            continue;
+        }
+        let da = to_hex(&veylon_crypto::hash::hash("veylon.l2.data.v0", &[&b.blob]));
+        for (amount, n) in pays {
+            let paid = used.get(&format!("{da}:{}:{amount}", to_hex(account))).copied().unwrap_or(0);
+            for _ in paid..n {
+                out.push((b.l2_height, da.clone(), amount));
+            }
+        }
+    }
+    out
+}
+
+/// A withdrawal only burns L2 coins unless an open, credited lock of the same size can pay it on L1.
+fn withdrawal_has_a_lock(s: &Seq, account: &H256, amount: u64, locks: usize, used: &BTreeMap<String, u32>) -> bool {
+    let waiting = s.pending.iter().filter(|t| t.kind == veylon_l2rollup::TX_WITHDRAW && t.amount == amount && &t.from_account() == account).count()
+        + unused_withdrawals(&s.batches, account, used).iter().filter(|w| w.2 == amount).count();
+    locks > waiting
+}
+
+/// `GET /api/l2/locks/<id>`: the open L1 locks of one account. It is read from the chain, so it
+/// also answers on a node whose lane is off, and a closed browser tab loses nothing.
+fn locks_of(node: &Shared, account: H256) -> Response {
+    let (locks, moved, quiet_in, used, anchored) = {
+        let n = node.lock().unwrap();
+        let st = &n.chain.state;
+        let locks: Vec<(String, u64, bool)> = st
+            .l2_locks
+            .iter()
+            .filter(|(_, l)| l.rollup == ROLLUP && l.account == account && !l.closed)
+            .map(|(k, l)| (k.clone(), l.amount, l.credited))
+            .collect();
+        let last = st.rollups.get(&ROLLUP).map(|r| r.last_l1_height).unwrap_or(0);
+        let anchored: Vec<String> = st.l2_da.iter().filter(|(r, _)| *r == ROLLUP).map(|(_, h)| h.clone()).collect();
+        (
+            locks,
+            st.l2_moved.contains(&format!("{ROLLUP}:{}", to_hex(&account))),
+            last.saturating_add(veylon_types::L2_HALT_BLOCKS).saturating_sub(st.height),
+            st.l2_exit_used.clone(),
+            anchored,
+        )
+    };
+    let mut lane = false;
+    let mut waiting = Vec::new();
+    let mut queued_credit = Vec::new();
+    let mut queued_out = Vec::new();
+    if let Some(m) = SEQ.get() {
+        let s = m.lock().unwrap();
+        lane = s.desync.is_none();
+        waiting = unused_withdrawals(&s.batches, &account, &used);
+        for t in &s.pending {
+            if t.kind == veylon_l2rollup::TX_DEPOSIT {
+                queued_credit.push(to_hex(&t.to));
+            } else if t.kind == veylon_l2rollup::TX_WITHDRAW && t.from_account() == account {
+                queued_out.push(t.amount);
+            }
+        }
+    }
+    let rows: Vec<Value> = locks
+        .into_iter()
+        .map(|(lock, amount, credited)| {
+            // one withdrawal pays one lock
+            let mut claim_batch = None;
+            let mut withdraw_waiting = false;
+            if credited {
+                if let Some(i) = waiting.iter().position(|w| w.2 == amount) {
+                    let (height, da, _) = waiting.remove(i);
+                    withdraw_waiting = true;
+                    if anchored.contains(&da) {
+                        claim_batch = Some(height);
+                    }
+                } else if let Some(i) = queued_out.iter().position(|a| *a == amount) {
+                    queued_out.remove(i);
+                    withdraw_waiting = true;
+                }
+            }
+            json!({ "lock": lock, "amount": amount.to_string(), "credited": credited, "credit_queued": queued_credit.contains(&lock),
+                "withdraw_waiting": withdraw_waiting, "claim_batch": claim_batch })
+        })
+        .collect();
+    Response::json(&json!({ "lane": lane, "moved": moved, "quiet_in_blocks": quiet_in, "locks": rows }))
+}
+
 fn pending_of(s: &Seq, id: &H256) -> (usize, u128) {
     let mine: Vec<&RollupTx> = s.pending.iter().filter(|t| &t.from_account() == id).collect();
-    (mine.len(), mine.iter().map(|t| t.amount as u128).sum())
+    // Only transfers and withdrawals take coins out of the signer's account. A deposit credit and
+    // a refund reversal move coins of another balance (or none), so they do not count as outgoing.
+    let outs = mine
+        .iter()
+        .filter(|t| t.kind == veylon_l2rollup::TX_TRANSFER || t.kind == veylon_l2rollup::TX_WITHDRAW)
+        .map(|t| t.amount as u128)
+        .sum();
+    (mine.len(), outs)
 }
 
 fn queue(s: &mut Seq, tx: RollupTx) -> Result<usize, String> {
@@ -235,12 +410,34 @@ fn queue(s: &mut Seq, tx: RollupTx) -> Result<usize, String> {
     if tx.kind == veylon_l2rollup::TX_TRANSFER && tx.to == from {
         return Err("transfer to the same account is not allowed".into());
     }
+    if tx.kind == veylon_l2rollup::TX_REVOKE_DEPOSIT {
+        if from != s.key_id {
+            return Err("only the sequencer can reverse a deposit credit".into());
+        }
+        let Some((_owner, credited)) = s.state.deposit_of(&tx.to) else {
+            return Err("this L1 lock has no open deposit credit on L2".into());
+        };
+        if credited != tx.amount {
+            return Err("the reversal amount does not match the deposit".into());
+        }
+    } else if tx.kind != veylon_l2rollup::TX_TRANSFER && tx.kind != veylon_l2rollup::TX_WITHDRAW && tx.kind != veylon_l2rollup::TX_DEPOSIT {
+        return Err("unknown L2 transaction kind".into());
+    }
+    if tx.kind == veylon_l2rollup::TX_DEPOSIT {
+        if s.state.deposit_of(&tx.to).is_some() {
+            return Err("this L1 lock is already credited on L2".into());
+        }
+        if s.pending.iter().any(|t| t.kind == veylon_l2rollup::TX_DEPOSIT && t.to == tx.to) {
+            return Err("the credit for this L1 lock is already waiting".into());
+        }
+    }
     let acc = s.state.account(&from);
     let (n_pending, out_pending) = pending_of(s, &from);
     if tx.nonce != acc.nonce + n_pending as u64 {
         return Err(format!("bad nonce {}, expected {}", tx.nonce, acc.nonce + n_pending as u64));
     }
-    if acc.balance as u128 + 0 < out_pending + tx.amount as u128 {
+    let debits_signer = tx.kind == veylon_l2rollup::TX_TRANSFER || tx.kind == veylon_l2rollup::TX_WITHDRAW;
+    if debits_signer && (acc.balance as u128) < out_pending + tx.amount as u128 {
         return Err("insufficient L2 balance".into());
     }
     s.pending.push(tx);
@@ -257,8 +454,11 @@ fn disabled() -> Response {
 
 /// `/api/l2` and below.
 pub fn api(node: &Shared, req: &Request) -> Response {
-    let Some(m) = SEQ.get() else { return disabled() };
     let seg: Vec<&str> = req.path.trim_start_matches("/api/l2").trim_matches('/').split('/').filter(|x| !x.is_empty()).collect();
+    if let ("GET", ["locks", id]) = (req.method.as_str(), seg.as_slice()) {
+        return match hex_or_err(id) { Ok(id) => locks_of(node, id), Err(r) => r };
+    }
+    let Some(m) = SEQ.get() else { return disabled() };
     let l1 = node.lock().unwrap().chain.state.rollups.get(&ROLLUP).cloned();
     match (req.method.as_str(), seg.as_slice()) {
         ("GET", []) => {
@@ -270,12 +470,15 @@ pub fn api(node: &Shared, req: &Request) -> Response {
                 "pending": s.pending.len(), "batches": s.batches.len(), "last_error": s.last_error, "stopped": s.desync,
                 "faucet_account": to_hex(&s.key_id), "faucet_drip": DRIP, "faucet_cooldown_s": DRIP_COOLDOWN.as_secs(),
                 "total_allocated": s.state.total_allocated, "withdrawals_pending": s.state.pending_withdrawals().len(),
+                "revoked_deposits": s.state.revoked_count(),
                 "l1": l1, "l1_matches": l1.as_ref().map(|r| r.l2_height == s.state.height && r.state_root == to_hex(&s.state.root())),
                 "limits": { "tx_bytes": TX_BYTES, "txs_per_batch": per_batch, "blob_max_bytes": L2_MAX_DATA, "full_batch_l1_fee": full_blob_fee, "queue": MAX_PENDING },
                 "honest": [
                     "no validity proof: L1 stores the state root but does not check the transition; anyone can replay the data blob to check it",
-                    "no L1 to L2 bridge: L2 coins are test coins from the sequencer faucet; a withdrawal request only queues on L2",
+                    "test lane: the faucet coins and locked public VEY share one L2 balance and have no real value",
+                    "you can move back to L1 what you locked yourself; L2 VEY received from somebody else cannot be moved to L1 yet",
                     "one sequencer; a signed ML-DSA-65 transaction is about 5.3 KB, so one L1 data blob holds about 6 of them",
+                    "if the lane stops, an untouched lock returns after 6 quiet L1 blocks; after you have sent on L2 it returns only with a withdrawal from the running lane",
                 ],
             }))
         }
@@ -303,14 +506,35 @@ pub fn api(node: &Shared, req: &Request) -> Response {
             let Ok(h) = h.parse::<u64>() else { return Response::error(400, "batch/<l2_height>") };
             let s = m.lock().unwrap();
             let Some(b) = s.batches.iter().find(|b| b.l2_height == h) else { return Response::error(404, "no such batch") };
-            let txs = Batch::decode(&b.blob).map(|x| x.txs.iter().map(|t| json!({ "kind": if t.kind == veylon_l2rollup::TX_WITHDRAW { "withdraw" } else { "transfer" }, "from": to_hex(&t.from_account()), "to": to_hex(&t.to), "amount": t.amount, "nonce": t.nonce })).collect::<Vec<_>>()).unwrap_or_default();
+            let txs = Batch::decode(&b.blob).map(|x| x.txs.iter().map(|t| json!({ "kind": RollupTx::kind_name(t.kind), "from": to_hex(&t.from_account()), "to": to_hex(&t.to), "amount": t.amount, "nonce": t.nonce })).collect::<Vec<_>>()).unwrap_or_default();
             Response::json(&json!({ "l2_height": b.l2_height, "state_root": to_hex(&b.state_root), "l1_tx": b.l1_tx, "bytes": b.bytes, "txs": txs, "blob_hex": hex::encode(&b.blob) }))
         }
         ("POST", ["tx"]) => {
             let Ok(v) = serde_json::from_slice::<Value>(&req.body) else { return Response::error(400, "send the signed transaction as JSON") };
             let tx = match RollupTx::from_json(&v) { Ok(t) => t, Err(e) => return Response::error(400, &e) };
+            if tx.kind == veylon_l2rollup::TX_REVOKE_DEPOSIT {
+                return Response::error(400, "a deposit credit is reversed only by the sequencer after an L1 refund");
+            }
             let id = to_hex(&tx.id());
+            // what L1 holds for this account, read before the sequencer is locked
+            let (credit_ok, open_locks, used) = {
+                let n = node.lock().unwrap();
+                let st = &n.chain.state;
+                let from = tx.from_account();
+                let mine = |l: &veylon_state::L2Lock| l.rollup == ROLLUP && l.account == from && l.amount == tx.amount && !l.closed;
+                (
+                    st.l2_locks.get(&to_hex(&tx.to)).is_some_and(&mine),
+                    st.l2_locks.values().filter(|l| mine(l) && l.credited).count(),
+                    st.l2_exit_used.clone(),
+                )
+            };
+            if tx.kind == veylon_l2rollup::TX_DEPOSIT && !credit_ok {
+                return Response::error(400, "no open L1 lock of this account with this amount; lock first and wait for a block");
+            }
             let mut s = m.lock().unwrap();
+            if tx.kind == veylon_l2rollup::TX_WITHDRAW && !withdrawal_has_a_lock(&s, &tx.from_account(), tx.amount, open_locks, &used) {
+                return Response::error(400, "nothing to move back with this amount: only an amount you locked yourself can return to L1");
+            }
             match queue(&mut s, tx) {
                 Ok(pos) => Response::json(&json!({ "queued": true, "id": id, "queue_position": pos, "note": "confirmed by the sequencer on L2 now; anchored on L1 in the next batch (a few seconds)" })),
                 Err(e) => Response::error(400, &e),
@@ -382,5 +606,48 @@ mod tests {
         let mut bad = RollupTx::transfer(ROLLUP, &key, [5; 32], 1, 2);
         bad.amount = 2;
         assert!(queue(&mut s, bad).unwrap_err().contains("signature"));
+    }
+
+    fn lane(funds: &[(H256, u64)]) -> Seq {
+        let dir = std::env::temp_dir().join("veylon-l2-lane-test");
+        Seq { dir, state: RollupState::genesis(ROLLUP, funds), key: SigningKey::from_seed(&[2u8; 32]), key_id: [0; 32], pending: vec![], batches: vec![], drips: HashMap::new(), last_error: None, desync: None }
+    }
+
+    #[test]
+    fn only_the_failing_transaction_leaves_the_queue() {
+        let a = SigningKey::from_seed(&[1u8; 32]);
+        let b = SigningKey::from_seed(&[3u8; 32]);
+        let mut s = lane(&[(account_id(a.public_key()), 10), (account_id(b.public_key()), 10)]);
+        s.pending = vec![
+            RollupTx::transfer(ROLLUP, &a, [5; 32], 4, 0),
+            RollupTx::transfer(ROLLUP, &b, [5; 32], 99, 0), // no such balance
+            RollupTx::transfer(ROLLUP, &b, [5; 32], 1, 1),
+            RollupTx::transfer(ROLLUP, &a, [5; 32], 4, 1),
+        ];
+        let bad = first_failing(&s.state, &s.pending);
+        assert_eq!(bad, 1);
+        drop_pending(&mut s, bad);
+        assert_eq!(s.pending.len(), 2);
+        assert!(s.pending.iter().all(|t| t.from_account() == account_id(a.public_key())));
+    }
+
+    #[test]
+    fn a_withdrawal_needs_a_lock_that_is_still_unpaid() {
+        let a = SigningKey::from_seed(&[1u8; 32]);
+        let id = account_id(a.public_key());
+        let mut s = lane(&[(id, 10)]);
+        let used = BTreeMap::new();
+        assert!(!withdrawal_has_a_lock(&s, &id, 4, 0, &used));
+        assert!(withdrawal_has_a_lock(&s, &id, 4, 1, &used));
+        queue(&mut s, RollupTx::withdraw(ROLLUP, &a, 4, 0)).unwrap();
+        assert!(!withdrawal_has_a_lock(&s, &id, 4, 1, &used), "one lock pays one withdrawal");
+        // the same after the withdrawal is in a batch, until L1 marks it paid
+        let blob = s.state.encode_batch(&s.pending).unwrap();
+        s.pending.clear();
+        s.batches.push(BatchRec { l2_height: 1, txs: 1, bytes: blob.len(), state_root: [0; 32], l1_tx: None, at_ms: 0, blob: blob.clone() });
+        assert!(!withdrawal_has_a_lock(&s, &id, 4, 1, &used));
+        let da = to_hex(&veylon_crypto::hash::hash("veylon.l2.data.v0", &[&blob]));
+        let paid = BTreeMap::from([(format!("{da}:{}:4", to_hex(&id)), 1u32)]);
+        assert!(unused_withdrawals(&s.batches, &id, &paid).is_empty());
     }
 }

@@ -104,7 +104,7 @@
    <p class="small mut" id="m-idle" style="margin:8px 0 0"></p>
    <p class="notice err hidden" id="m-err" style="margin-top:12px"></p>
   </div>
-  <div class="tabs"><button data-t="receive" class="on">Receive</button><button data-t="send">Send</button><button data-t="dex">DEX</button><button data-t="files">Files</button><button data-t="purse">Offline</button><button data-t="l2">L2</button><button data-t="tokens">Tokens</button><button data-t="domains">.vey Domains</button><button data-t="coins">Get test coins</button><button data-t="settings">Settings</button></div>
+  <div class="tabs"><button data-t="receive" class="on">Receive</button><button data-t="send">Send</button><button data-t="dex">DEX</button><button data-t="stake" class="hidden">Stake</button><button data-t="files">Files</button><button data-t="purse">Offline</button><button data-t="l2">L2</button><button data-t="tokens">Tokens</button><button data-t="domains">.vey Domains</button><button data-t="coins">Get test coins</button><button data-t="settings">Settings</button></div>
   <div class="pane on" id="t-receive">
    <div class="card" id="h-box" style="padding:14px;margin-bottom:14px">
     <b>Your short name</b>
@@ -164,53 +164,10 @@
     <p class="small mut" id="s-comb-msg" role="status"></p>
    </div>
   </div>
-  <div class="pane" id="t-dex">
-   <div class="dx-head"><b>Veylon DEX</b> <span class="pill" id="dx-status-pill">checking</span></div>
-   <p class="small mut" id="dx-status" style="margin:6px 0 12px"></p>
-   <p class="hidden" id="dx-testlink" style="margin:0 0 12px"><a class="btn sec" href="../dev/wallet.html#dex">Open the testnet wallet: the DEX is live there (test coins)</a></p>
-   <div class="dx-subtabs"><button type="button" data-dx="swap" class="on">Swap</button><button type="button" data-dx="pools">Pools</button><button type="button" data-dx="positions">My liquidity</button></div>
-   <div class="dx-view" id="dx-swap">
-     <div class="mm-swap">
-      <div class="mm-top">
-       <div class="mm-modes"><button type="button" class="on" id="dx-mode-market">Market</button><button type="button" id="dx-mode-limit" disabled title="Limit orders are not available: the DEX trades against pools at the pool price">Limit</button></div>
-       <label class="mm-slip">Slippage <select id="dx-slip"><option value="50">0.5%</option><option value="100" selected>1%</option><option value="200">2%</option></select></label>
-      </div>
-      <div class="mm-box">
-       <div class="mm-lab" id="dx-in-label">You pay (VEY)</div>
-       <div class="mm-line"><input id="dx-amt" inputmode="decimal" placeholder="0" autocomplete="off" aria-label="Amount you pay"><span class="mm-chip" id="dx-in-chip">VEY</span></div>
-       <div class="mm-foot"><span id="dx-in-bal">Balance: -</span><button type="button" class="mm-max" id="dx-max">Max</button></div>
-      </div>
-      <div class="mm-flip"><button type="button" id="dx-arrow" title="Switch direction" aria-label="Switch direction">&#8645;</button></div>
-      <div class="mm-box">
-       <div class="mm-lab" id="dx-out-label">You receive</div>
-       <div class="mm-line"><div class="mm-out" id="dx-out">-</div><span class="mm-chip" id="dx-out-chip"><select id="dx-token" aria-label="Token"></select></span></div>
-       <div class="mm-foot"><span id="dx-out-bal">Balance: -</span><span></span></div>
-      </div>
-      <div class="dx-details">
-       <div><span>Rate</span><b id="dx-rate">-</b></div>
-       <div><span>Pool fee (0.30%)</span><b id="dx-fee">-</b></div>
-       <div><span>Price impact</span><b id="dx-impact">-</b></div>
-       <div><span>Minimum you receive</span><b id="dx-min">-</b></div>
-      </div>
-      <p class="small mut" id="dx-bal-line" style="margin:8px 0"></p>
-      <p class="small mut" id="dx-pool-info" style="margin:8px 0 0"></p>
-      <p class="small" id="dx-why" style="margin:8px 0 0;color:var(--bad)"></p>
-      <button type="button" class="btn block" id="dx-swap-go" style="margin-top:12px" disabled>Swap</button>
-      <p class="small mut" style="margin:10px 0 0">A price limit is built in: a swap needs a minimum output, and one trade can use at most 30% of the pool's input side. Signed here with your post-quantum account key (ML-DSA-65).</p>
-      <div class="mm-trend"><h4>Trending pools</h4><div id="dx-trending"><p class="small mut">Loading...</p></div></div>
-     </div>
-    </div>
-    <div class="dx-view hidden" id="dx-pools">
-    <div id="dx-pools-list"><p class="small mut">Loading...</p></div>
-   </div>
-   <div class="dx-view hidden" id="dx-positions"><div id="dx-pos-list"></div></div>
-   <div class="card dx-card hidden" id="dx-form" style="margin-top:12px">
-     <div class="row" style="justify-content:space-between;align-items:center"><b id="dx-form-title">Liquidity</b><button type="button" class="btn sec" id="dx-f-close">Close</button></div>
-     <div id="dx-form-body" style="margin-top:8px"></div>
-    </div>
-   <p class="notice err hidden" id="dx-err"></p><p class="notice ok hidden" id="dx-ok" role="status"></p>
-  </div>
-  <div class="pane" id="t-launch">
+  <div class="pane" id="t-dex"></div>
+  <div class="pane" id="t-stake"></div>
+
+<div class="pane" id="t-launch">
    <div class="dx-head"><b>Open a pool for a token you hold</b> <span class="pill prev hidden" id="ln-pill"></span></div>
    <p class="small mut" style="margin:6px 0 12px">Put VEY and one of your tokens in a pool, so anyone can swap it on the DEX. To do it while creating a token, tick the box in &ldquo;Create a token&rdquo; above.</p>
    <div class="card hidden" id="ln-off"><p class="small mut">The node you are connected to does not offer the DEX, so a token cannot be launched here. Choose another node in Settings.</p></div>
@@ -258,25 +215,25 @@
    <div class="card hidden" id="pu-off"><p class="small mut">Offline purses are a test feature (QIP-0026): they run only on test chains and are not part of mainnet.</p><p><a class="btn sec" href="../dev/wallet.html#purse">Open the testnet wallet</a></p></div>
    <div id="pu-body" class="hidden">
     <div class="card dx-card"><b>How it works, and the limit</b>
-     <p class="small mut" style="margin:6px 0 0">While online the payer locks VEY in a purse and names who may be paid. Offline the payer signs cheques. The receiver checks a cheque with no internet and redeems it online later. Two phones with no link cannot stop a payer from showing the same money to two receivers, so safety comes from a bond: with a bond of (members - 1) x value every honest receiver is still paid. Payments are public on L1. A cheque is about 3.4 KB, so it travels by copy and paste or a file, not one QR code. VEY only.</p>
+     <p class="small mut" style="margin:6px 0 0">While online the payer locks VEY in a purse and names who may be paid. Offline the payer signs cheques. The receiver checks a cheque with no internet and redeems it online later. Two phones with no link cannot stop a payer from showing the same money to two receivers, so safety comes from a bond: with a bond of (members - 1) x value every honest receiver is still paid. Payments are public on L1. With no internet, the cheque travels from phone to phone as a moving QR code that the receiver scans. What nobody redeems, and the bond, come back to the payer after the last redeem date (press Take back). VEY only.</p>
      <div class="row" style="gap:8px;margin-top:8px"><button type="button" class="btn sec" id="pu-refresh">Refresh purses</button></div>
      <div id="pu-list" style="margin-top:8px"></div></div>
     <div class="card dx-card" style="margin-top:12px"><b>Pay: open a purse (online)</b>
      <div class="row"><div style="flex:1;min-width:110px"><label>VEY to lock</label><input id="pu-op-value" inputmode="decimal" placeholder="5" autocomplete="off"></div><div style="flex:1;min-width:110px"><label>Bond (VEY)</label><input id="pu-op-bond" inputmode="decimal" placeholder="0" autocomplete="off"></div></div>
-     <label style="margin-top:8px">Who may be paid: account ids, one per line <a href="#" id="pu-op-me" class="small">(add mine)</a></label><textarea id="pu-op-members" rows="3" spellcheck="false" autocomplete="off"></textarea>
+     <label style="margin-top:8px">Who may be paid: short names (vey1@&hellip;) or account ids, one per line <a href="#" id="pu-op-me" class="small">(add mine)</a></label><textarea id="pu-op-members" rows="3" spellcheck="false" autocomplete="off"></textarea>
      <div class="row"><div style="flex:1;min-width:110px"><label>Valid for (hours)</label><input id="pu-op-hours" inputmode="decimal" value="24"></div><div style="flex:1;min-width:110px"><label>Redeem window after (hours)</label><input id="pu-op-window" inputmode="decimal" value="24"></div></div>
      <p class="small mut" id="pu-op-note" style="margin:8px 0"></p>
      <button type="button" class="btn" id="pu-op-go">Lock coins in a purse</button></div>
     <div class="card dx-card" style="margin-top:12px"><b>Pay: sign a cheque (works offline)</b>
      <label style="margin-top:8px">Purse id</label><input id="pu-sc-purse" spellcheck="false" autocomplete="off">
-     <label>Receiver account id</label><input id="pu-sc-payee" spellcheck="false" autocomplete="off">
+     <label>Receiver: short name or account id</label><input id="pu-sc-payee" spellcheck="false" autocomplete="off">
      <label>Amount to pay now (VEY)</label><input id="pu-sc-amt" inputmode="decimal" autocomplete="off">
      <button type="button" class="btn" id="pu-sc-go" style="margin-top:8px">Sign cheque</button>
-     <div id="pu-sc-box" class="hidden" style="margin-top:8px"><p class="small mut" id="pu-sc-info"></p><textarea id="pu-sc-out" rows="4" readonly spellcheck="false"></textarea><button type="button" class="btn sec" id="pu-sc-copy" style="margin-top:6px">Copy cheque</button></div></div>
+     <div id="pu-sc-box" class="hidden" style="margin-top:8px"><p class="small mut" id="pu-sc-info"></p><div id="pu-sc-qr" style="max-width:320px;margin:0 auto;background:#fff;border-radius:10px;padding:2px;line-height:0"></div><p class="small mut" id="pu-sc-qr-n" style="text-align:center;margin:6px 0"></p><textarea id="pu-sc-out" rows="4" readonly spellcheck="false"></textarea><button type="button" class="btn sec" id="pu-sc-copy" style="margin-top:6px">Copy cheque</button></div></div>
     <div class="card dx-card" style="margin-top:12px"><b>Receive: check a cheque (works offline)</b>
      <p class="small mut" style="margin:6px 0 0">The purse must have been cached while you were online (the Refresh button above).</p>
      <textarea id="pu-rc-in" rows="3" placeholder="Paste the cheque here" spellcheck="false" style="margin-top:8px"></textarea>
-     <div class="row" style="gap:8px;margin-top:8px"><button type="button" class="btn" id="pu-rc-go">Check</button><button type="button" class="btn sec hidden" id="pu-rc-keep">Keep this payment</button></div>
+     <div class="row" style="gap:8px;margin-top:8px"><button type="button" class="btn" id="pu-rc-scan">Scan the payer's code</button><button type="button" class="btn sec" id="pu-rc-go">Check</button><button type="button" class="btn sec hidden" id="pu-rc-keep">Keep this payment</button></div>
      <p class="small" id="pu-rc-res" style="margin:8px 0 0"></p>
      <label style="margin-top:8px">Redeem a kept cheque (online): purse id</label><input id="pu-rd-purse" spellcheck="false" autocomplete="off">
      <button type="button" class="btn sec" id="pu-rd-go" style="margin-top:6px">Redeem on L1</button>
@@ -292,13 +249,14 @@
     <div class="dx-details"><div><span>Your L2 balance</span><b id="l2-bal">-</b></div></div>
     <p class="small mut" id="l2-proof" style="margin:8px 0"></p>
     <div class="row" style="gap:8px"><button type="button" class="btn sec" id="l2-drip">Get L2 test coins</button></div>
-    <label style="margin-top:12px">Send to account id <a href="#" id="l2-self" class="small">(use mine)</a></label><input id="l2-to" autocomplete="off" placeholder="64 hex characters">
+    <label style="margin-top:12px">Pay to (short name or account id)</label><input id="l2-to" autocomplete="off" autocapitalize="none" placeholder="vey1@name">
     <label style="margin-top:10px">Amount</label><input id="l2-amt" inputmode="decimal" placeholder="0.0" autocomplete="off">
     <p class="small mut" id="l2-fee" style="margin:8px 0 0"></p>
-    <div class="row" style="gap:8px;margin-top:10px"><button type="button" class="btn" id="l2-send">Send on L2</button><button type="button" class="btn sec" id="l2-withdraw">Request withdrawal</button></div>
+    <div class="row" style="gap:8px;margin-top:10px"><button type="button" class="btn" id="l2-send">Send on L2</button><button type="button" class="btn sec" id="l2-lock">Lock public VEY onto L2</button></div>
     <p class="small mut" id="l2-limits" style="margin:10px 0 0"></p>
-    <p class="small mut" style="margin:6px 0 0">Honest limits: L1 keeps the L2 state root and the data, but does not check the steps yet (no validity proof). There is no bridge yet: L2 coins are test coins and a withdrawal only queues on L2.</p>
+    <p class="small mut" style="margin:6px 0 0">Honest limits: this is a test lane. L1 keeps the L2 state root and the data, but does not check the steps yet (no validity proof), and one sequencer runs it. You can move back what you locked yourself; L2 VEY received from somebody else cannot be moved to L1 yet. Nothing is burned. Test chain only.</p>
    </div>
+   <div id="l2-locks" class="hidden" style="margin-top:12px"></div>
    <p class="notice hidden" id="l2-msg" role="status"></p>
   </div>
   <div class="pane" id="t-tokens">

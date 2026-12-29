@@ -93,6 +93,9 @@ impl Wallet {
     pub fn address(&self) -> Option<String> {
         self.spend.as_ref().map(|k| k.address().encode())
     }
+    pub fn account_id(&self) -> H256 {
+        self.scan.account_id
+    }
     pub fn account_id_hex(&self) -> String {
         to_hex(&self.scan.account_id)
     }
@@ -708,11 +711,91 @@ impl Wallet {
         let from_pk = self.account_pk()?;
         self.sign_account_tx(Tx::PoolLock { from_pk, token, shares, until, fee, nonce, sig: vec![] })
     }
+    /// Test chain only. Stake `amount` VEY; `days` is 0 (flexible), 30, 90 or 180.
+    pub fn build_vault_lock(&self, amount: u64, days: u16, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::VaultLock { from_pk, amount, days, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Take the reward of one staking lock.
+    pub fn build_vault_claim(&self, position: H256, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::VaultClaim { from_pk, position, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Stop one staking lock; it is paid back after the exit delay.
+    pub fn build_vault_exit(&self, position: H256, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::VaultExit { from_pk, position, fee, nonce, sig: vec![] })
+    }
     /// Module DEX v1.1: make a token and open its VEY pool in ONE transaction; `lock_until` 0 = no lock.
     #[allow(clippy::too_many_arguments)]
     pub fn build_token_launch(&self, symbol: &str, name: &str, decimals: u8, supply: u64, vey_amount: u64, token_amount: u64, lock_until: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
         let from_pk = self.account_pk()?;
         self.sign_account_tx(Tx::TokenLaunch { from_pk, symbol: symbol.to_string(), name: name.to_string(), decimals, supply, vey_amount, token_amount, lock_until, fee, nonce, sig: vec![] })
+    }
+    /// Lock `amount` of VEY for `recipient` until `refund_height`. Only the recipient can take it,
+    /// and only by showing the 32-byte secret whose hash is `hashlock`. After that block only the
+    /// sender can take it back. Neither side holds the other's coin. The fee comes out of `amount`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_htlc_create(&self, recipient: H256, amount: u64, hash_alg: HashLock, hashlock: Vec<u8>, refund_height: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
+        if hashlock.len() != hash_alg.lock_len() {
+            return Err(format!("hashlock must be {} bytes for this lock", hash_alg.lock_len()));
+        }
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::HtlcCreate { from_pk, recipient, amount, hash_alg, hashlock, refund_height, fee, nonce, sig: vec![] })
+    }
+    /// Take a locked payment by showing the secret. Only the named recipient, and only before the refund block.
+    pub fn build_htlc_claim(&self, htlc: H256, preimage: Vec<u8>, fee: u64, nonce: u64) -> Result<Tx, String> {
+        if preimage.len() != HTLC_PREIMAGE_LEN {
+            return Err(format!("the secret must be {HTLC_PREIMAGE_LEN} bytes"));
+        }
+        let claimer_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::HtlcClaim { claimer_pk, htlc, preimage, fee, nonce, sig: vec![] })
+    }
+    /// Take a locked payment back. Only the sender, and only from the refund block onward.
+    pub fn build_htlc_refund(&self, htlc: H256, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let sender_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::HtlcRefund { sender_pk, htlc, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. List a new token on the VEY curve. `supply` is base units. `logo_hash` may be all zeros.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_curve_create(&self, symbol: &str, name: &str, decimals: u8, supply: u64, logo_hash: H256, creator_bps: u64, sniper: bool, max_trade_bps: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::CurveCreate { from_pk, symbol: symbol.to_string(), name: name.to_string(), decimals, supply, logo_hash, creator_bps, sniper, max_trade_bps, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Buy the curve with `vey_in` base units of public VEY.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_curve_buy(&self, token: H256, vey_in: u64, min_out: u64, deadline: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::CurveBuy { from_pk, token, vey_in, min_out, deadline, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Sell `token_in` base units back to the curve.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_curve_sell(&self, token: H256, token_in: u64, min_out: u64, deadline: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::CurveSell { from_pk, token, token_in, min_out, deadline, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Lock public VEY for an L2 credit. The returned transaction hash is the lock id.
+    pub fn build_l2_deposit(&self, rollup: u32, amount: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::L2Deposit { from_pk, rollup, amount, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Return a lock that no anchored batch has credited yet, or an unspent
+    /// credited lock after the fast lane has posted nothing for L2_HALT_BLOCKS.
+    pub fn build_l2_deposit_refund(&self, lock: H256, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::L2DepositRefund { from_pk, lock, fee, nonce, sig: vec![] })
+    }
+    /// Test chain only. Take a credited lock back. `withdraw_blob` is the anchored L2 batch that withdrew it.
+    pub fn build_l2_exit_claim(&self, lock: H256, withdraw_blob: Vec<u8>, fee: u64, nonce: u64) -> Result<Tx, String> {
+        let from_pk = self.account_pk()?;
+        self.sign_account_tx(Tx::L2ExitClaim { from_pk, lock, withdraw_blob, fee, nonce, sig: vec![] })
+    }
+    /// L2 (testnet): sign a deposit of an L1 lock id onto this account.
+    pub fn sign_l2_deposit(&self, rollup: u32, lock: H256, amount: u64, nonce: u64) -> Result<veylon_l2rollup::RollupTx, String> {
+        let signer = self.account_signer()?;
+        let mut tx = veylon_l2rollup::RollupTx { kind: veylon_l2rollup::TX_DEPOSIT, pk: signer.public_key(), to: lock, amount, nonce, sig: Vec::new() };
+        tx.sig = signer.sign(&tx.sighash(rollup));
+        Ok(tx)
     }
     /// L2 (testnet): sign a transfer (`withdraw` false) or a withdrawal request with this wallet's account key.
     pub fn sign_l2_tx(&self, rollup: u32, withdraw: bool, to: H256, amount: u64, nonce: u64) -> Result<veylon_l2rollup::RollupTx, String> {

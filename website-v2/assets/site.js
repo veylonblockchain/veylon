@@ -4,8 +4,9 @@
 const VEY_SCRIPT = document.currentScript || document.querySelector('script[src*="site.js"]');
 // A page that names its network keeps it. A page that does not (dashboard, forge, pool, DEX) follows the node
 // that serves it: mainnet, unless a node on a test chain marked the page (meta "veylon-network").
-const VEY_PAGE_NET = (VEY_SCRIPT && VEY_SCRIPT.dataset.net) || (document.querySelector('meta[name="veylon-network"]') ? 'testnet' : 'mainnet');
-const VEY = {cfg: null, endpoint: null, bad: new Set(), pruned: new Set(), tried: [], root: (VEY_SCRIPT && VEY_SCRIPT.dataset.root) || './', net: VEY_PAGE_NET === 'testnet' ? 'testnet' : 'mainnet'};
+const VEY_TAG = document.querySelector('meta[name="veylon-network"]');
+const VEY_PAGE_NET = (VEY_TAG && VEY_TAG.content) || (VEY_SCRIPT && VEY_SCRIPT.dataset.net) || 'mainnet';
+const VEY = {cfg: null, endpoint: null, bad: new Set(), pruned: new Set(), tried: [], root: (VEY_SCRIPT && VEY_SCRIPT.dataset.root) || './', net: VEY_PAGE_NET === 'mainnet' ? 'mainnet' : 'testnet'};
 // Keep every page on the newest published version (see sw.js).
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register(VEY.root + 'sw.js', {updateViaCache: 'none'}).catch(() => {});
 // Developer switch, only on this computer: `?testchain=http://127.0.0.1:PORT` points the wallet at a local test chain.
@@ -37,7 +38,7 @@ function veySetMode(m, fromUser) {
 }
 // Primary pages (the same seven are the nodes of the home orb); the rest sit under "More".
 const VEY_NAV = [['wallet/', 'Wallet'], ['wallet/#dex', 'DEX'], ['wallet/#launch', 'Launch'], ['wallet/#domains', 'Domains'], ['explorer.html', 'Explorer'], ['pool.html', 'Mine'], ['veilos/', 'VeilOS'], ['download.html', 'Download']];
-const VEY_MORE = [['home.html', 'Home'], ['market.html', 'Market (test arena)'], ['launchpad.html', 'L2 Launchpad (test arena)'], ['holographic.html', 'Storage'], ['tools.html', 'Tools'], ['veilos-guide.html', 'VeilOS guide'], ['technology.html', 'Technology'], ['compare.html', 'Compare'], ['whitepaper.html', 'Whitepaper'], ['forge.html', 'Forge'], ['operators.html', 'Run a node'], ['roadmap.html', 'Roadmap'], ['rwa.html', 'RWA'], ['docs.html', 'Docs'], ['review.html', 'Security']];
+const VEY_MORE = [['home.html', 'Home'], ['market.html', 'Market (test arena)'], ['launchpad.html', 'L2 Launchpad (test arena)'], ['holographic.html', 'Storage'], ['accept.html', 'Accept VEY'], ['tools.html', 'Tools'], ['veilos-guide.html', 'VeilOS guide'], ['technology.html', 'Technology'], ['compare.html', 'Compare'], ['whitepaper.html', 'Whitepaper'], ['forge.html', 'Forge'], ['operators.html', 'Run a node'], ['roadmap.html', 'Roadmap'], ['rwa.html', 'RWA'], ['docs.html', 'Docs'], ['review.html', 'Security']];
 function veyHeader(active) {
   const R = VEY.root;
   const sb = document.createElement('div'); sb.className = 'statusbar';
@@ -407,7 +408,8 @@ function veyFooter() {
     <div class="row" style="margin-top:12px"><button type="button" class="btn sec devbtn">Developer Mode &middot; testnet</button></div>
     <div class="fstat">${VEY.net === 'mainnet' ? `<span>Mainnet live</span><a class="aibadge" id="vey-audit" href="${R}review.html"><i>&#10003;</i>Weekly AI self-check, not an external audit</a><a href="${R}roadmap.html">Roadmap</a>` : '<span>Test network: coins have no value and the chain may be reset.</span>'}</div>
     <p class="small" style="margin-top:10px">No premine, no token sale, no admin keys. <a href="${R}review.html">Security</a></p>
-    <p class="bspot"><a href="https://blockspot.io/coin/veylon-blockchain-vey/" target="_blank" rel="noopener noreferrer" title="Veylon Blockchain (VEY) on Blockspot.io, verified listing"><span>Listed on Blockspot</span><img src="${R}assets/blockspot-logo-white.svg" alt="Blockspot.io" width="76" height="20" loading="lazy" decoding="async"></a></p></div>`;
+    <p class="bspot"><a href="https://blockspot.io/coin/veylon-blockchain-vey/" target="_blank" rel="noopener noreferrer" title="Veylon Blockchain (VEY) on Blockspot.io, verified listing"><span>Listed on Blockspot</span><img src="${R}assets/blockspot-logo-white.svg" alt="Blockspot.io" width="76" height="20" loading="lazy" decoding="async"></a></p>
+    <p class="bspot"><a href="https://gatevia.io/funded_listings" target="_blank" rel="noopener noreferrer" title="Veylon Blockchain (VEY) on the Gatevia Community Funded Listings page"><span>Community listing campaign on Gatevia</span><img class="gv" src="${R}assets/gatevia-logo.png" alt="Gatevia" width="24" height="24" loading="lazy" decoding="async"></a></p></div>`;
   document.body.append(f);
   fetch(R + 'ai-review.json', {cache: 'no-store'}).then(r => r.ok ? r.json() : Promise.reject()).then(d => {
     const a = f.querySelector('#vey-audit'); if (a) a.title = 'AI-assisted review by the project, not an audit by an outside firm. Last: ' + d.last_review;

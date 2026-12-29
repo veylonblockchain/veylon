@@ -91,7 +91,6 @@ cannot be bought today.
 
 > **Superseded (2026-12-27).** The scenario tables in this section and the next two use the first design (name money split 50 % burned and 50 % reward reserve). Mainnet no longer does that: all name money goes to the Genesis Treasury and nothing is burned. Read the "Burned" and "Reward reserve" rows as "Genesis Treasury" (their sum); the miner-income tables are not recomputed and should not be quoted.
 
-
 These usage levels are **assumptions**, the same every year. They are not forecasts.
 
 | Per year | Small | Medium | Large |

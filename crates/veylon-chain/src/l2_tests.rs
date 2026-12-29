@@ -51,7 +51,20 @@ impl T {
         let algo = if self.c.height().is_multiple_of(2) { Algo::Cpu } else { Algo::Gpu };
         let a = Address::decode(&self.miner.address().unwrap()).unwrap();
         let t = self.c.template(&[(a, 1)], algo, txs, self.now, 0).unwrap();
-        assert_eq!(t.txs.len(), txs.len() + 1, "every tx must be included");
+        if t.txs.len() != txs.len() + 1 {
+            let mut why = Vec::new();
+            let mut s = self.c.state.clone();
+            s.height = self.c.height() + 1;
+            for tx in txs {
+                if let Err(e) = s.apply_tx(tx, u32::MAX) {
+                    why.push(format!("{}: {e}", tx.kind()));
+                }
+            }
+            if why.is_empty() {
+                why.push("the rule accepted the transaction, so the block skipped it for size".into());
+            }
+            panic!("template kept {} of {} user txs: {why:?}", t.txs.len().saturating_sub(1), txs.len());
+        }
         let b = solve(&self.c.pp, t, 0, 1_000_000).unwrap();
         let t0 = Instant::now();
         assert_eq!(self.c.add_block(b.clone(), self.now, true).unwrap(), Added::Tip);
@@ -218,5 +231,226 @@ fn l2_batches_anchor_on_l1_and_replay_to_the_same_roots() {
     println!(
         "METRICS l2_rollup={} l1_heights={:?} blob_bytes={:?} anchor_l1_ms={:?} replayed_txs={} state_root_after_batch2={} state_root_honest3={} lying_root_detected_by_replay=true",
         ROLLUP, l1_heights, commit_sizes, mine_ms, replayed, to_hex(&s2.state_root), to_hex(&honest_root3)
+    );
+}
+
+/// Public coins locked on L1 come back to the same account after the L2 batch withdraws them.
+/// Coins with no lock, a second claim, a claim before the credit, and a mainnet chain are refused.
+/// Nothing is burned.
+#[test]
+fn l2_locked_coins_come_back_and_unbacked_coins_do_not() {
+    let mut t = T::new();
+    let mut miner = Wallet::generate();
+    miner.ingest_genesis(&t.c.genesis).unwrap();
+    t.miner = miner;
+    let mut warm = Vec::new();
+    for _ in 0..4 {
+        let (b, _) = t.mine(&[]);
+        warm.push(b);
+    }
+    let mut seq = std::mem::replace(&mut t.miner, Wallet::generate());
+    for b in &warm {
+        sync_wallet(&mut seq, b);
+    }
+    let mut user = Wallet::generate();
+    user.ingest_genesis(&t.c.genesis).unwrap();
+    let uid = user.current_account_id();
+    let amount = 1_000_000_000u64;
+    let fee = t.c.state.params.min_fee;
+    t.c.state.reward_reserve -= amount + fee * 4;
+    t.c.state.accounts.entry(uid).or_default().available += amount + fee * 4;
+    t.c.state.check_supply().unwrap();
+    let start = t.c.state.accounts[&uid].available;
+    let burned = t.c.state.total_burned;
+
+    let mut main = t.c.state.clone();
+    main.chain_id = "veylon-mainnet".into();
+    let refused = main.apply_tx(&Tx::L2Deposit { from_pk: vec![1], rollup: ROLLUP, amount: 1, fee: 1, nonce: 0, sig: vec![] }, u32::MAX).unwrap_err();
+    assert!(refused.contains("test chain"), "{refused}");
+
+    let dep = user.build_l2_deposit(ROLLUP, amount, fee, 0).unwrap();
+    let lock = dep.hash();
+    let (b, _) = t.mine(&[dep]);
+    sync_wallet(&mut seq, &b);
+    assert_eq!(t.c.state.l2_locked, amount);
+    assert_eq!(t.c.state.accounts[&uid].available, start - amount - fee);
+    assert!(!t.c.state.l2_locks[&to_hex(&lock)].credited);
+
+    let refund = user.build_l2_deposit_refund(lock, fee, 1).unwrap();
+    let (b, _) = t.mine(&[refund]);
+    sync_wallet(&mut seq, &b);
+    assert_eq!(t.c.state.l2_locked, 0);
+    assert!(t.c.state.l2_locks[&to_hex(&lock)].closed);
+    assert!(t.c.state.l2_locks[&to_hex(&lock)].refunded, "a silence-exit refund is flagged so the L2 credit can be reversed");
+    assert_eq!(t.c.state.accounts[&uid].available, start - fee * 2);
+
+    let dep2 = user.build_l2_deposit(ROLLUP, amount, fee, 2).unwrap();
+    let lock2 = dep2.hash();
+    let (b, _) = t.mine(&[dep2]);
+    sync_wallet(&mut seq, &b);
+    assert_eq!(t.c.state.l2_locked, amount);
+
+    let early = user.build_l2_exit_claim(lock2, vec![0], fee, 3).unwrap();
+    let err = t.c.check_tx(&early, &[]).unwrap_err();
+    assert!(err.contains("not in an anchored"), "{err}");
+
+    let credit = user.sign_l2_deposit(ROLLUP, lock2, amount, 0).unwrap();
+    let mut l2 = RollupState::genesis(ROLLUP, &[]);
+    let blob_d = l2.encode_batch(&[credit]).unwrap();
+    let s1 = l2.apply_batch(&blob_d).unwrap();
+    assert_eq!(l2.account(&uid).balance, amount);
+    let tx1 = seq.build_l2_commit(ROLLUP, s1.l2_height, s1.state_root, blob_d.clone(), t.fee_for(blob_d.len())).unwrap();
+    let (b1, _) = t.mine(&[tx1]);
+    sync_wallet(&mut seq, &b1);
+    assert!(t.c.state.l2_locks[&to_hex(&lock2)].credited, "the anchored deposit marks the lock");
+
+    let late = user.build_l2_deposit_refund(lock2, fee, 3).unwrap();
+    let err = t.c.check_tx(&late, &[]).unwrap_err();
+    assert!(err.contains("already in an anchored"), "{err}");
+
+    let draw = user.sign_l2_tx(ROLLUP, true, [0u8; 32], amount, 1).unwrap();
+    let blob_w = l2.encode_batch(&[draw]).unwrap();
+    let s2 = l2.apply_batch(&blob_w).unwrap();
+    assert_eq!(l2.account(&uid).balance, 0);
+    assert_eq!(l2.pending_withdrawals().len(), 1);
+    let tx2 = seq.build_l2_commit(ROLLUP, s2.l2_height, s2.state_root, blob_w.clone(), t.fee_for(blob_w.len())).unwrap();
+    let (b2, _) = t.mine(&[tx2]);
+    sync_wallet(&mut seq, &b2);
+
+    let bad = user.build_l2_exit_claim(lock2, blob_d, fee, 3).unwrap();
+    let err = t.c.check_tx(&bad, &[]).unwrap_err();
+    assert!(err.contains("no matching withdrawal"), "{err}");
+
+    let claim = user.build_l2_exit_claim(lock2, blob_w.clone(), fee, 3).unwrap();
+    t.mine(&[claim]);
+    assert_eq!(t.c.state.l2_locked, 0);
+    assert!(t.c.state.l2_locks[&to_hex(&lock2)].closed);
+    assert!(!t.c.state.l2_locks[&to_hex(&lock2)].refunded, "an exit claim is not a refund; the L2 withdrawal already debited the account");
+    assert_eq!(t.c.state.accounts[&uid].available, start - fee * 4);
+    assert_eq!(t.c.state.total_burned, burned, "nothing is burned");
+
+    let again = user.build_l2_exit_claim(lock2, blob_w.clone(), fee, 4).unwrap();
+    let err = t.c.check_tx(&again, &[]).unwrap_err();
+    assert!(err.contains("already closed"), "{err}");
+
+    let ghost = user.build_l2_exit_claim([7u8; 32], blob_w, fee, 4).unwrap();
+    let err = t.c.check_tx(&ghost, &[]).unwrap_err();
+    assert!(err.contains("unknown lock"), "{err}");
+    println!("METRICS l2_exit amount={amount} fees_paid={} l2_locked_after=0 burned_delta=0", fee * 4);
+}
+
+/// The fast lane stops posting. An unspent lock comes back on L1, then a curve trade still
+/// clears on L1. A lock that was already moved on the lane does not pay the original account.
+#[test]
+fn l2_halt_returns_an_unspent_lock_and_l1_trade_still_works() {
+    let mut t = T::new();
+    let mut miner = Wallet::generate();
+    miner.ingest_genesis(&t.c.genesis).unwrap();
+    t.miner = miner;
+    let mut warm = Vec::new();
+    for _ in 0..4 {
+        let (b, _) = t.mine(&[]);
+        warm.push(b);
+    }
+    let mut seq = std::mem::replace(&mut t.miner, Wallet::generate());
+    for b in &warm {
+        sync_wallet(&mut seq, b);
+    }
+    let mut user = Wallet::generate();
+    user.ingest_genesis(&t.c.genesis).unwrap();
+    let uid = user.current_account_id();
+    let amount = 1_000_000_000u64;
+    let seed = veylon_types::dex::CURVE_SEED_VEY;
+    let fee = t.c.state.params.min_fee;
+    let purse = amount * 3 + seed + fee * 40;
+    t.c.state.reward_reserve -= purse;
+    t.c.state.accounts.entry(uid).or_default().available += purse;
+    t.c.state.check_supply().unwrap();
+    let start = t.c.state.accounts[&uid].available;
+    let burned = t.c.state.total_burned;
+
+    let dep = user.build_l2_deposit(ROLLUP, amount, fee, 0).unwrap();
+    let lock = dep.hash();
+    let (b, _) = t.mine(&[dep]);
+    sync_wallet(&mut seq, &b);
+    let credit = user.sign_l2_deposit(ROLLUP, lock, amount, 0).unwrap();
+    let mut l2 = RollupState::genesis(ROLLUP, &[]);
+    let blob = l2.encode_batch(&[credit]).unwrap();
+    let rooted = l2.apply_batch(&blob).unwrap();
+    let commit = seq.build_l2_commit(ROLLUP, rooted.l2_height, rooted.state_root, blob.clone(), t.fee_for(blob.len())).unwrap();
+    let (b, _) = t.mine(&[commit]);
+    sync_wallet(&mut seq, &b);
+    assert!(t.c.state.l2_locks[&to_hex(&lock)].credited);
+
+    let refund = user.build_l2_deposit_refund(lock, fee, 1).unwrap();
+    let mut main = t.c.state.clone();
+    main.chain_id = "veylon-mainnet".into();
+    let refused = main.apply_tx(&refund, u32::MAX).unwrap_err();
+    assert!(refused.contains("test chain"), "{refused}");
+
+    let mut waited = 0u64;
+    loop {
+        match t.c.check_tx(&refund, &[]) {
+            Ok(()) => break,
+            Err(e) if e.contains("already in an anchored") => {
+                let (b, _) = t.mine(&[]);
+                sync_wallet(&mut seq, &b);
+                waited += 1;
+                assert!(waited <= veylon_types::L2_HALT_BLOCKS + 2, "{e} after {waited}");
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    let (b, exit_ms) = t.mine(&[refund]);
+    sync_wallet(&mut seq, &b);
+    assert_eq!(t.c.state.l2_locked, 0);
+    assert!(t.c.state.l2_locks[&to_hex(&lock)].closed);
+    assert_eq!(t.c.state.accounts[&uid].available, start - fee * 2);
+    assert_eq!(t.c.state.total_burned, burned);
+
+    let create = user.build_curve_create("HALT", "Halt trade", 9, 1_000_000 * amount, [0u8; 32], 0, false, 0, fee, 2).unwrap();
+    let (b, create_ms) = t.mine(&[create]);
+    sync_wallet(&mut seq, &b);
+    let token = veylon_types::launch_token_id(&user.account_pk().unwrap(), "HALT", 2);
+    let deadline = t.c.height() + 500;
+    let buy = user.build_curve_buy(token, amount, 1, deadline, fee, 3).unwrap();
+    let (b, buy_ms) = t.mine(&[buy]);
+    sync_wallet(&mut seq, &b);
+    let l1_real = {
+        let curve = &t.c.state.dex_curves[&to_hex(&token)];
+        assert!(!curve.graduated);
+        assert!(curve.real_vey > seed);
+        curve.real_vey
+    };
+    assert_eq!(t.c.state.l2_locked, 0);
+    assert_eq!(t.c.state.total_burned, burned);
+
+    let dep2 = user.build_l2_deposit(ROLLUP, amount, fee, 4).unwrap();
+    let lock2 = dep2.hash();
+    let (b, _) = t.mine(&[dep2]);
+    sync_wallet(&mut seq, &b);
+    let credit2 = user.sign_l2_deposit(ROLLUP, lock2, amount, 1).unwrap();
+    let blob_d = l2.encode_batch(&[credit2]).unwrap();
+    let rooted2 = l2.apply_batch(&blob_d).unwrap();
+    let commit2 = seq.build_l2_commit(ROLLUP, rooted2.l2_height, rooted2.state_root, blob_d.clone(), t.fee_for(blob_d.len())).unwrap();
+    let (b, _) = t.mine(&[commit2]);
+    sync_wallet(&mut seq, &b);
+    let moved = user.sign_l2_tx(ROLLUP, false, [9u8; 32], 1, 2).unwrap();
+    let blob_m = l2.encode_batch(&[moved]).unwrap();
+    let rooted3 = l2.apply_batch(&blob_m).unwrap();
+    let commit3 = seq.build_l2_commit(ROLLUP, rooted3.l2_height, rooted3.state_root, blob_m.clone(), t.fee_for(blob_m.len())).unwrap();
+    let (b, _) = t.mine(&[commit3]);
+    sync_wallet(&mut seq, &b);
+    for _ in 0..waited {
+        let (b, _) = t.mine(&[]);
+        sync_wallet(&mut seq, &b);
+    }
+    let stuck = user.build_l2_deposit_refund(lock2, fee, 5).unwrap();
+    let err = t.c.check_tx(&stuck, &[]).unwrap_err();
+    assert!(err.contains("moved on the fast lane"), "{err}");
+    assert_eq!(t.c.state.l2_locked, amount);
+    assert_eq!(t.c.state.total_burned, burned);
+    println!(
+        "METRICS l2_halt waited_blocks={waited} exit_ms={exit_ms:.3} create_ms={create_ms:.3} buy_ms={buy_ms:.3} l1_real_vey={l1_real} l2_locked_unspent=0 l2_locked_moved={amount} burned_delta=0"
     );
 }

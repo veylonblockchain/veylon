@@ -9,6 +9,7 @@ veylon-crypto.workspace = true
 veylon-types.workspace = true
 veylon-proof.workspace = true
 veylon-pow.workspace = true
+veylon-l2rollup.workspace = true
 veylon-storage = { path = "../veylon-storage" }
 serde.workspace = true
 serde_json.workspace = true

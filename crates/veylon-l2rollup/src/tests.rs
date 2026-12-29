@@ -219,3 +219,68 @@ fn blob_size_is_bounded_by_l1_data_limit() {
     big.resize(L2_MAX_DATA + 1, 0);
     assert!(Batch::decode(&big).is_err());
 }
+
+#[test]
+fn refund_reversal_removes_only_the_deposit_credit() {
+    let (user, seq, other) = (key(11), key(12), key(13));
+    let lock = [0xAB; 32];
+    let mut st = RollupState::genesis(rollup(), &[(id(&seq), 1_000), (id(&user), 50)]);
+    let dep = RollupTx::deposit(rollup(), &user, lock, 400, 0);
+    let b1 = st.encode_batch(&[dep]).unwrap();
+    st.apply_batch(&b1).unwrap();
+    assert_eq!(st.account(&id(&user)), L2Account { balance: 450, nonce: 1 });
+    assert_eq!(st.total_allocated, 1_450);
+    assert_eq!(st.deposit_of(&lock), Some((id(&user), 400)));
+
+    // the same lock cannot be credited twice
+    let dup = RollupTx::deposit(rollup(), &user, lock, 400, 1);
+    let b_dup = st.encode_batch(&[dup]).unwrap();
+    assert!(st.clone().apply_batch(&b_dup).unwrap_err().contains("already credited"));
+
+    // only the sequencer can sign a reversal, and the amount must match the credit
+    let bad_signer = RollupTx::revoke_deposit(rollup(), &user, lock, 400, 1);
+    let b_bad = Batch { rollup: rollup(), prev_height: st.height, l2_height: st.height + 1, txs: vec![bad_signer] }.encode().unwrap();
+    assert!(st.clone().apply_batch(&b_bad).unwrap_err().contains("only the rollup sequencer"));
+    let wrong_amt = RollupTx::revoke_deposit(rollup(), &seq, lock, 399, 0);
+    let b_wa = st.encode_batch(&[wrong_amt]).unwrap();
+    assert!(st.clone().apply_batch(&b_wa).unwrap_err().contains("does not match"));
+
+    // honest reversal: user keeps the 50 that was already theirs, the 400 credit disappears,
+    // the sequencer nonce moves, nothing negative and supply is back to 1,050
+    let rev = RollupTx::revoke_deposit(rollup(), &seq, lock, 400, 0);
+    let b2 = st.encode_batch(&[rev]).unwrap();
+    st.apply_batch(&b2).unwrap();
+    assert_eq!(st.account(&id(&user)), L2Account { balance: 50, nonce: 2 });
+    assert_eq!(st.account(&id(&seq)), L2Account { balance: 1_000, nonce: 1 });
+    assert_eq!(st.total_allocated, 1_050);
+    assert_eq!(st.deposit_of(&lock), None);
+    assert_eq!(st.revoked_count(), 1);
+    assert_eq!(st.check_supply(), Ok(()));
+
+    // replay on a fresh state reaches the same root
+    let mut fresh = RollupState::genesis(rollup(), &[(id(&seq), 1_000), (id(&user), 50)]);
+    fresh.apply_batch(&b1).unwrap();
+    fresh.apply_batch(&b2).unwrap();
+    assert_eq!(fresh.root(), st.root());
+
+    // a revoked lock can neither be credited again nor revoked twice
+    let re = RollupTx::deposit(rollup(), &user, lock, 400, 2);
+    let b_re = st.encode_batch(&[re]).unwrap();
+    assert!(st.clone().apply_batch(&b_re).unwrap_err().contains("already credited"));
+    let rev2 = RollupTx::revoke_deposit(rollup(), &seq, lock, 400, 1);
+    let b_r2 = st.encode_batch(&[rev2]).unwrap();
+    assert!(st.clone().apply_batch(&b_r2).unwrap_err().contains("no open deposit"));
+
+    // if the credited coins were already moved, the reversal is refused and the batch does not apply
+    let mut moved = RollupState::genesis(rollup(), &[(id(&seq), 1_000)]);
+    let b3 = moved.encode_batch(&[RollupTx::deposit(rollup(), &user, [0xCD; 32], 400, 0)]).unwrap();
+    moved.apply_batch(&b3).unwrap();
+    let t = RollupTx::transfer(rollup(), &user, id(&other), 100, 1);
+    let b4 = moved.encode_batch(&[t]).unwrap();
+    moved.apply_batch(&b4).unwrap();
+    let r = RollupTx::revoke_deposit(rollup(), &seq, [0xCD; 32], 400, 0);
+    let b5 = moved.encode_batch(&[r]).unwrap();
+    let before = moved.root();
+    assert!(moved.apply_batch(&b5).unwrap_err().contains("already moved"));
+    assert_eq!(moved.root(), before, "a failed reversal leaves the state untouched");
+}

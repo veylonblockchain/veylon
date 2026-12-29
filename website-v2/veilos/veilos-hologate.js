@@ -556,7 +556,8 @@
   async function probeLiveQuorumNodes() {
     const activeNetBtn = document.querySelector(".net-btn.on");
     const net = activeNetBtn && activeNetBtn.dataset.net === "testnet" ? "testnet" : "mainnet";
-    const nodes = LIVE_NODES[net] || LIVE_NODES.mainnet;
+    const lab = window.VeylonLab && window.VeylonLab.origin;
+    const nodes = lab ? [{ label: "This computer", base: lab }] : (LIVE_NODES[net] || LIVE_NODES.mainnet);
     liveTotalChecked = nodes.length;
     let up = 0;
     let foundBase = null;

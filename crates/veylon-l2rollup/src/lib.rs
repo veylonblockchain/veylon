@@ -15,10 +15,10 @@
 //! What this is NOT yet (honest limits):
 //!  * no STARK/VALIDITY PROOF: L1 stores the root; it does not check the state transition. Replay from
 //!    the blob lets anyone check a batch, but a lying sequencer is not slashed by L1 yet;
-//!  * no L1 <-> L2 bridge: withdrawals are queued on L2 only (no L1 payout), deposits are genesis
-//!    allocations, not L1 locks;
+//!  * an L1 lock can be credited with kind `deposit` and paid back by `Tx::L2ExitClaim` on a test
+//!    chain. Faucet coins have no lock, so a withdrawal of those coins still only queues;
 //!  * one sequencer per rollup id (enforced by L1 on `L2Commit`). Test chains only for now.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use veylon_crypto::hash::{hash, H256};
 use veylon_crypto::keys::account_id;
@@ -29,6 +29,14 @@ pub const L2_BATCH_MAGIC: &[u8; 4] = b"VYL2";
 pub const L2_BATCH_VERSION: u8 = 1;
 pub const TX_TRANSFER: u8 = 1;
 pub const TX_WITHDRAW: u8 = 2;
+/// Credits an account by `amount` and raises the L2 supply by the same amount.
+/// `to` is the id of the L1 lock. A second credit of the same lock is refused.
+pub const TX_DEPOSIT: u8 = 3;
+/// Reverses an unspent deposit credit after the same lock was refunded on L1 (silence exit).
+/// Signed by the sequencer; debits the account that received the deposit credit, lowers the L2
+/// supply and refuses to touch coins that were already moved. Anyone replaying the blob checks
+/// the signature, the lock record and the supply invariant, so the reversal is deterministic.
+pub const TX_REVOKE_DEPOSIT: u8 = 4;
 /// Hard cap on transactions per batch (the 32 KiB blob allows about 5 full ML-DSA-65 transactions).
 pub const L2_MAX_TXS_PER_BATCH: usize = 256;
 
@@ -70,13 +78,42 @@ impl RollupTx {
         tx
     }
 
+    /// Credit `amount` against an L1 lock id. The signer is the account that receives the credit.
+    pub fn deposit(rollup: u32, signer: &SigningKey, lock: H256, amount: u64, nonce: u64) -> Self {
+        let mut tx = RollupTx { kind: TX_DEPOSIT, pk: signer.public_key().to_vec(), to: lock, amount, nonce, sig: Vec::new() };
+        tx.sig = signer.sign(&tx.sighash(rollup));
+        tx
+    }
+
+    /// Reverse a deposit credit whose L1 lock was refunded. Signed by the sequencer.
+    pub fn revoke_deposit(rollup: u32, sequencer: &SigningKey, lock: H256, amount: u64, nonce: u64) -> Self {
+        let mut tx = RollupTx { kind: TX_REVOKE_DEPOSIT, pk: sequencer.public_key().to_vec(), to: lock, amount, nonce, sig: Vec::new() };
+        tx.sig = sequencer.sign(&tx.sighash(rollup));
+        tx
+    }
+
     /// Plain JSON form for the wallet and the node API (all binary fields as hex).
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "kind": if self.kind == TX_WITHDRAW { "withdraw" } else { "transfer" },
+            "kind": match self.kind {
+                TX_WITHDRAW => "withdraw",
+                TX_DEPOSIT => "deposit",
+                TX_REVOKE_DEPOSIT => "revoke",
+                _ => "transfer",
+            },
             "pk": hex::encode(&self.pk), "to": hex::encode(self.to), "amount": self.amount.to_string(),
             "nonce": self.nonce, "sig": hex::encode(&self.sig),
         })
+    }
+
+    /// Stable display name of a transaction kind.
+    pub fn kind_name(kind: u8) -> &'static str {
+        match kind {
+            TX_WITHDRAW => "withdraw",
+            TX_DEPOSIT => "deposit",
+            TX_REVOKE_DEPOSIT => "revoke",
+            _ => "transfer",
+        }
     }
 
     pub fn from_json(v: &serde_json::Value) -> Result<Self, String> {
@@ -86,7 +123,9 @@ impl RollupTx {
         let kind = match v.get("kind").and_then(|x| x.as_str()) {
             Some("transfer") => TX_TRANSFER,
             Some("withdraw") => TX_WITHDRAW,
-            _ => return Err("kind must be transfer or withdraw".into()),
+            Some("deposit") => TX_DEPOSIT,
+            Some("revoke") => TX_REVOKE_DEPOSIT,
+            _ => return Err("kind must be transfer, withdraw, deposit or revoke".into()),
         };
         let to: H256 = if kind == TX_WITHDRAW { [0u8; 32] } else { hexf("to")?.try_into().map_err(|_| "to must be 32 bytes of hex")? };
         let num = |k: &str| -> Result<u64, String> {
@@ -147,7 +186,7 @@ impl RollupTx {
             Ok(s)
         }
         let kind = take(b, at, 1)?[0];
-        if kind != TX_TRANSFER && kind != TX_WITHDRAW {
+        if kind != TX_TRANSFER && kind != TX_WITHDRAW && kind != TX_DEPOSIT && kind != TX_REVOKE_DEPOSIT {
             return Err(format!("unknown L2 transaction kind {kind}"));
         }
         let to = H256::try_from(take(b, at, 32)?).map_err(|_| "L2 batch bad address length")?;
@@ -319,26 +358,51 @@ pub struct RollupState {
     pub total_allocated: u64,
     accounts: BTreeMap<H256, L2Account>,
     withdrawals: Vec<Withdrawal>,
+    /// L1 lock ids already credited. Not part of the state root. Replay of the same blobs fills it again.
+    locks: BTreeSet<H256>,
+    /// Open deposit credits: lock id -> (account that received the credit, amount). Rebuilt on replay.
+    deposits: BTreeMap<H256, (H256, u64)>,
+    /// Deposit credits reversed after an L1 refund. Kept so the same credit cannot be revived.
+    revoked: BTreeSet<H256>,
+    /// The account allowed to sign a refund reversal: the first entry of the genesis allocation.
+    /// Zero when the genesis allocation is empty; then no reversal is accepted.
+    sequencer: H256,
 }
 
 impl RollupState {
     /// Empty L2 at height 0 with a fixed allocation (total VEY on L2, base units).
+    /// The first allocated account is the rollup's sequencer: only it may sign the reversal of a
+    /// deposit credit after the matching L1 lock was refunded.
     pub fn genesis(rollup: u32, alloc: &[(H256, u64)]) -> Self {
         let mut accounts: BTreeMap<H256, L2Account> = BTreeMap::new();
         let mut total = 0u64;
+        let mut sequencer = [0u8; 32];
         for (id, amount) in alloc {
             if *amount == 0 {
                 continue;
+            }
+            if sequencer == [0u8; 32] {
+                sequencer = *id;
             }
             total = total.checked_add(*amount).expect("L2 genesis allocation overflows u64");
             let a = accounts.entry(*id).or_default();
             a.balance = a.balance.checked_add(*amount).expect("L2 genesis balance overflows u64");
         }
-        RollupState { rollup, height: 0, total_allocated: total, accounts, withdrawals: Vec::new() }
+        RollupState { rollup, height: 0, total_allocated: total, accounts, withdrawals: Vec::new(), locks: BTreeSet::new(), deposits: BTreeMap::new(), revoked: BTreeSet::new(), sequencer }
     }
 
     pub fn account(&self, id: &H256) -> L2Account {
         self.accounts.get(id).copied().unwrap_or_default()
+    }
+
+    /// The account holding an open deposit credit for an L1 lock, with its amount.
+    pub fn deposit_of(&self, lock: &H256) -> Option<(H256, u64)> {
+        self.deposits.get(lock).copied()
+    }
+
+    /// Number of deposit credits reversed after an L1 refund.
+    pub fn revoked_count(&self) -> usize {
+        self.revoked.len()
     }
 
     pub fn pending_withdrawals(&self) -> &[Withdrawal] {
@@ -420,7 +484,8 @@ impl RollupState {
             if tx.amount == 0 {
                 return Err(format!("transaction {i}: amount must be above 0"));
             }
-            if acc.balance < tx.amount {
+            let debits_signer = tx.kind == TX_TRANSFER || tx.kind == TX_WITHDRAW;
+            if debits_signer && acc.balance < tx.amount {
                 return Err(format!("transaction {i}: insufficient L2 balance"));
             }
             match tx.kind {
@@ -443,6 +508,45 @@ impl RollupState {
                     next.accounts.insert(from, from_acc);
                     let index = u32::try_from(next.withdrawals.len()).map_err(|_| "too many pending withdrawals")?;
                     next.withdrawals.push(Withdrawal { index, account: from, amount: tx.amount, height: next.height });
+                }
+                TX_DEPOSIT => {
+                    if tx.to == [0u8; 32] {
+                        return Err(format!("transaction {i}: a deposit needs the L1 lock id"));
+                    }
+                    if next.locks.contains(&tx.to) {
+                        return Err(format!("transaction {i}: this L1 lock is already credited"));
+                    }
+                    let mut from_acc = acc;
+                    from_acc.balance = from_acc.balance.checked_add(tx.amount).ok_or("L2 balance overflow")?;
+                    from_acc.nonce += 1;
+                    next.total_allocated = next.total_allocated.checked_add(tx.amount).ok_or("L2 supply overflow")?;
+                    next.accounts.insert(from, from_acc);
+                    next.locks.insert(tx.to);
+                    next.deposits.insert(tx.to, (from, tx.amount));
+                }
+                TX_REVOKE_DEPOSIT => {
+                    if next.sequencer == [0u8; 32] || from != next.sequencer {
+                        return Err(format!("transaction {i}: only the rollup sequencer can reverse a deposit credit"));
+                    }
+                    let Some(&(owner, credited)) = next.deposits.get(&tx.to) else {
+                        return Err(format!("transaction {i}: this L1 lock has no open deposit credit on L2"));
+                    };
+                    if credited != tx.amount {
+                        return Err(format!("transaction {i}: the reversal amount does not match the deposit"));
+                    }
+                    let mut seq_acc = acc;
+                    seq_acc.nonce += 1;
+                    next.accounts.insert(from, seq_acc);
+                    let mut owner_acc = next.accounts.get(&owner).copied().unwrap_or_default();
+                    if owner_acc.balance < tx.amount {
+                        return Err(format!("transaction {i}: the credited coins were already moved"));
+                    }
+                    owner_acc.balance -= tx.amount;
+                    owner_acc.nonce += 1;
+                    next.accounts.insert(owner, owner_acc);
+                    next.total_allocated = next.total_allocated.checked_sub(tx.amount).ok_or("L2 supply underflow")?;
+                    next.deposits.remove(&tx.to);
+                    next.revoked.insert(tx.to);
                 }
                 _ => return Err(format!("transaction {i}: unknown kind {}", tx.kind)),
             }

@@ -54,9 +54,8 @@ pub struct PoolServerConfig {
     /// lowest share difficulty handed out (protects the node's verification CPU)
     #[serde(default = "default_min_diff")]
     pub min_share_diff: u64,
-    /// Open pool for weak machines: the highest hashrate (H/s) credited to ONE connection (client IP,
-    /// all its addresses and workers together). Shares are capped in difficulty and rate, so work above
-    /// this is simply not paid. 0 = no limit.
+    /// Optional hand limit for the old window mode: highest hashrate (H/s) credited to one connection.
+    /// The public share bank ignores this. 0 = no limit.
     #[serde(default)]
     pub max_client_hps: u64,
     /// Most of the payout weights one connection may hold, in basis points (2500 = 25%). The excess
@@ -130,13 +129,14 @@ impl PoolServerConfig {
         Ok(())
     }
 
-    /// The "open pool for weak machines" preset: numbers to be tuned from testnet measurements.
+    /// Public pool: the share bank. Payouts follow proven work. No hashrate cap and no payout cap.
+    /// A share is never dropped unpaid. Big and small machines use the same rule.
     pub fn open_preset(&mut self) {
-        if self.max_client_hps == 0 { self.max_client_hps = OPEN_MAX_CLIENT_HPS }
-        if self.max_client_bps == 0 { self.max_client_bps = OPEN_MAX_CLIENT_BPS }
-        if self.max_network_bps == 0 { self.max_network_bps = OPEN_MAX_NETWORK_BPS }
-        if self.max_addr_bps == 0 { self.max_addr_bps = OPEN_MAX_ADDR_BPS }
-        self.public_payout = true;
+        self.max_client_hps = 0;
+        self.max_client_bps = 0;
+        self.max_network_bps = 0;
+        self.max_addr_bps = 0;
+        self.bank_preset();
     }
 
     /// Pool v1 "share bank" mode: no caps, public payouts, ledger accounting.
@@ -171,12 +171,7 @@ impl PoolServerConfig {
     }
 }
 
-/// Defaults of the open pool preset.
-pub const OPEN_MAX_CLIENT_HPS: u64 = 100;
-pub const OPEN_MAX_CLIENT_BPS: u64 = 2_500;
-pub const OPEN_MAX_NETWORK_BPS: u64 = 3_000;
-pub const OPEN_MAX_ADDR_BPS: u64 = 2_500;
-/// Per-connection windows for the open pool limits.
+/// Per-connection windows for an optional hand-set limit. The public pool does not turn these on.
 const CLIENT_WINDOW_MS: u64 = 60_000;
 const MAX_CLIENTS: usize = 20_000;
 const JOBS_PER_CLIENT_MIN: usize = 30;
@@ -499,7 +494,8 @@ impl PoolServer {
             *w.entry(s.address.clone()).or_default() += s.difficulty as u128;
             *by_client.entry(s.client.as_str()).or_default().entry(s.address.as_str()).or_default() += s.difficulty as u128;
         }
-        if self.cfg.max_client_bps > 0 {
+        // The share bank ignores payout caps: a cap is bypassed by extra names and cuts honest work.
+        if !self.cfg.ledger && self.cfg.max_client_bps > 0 {
             // nobody holds more than max_client_bps of the weights: the excess is shared by the others
             let sums: Vec<u128> = by_client.values().map(|m| m.values().sum()).collect();
             if let Some(c) = cap_level(&sums, self.cfg.max_client_bps) {
@@ -517,7 +513,7 @@ impl PoolServer {
                 w.retain(|_, x| *x > 0);
             }
         }
-        if self.cfg.max_addr_bps > 0 {
+        if !self.cfg.ledger && self.cfg.max_addr_bps > 0 {
             // the same cap per ADDRESS: one address never holds more than max_addr_bps of the weights
             let sums: Vec<u128> = w.values().copied().collect();
             if let Some(c) = cap_level(&sums, self.cfg.max_addr_bps) {
@@ -576,13 +572,13 @@ impl PoolServer {
     /// Share difficulty for a worker on a network difficulty.
     pub fn share_difficulty(&self, key: &(String, String), network_diff: u64, now: u64) -> u64 {
         let net = network_diff.max(1);
-        let cap = if self.cfg.max_client_hps > 0 { self.cfg.max_client_hps.saturating_mul(self.cfg.target_share_secs.max(1)).max(1) } else { u64::MAX };
+        let hashrate_cap = if self.cfg.ledger || self.cfg.max_client_hps == 0 { u64::MAX } else { self.cfg.max_client_hps.saturating_mul(self.cfg.target_share_secs.max(1)).max(1) };
         if self.cfg.share_diff > 0 {
-            let cap = if self.cfg.ledger { cap.min((net / 16).max(1)) } else { cap };
+            let cap = if self.cfg.ledger { hashrate_cap.min((net / 16).max(1)) } else { hashrate_cap };
             return self.cfg.share_diff.min(cap).clamp(1, net);
         }
         let min = self.cfg.min_share_diff.max(1).min(net);
-        let cap = if self.cfg.ledger { cap.min((net / 16).max(1)) } else { cap };
+        let cap = if self.cfg.ledger { hashrate_cap.min((net / 16).max(1)) } else { hashrate_cap };
         let target = self.cfg.target_share_secs.max(1) as f64;
         let rate = self.workers.get(key).and_then(|w| w.hashrate(now).or(if w.hint > 0.0 { Some(w.hint) } else { None }));
         let d = match rate {
@@ -603,7 +599,8 @@ impl PoolServer {
 
     /// Same, for the connection `client` (its IP): the open pool limits apply per connection.
     pub fn new_job_from(&mut self, chain: &PowChain, mempool: &[Tx], client: &str, address: &str, worker: Option<&str>, hashrate_hint: Option<f64>, now: u64) -> Result<(String, Value), String> {
-        if self.cfg.limited() {
+        // A share-bank pool does not pause itself for being large. Optional caps apply only to the old window mode.
+        if !self.cfg.ledger && self.cfg.limited() {
             // the share cap needs a full window to mean anything, and it must never stall the chain:
             // if no block came for STALL_MS the pool is allowed to mine (nobody else is)
             let tip_time = chain.block_at(chain.height()).map(|b| b.header.timestamp_ms).unwrap_or(0);
@@ -1264,6 +1261,52 @@ mod tests {
         println!("ONE ADDRESS over 12 connections: connection cap only {:.1}% -> with address cap {:.1}%", before * 100.0, after * 100.0);
         assert!(before > 0.5, "{before}");
         assert!(after < 0.26, "{after}");
+    }
+
+    /// The public preset clears the old 25% and 100 H/s cuts. One address that did 1 200 of 1 801
+    /// work keeps that weight. A home share is still owed after 30 blocks found by a rig.
+    #[test]
+    fn public_pool_pays_proven_work_without_a_cap() {
+        let (chain, _, a) = setup();
+        let mut cfg = PoolServerConfig { max_client_hps: 100, max_client_bps: 2_500, max_addr_bps: 2_500, max_network_bps: 3_000, ..Default::default() };
+        cfg.open_preset();
+        assert!(cfg.ledger && cfg.public_payout);
+        assert_eq!((cfg.max_client_hps, cfg.max_client_bps, cfg.max_addr_bps, cfg.max_network_bps), (0, 0, 0, 0));
+        let mut srv = PoolServer::new(cfg, &chain.genesis.chain_id, "test");
+        assert!(srv.ledger.is_some());
+        srv.cfg.max_client_bps = 2_500;
+        srv.cfg.max_addr_bps = 2_500;
+        srv.cfg.max_client_hps = 100;
+        let honest: Vec<String> = (0..6).map(|_| Wallet::generate().address().unwrap()).collect();
+        for h in &honest {
+            srv.window.push_back(ShareRec { address: h.clone(), difficulty: 100, client: h.clone() });
+        }
+        for i in 0..12 {
+            srv.window.push_back(ShareRec { address: a[1].clone(), difficulty: 100, client: format!("ip{i}") });
+        }
+        let w = srv.payout_weights_from(&a[0], 1, "other");
+        let tot: u128 = w.iter().map(|x| x.1).sum();
+        let mine: u128 = w.iter().filter(|x| x.0 == a[1]).map(|x| x.1).sum();
+        let bps = mine * 10_000 / tot.max(1);
+        println!("PUBLIC whale_weight={mine} total={tot} whale_bps={bps} work=1200/1801 old_cap_bps=2500");
+        assert_eq!(mine, 1200, "proven work must not be cut");
+        assert!(bps > 6_000, "{bps}");
+        let key = (a[1].clone(), "rig".to_string());
+        srv.workers.entry(key.clone()).or_default().hint = 1e9;
+        let d = srv.share_difficulty(&key, 1_000_000_000, 2_000_000);
+        println!("PUBLIC share_diff_for_1e9_Hs={d} network=1000000000 old_credit_cap=1000");
+        assert!(d > 1_000, "{d}");
+        let mut led = srv.ledger.take().unwrap();
+        led.add_share("home", 100).unwrap();
+        let mut home_paid = 0u64;
+        for _ in 0..30 {
+            led.add_share("rig", 100_000).unwrap();
+            let paid = led.on_block(1_000_000_000, 100_000, "rig").unwrap();
+            home_paid += paid.iter().filter(|p| p.0 == "home").map(|p| p.1).sum::<u64>();
+        }
+        let left = led.balance("home");
+        println!("HOME balance={left} paid_out={home_paid} work_left={}", led.work_of("home"));
+        assert!(left > 0 || home_paid > 0, "the home share was dropped unpaid");
     }
 
     /// The job carries what a miner needs to check the block: header, transaction hashes, coinbase.

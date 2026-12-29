@@ -84,6 +84,24 @@ pub fn tx_summary(tx: &Tx) -> Value {
             v["fee"] = json!(t.account_fee());
             v["transparent"] = json!(true);
         }
+        t @ (Tx::VaultLock { .. } | Tx::VaultClaim { .. } | Tx::VaultExit { .. }) => {
+            // staking (test chains): what was asked, in the open
+            let pk = match t {
+                Tx::VaultLock { from_pk, amount, days, .. } => {
+                    v["amount"] = json!(amount);
+                    v["days"] = json!(days);
+                    from_pk
+                }
+                Tx::VaultClaim { from_pk, position, .. } | Tx::VaultExit { from_pk, position, .. } => {
+                    v["position"] = json!(to_hex(position));
+                    from_pk
+                }
+                _ => unreachable!(),
+            };
+            v["from_account"] = json!(to_hex(&veylon_crypto::keys::account_id(pk)));
+            v["fee"] = json!(t.account_fee());
+            v["transparent"] = json!(true);
+        }
         t @ (Tx::EvmDeploy { .. } | Tx::EvmCall { .. } | Tx::BridgeDeposit { .. } | Tx::BridgeWithdraw { .. } | Tx::BridgeRelease { .. } | Tx::BridgeForcedExit { .. } | Tx::HtlcCreate { .. } | Tx::HtlcClaim { .. } | Tx::HtlcRefund { .. }) => {
             // T9 EVM / B1-B3 bridge / HTLC txs (PQ account-signed)
             v["fee"] = json!(t.account_fee());
@@ -272,6 +290,51 @@ pub fn tx_summary(tx: &Tx) -> Value {
             v["l2_height"] = json!(l2_height);
             v["state_root"] = json!(to_hex(state_root));
             v["data_bytes"] = json!(data.len());
+        }
+        Tx::L2Deposit { from_pk, rollup, amount, fee, .. } => {
+            v["from_account"] = json!(to_hex(&veylon_crypto::keys::account_id(from_pk)));
+            v["rollup"] = json!(rollup);
+            v["amount"] = json!(amount);
+            v["fee"] = json!(fee);
+            v["transparent"] = json!(true);
+        }
+        Tx::L2DepositRefund { from_pk, lock, fee, .. } => {
+            v["from_account"] = json!(to_hex(&veylon_crypto::keys::account_id(from_pk)));
+            v["lock"] = json!(to_hex(lock));
+            v["fee"] = json!(fee);
+            v["transparent"] = json!(true);
+        }
+        Tx::L2ExitClaim { from_pk, lock, fee, withdraw_blob, .. } => {
+            v["from_account"] = json!(to_hex(&veylon_crypto::keys::account_id(from_pk)));
+            v["lock"] = json!(to_hex(lock));
+            v["fee"] = json!(fee);
+            v["withdraw_blob_bytes"] = json!(withdraw_blob.len());
+            v["transparent"] = json!(true);
+        }
+        // Curve trades stay anonymous here: the token page must not learn who traded.
+        Tx::CurveCreate { symbol, name, decimals, supply, fee, .. } => {
+            v["symbol"] = json!(symbol);
+            v["name"] = json!(name);
+            v["decimals"] = json!(decimals);
+            v["supply"] = json!(supply);
+            v["fee"] = json!(fee);
+            v["transparent"] = json!(true);
+        }
+        Tx::CurveBuy { token, vey_in, min_out, deadline, fee, .. } => {
+            v["token"] = json!(to_hex(token));
+            v["vey_in"] = json!(vey_in);
+            v["min_out"] = json!(min_out);
+            v["deadline"] = json!(deadline);
+            v["fee"] = json!(fee);
+            v["transparent"] = json!(true);
+        }
+        Tx::CurveSell { token, token_in, min_out, deadline, fee, .. } => {
+            v["token"] = json!(to_hex(token));
+            v["token_in"] = json!(token_in);
+            v["min_out"] = json!(min_out);
+            v["deadline"] = json!(deadline);
+            v["fee"] = json!(fee);
+            v["transparent"] = json!(true);
         }
     }
     v

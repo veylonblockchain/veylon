@@ -32,11 +32,11 @@ fn pp() -> PowParams {
     }
 }
 
-struct T {
-    c: PowChain,
+pub(super) struct T {
+    pub(super) c: PowChain,
     now: u64,
     miner: Wallet,
-    token: H256,
+    pub(super) token: H256,
 }
 
 fn id_of(w: &Wallet) -> H256 {
@@ -44,18 +44,18 @@ fn id_of(w: &Wallet) -> H256 {
 }
 
 impl T {
-    fn new() -> T {
+    pub(super) fn new() -> T {
         let c = PowChain::new(pow_genesis(CHAIN, 1_000_000, pp())).unwrap();
         let mut t = T { c, now: 1_000_000, miner: Wallet::generate(), token: [7u8; 32] };
         t.miner = t.wallet();
         t
     }
-    fn wallet(&self) -> Wallet {
+    pub(super) fn wallet(&self) -> Wallet {
         let mut w = Wallet::generate();
         w.ingest_genesis(&self.c.genesis).unwrap();
         w
     }
-    fn mine(&mut self, txs: &[Tx]) -> f64 {
+    pub(super) fn mine(&mut self, txs: &[Tx]) -> f64 {
         self.now += 1_000;
         let algo = if self.c.height().is_multiple_of(2) { Algo::Cpu } else { Algo::Gpu };
         let a = Address::decode(&self.miner.address().unwrap()).unwrap();
@@ -70,13 +70,13 @@ impl T {
         ms
     }
     /// test fixture: VEY from the reward reserve to an account (supply-neutral)
-    fn fund(&mut self, w: &Wallet, amount: u64) {
+    pub(super) fn fund(&mut self, w: &Wallet, amount: u64) {
         self.c.state.reward_reserve -= amount;
         self.c.state.accounts.entry(id_of(w)).or_default().available += amount;
         self.c.state.check_supply().unwrap();
     }
     /// test fixture: a VRC-1 token with `supply` units, all held by `owner`
-    fn make_token(&mut self, owner: &Wallet, supply: u64) -> H256 {
+    pub(super) fn make_token(&mut self, owner: &Wallet, supply: u64) -> H256 {
         let token = self.token;
         self.token[0] += 1;
         self.c.state.tokens.insert(token, TokenInfo { id: to_hex(&token), symbol: "QAT".into(), name: "QA token".into(), decimals: 9, supply, creator: to_hex(&id_of(owner)), created_height: 0 });
@@ -84,38 +84,38 @@ impl T {
         token
     }
     /// the supply of a token never changes: balances (pools' included) always add up to it
-    fn check_tokens(&self) {
+    pub(super) fn check_tokens(&self) {
         for (id, info) in &self.c.state.tokens {
             let sum: u128 = self.c.state.token_balances.iter().filter(|((t, _), _)| t == id).map(|(_, b)| *b as u128).sum();
             assert_eq!(sum, info.supply as u128, "token supply broken");
         }
     }
-    fn nonce(&self, w: &Wallet) -> u64 {
+    pub(super) fn nonce(&self, w: &Wallet) -> u64 {
         self.c.state.accounts.get(&id_of(w)).map(|a| a.nonce).unwrap_or(0)
     }
-    fn fee(&self) -> u64 {
+    pub(super) fn fee(&self) -> u64 {
         self.c.state.params.min_fee
     }
-    fn bal(&self, w: &Wallet) -> u64 {
+    pub(super) fn bal(&self, w: &Wallet) -> u64 {
         self.c.state.accounts.get(&id_of(w)).map(|a| a.available).unwrap_or(0)
     }
-    fn tok(&self, token: &H256, w: &Wallet) -> u64 {
+    pub(super) fn tok(&self, token: &H256, w: &Wallet) -> u64 {
         self.c.state.token_balances.get(&(*token, id_of(w))).copied().unwrap_or(0)
     }
-    fn create(&self, w: &Wallet, token: H256, vey: u64, tok: u64, nonce: u64) -> Tx {
+    pub(super) fn create(&self, w: &Wallet, token: H256, vey: u64, tok: u64, nonce: u64) -> Tx {
         w.sign_account_tx(Tx::PoolCreate { from_pk: w.account_pk().unwrap(), token, vey_amount: vey, token_amount: tok, fee: self.fee(), nonce, sig: vec![] }).unwrap()
     }
-    fn add(&self, w: &Wallet, token: H256, vey: u64, token_max: u64, min_shares: u64, nonce: u64) -> Tx {
+    pub(super) fn add(&self, w: &Wallet, token: H256, vey: u64, token_max: u64, min_shares: u64, nonce: u64) -> Tx {
         w.sign_account_tx(Tx::PoolAdd { from_pk: w.account_pk().unwrap(), token, vey_amount: vey, token_max, min_shares, fee: self.fee(), nonce, sig: vec![] }).unwrap()
     }
-    fn remove(&self, w: &Wallet, token: H256, shares: u64, min_vey: u64, min_token: u64, nonce: u64) -> Tx {
+    pub(super) fn remove(&self, w: &Wallet, token: H256, shares: u64, min_vey: u64, min_token: u64, nonce: u64) -> Tx {
         w.sign_account_tx(Tx::PoolRemove { from_pk: w.account_pk().unwrap(), token, shares, min_vey, min_token, fee: self.fee(), nonce, sig: vec![] }).unwrap()
     }
     #[allow(clippy::too_many_arguments)]
-    fn swap(&self, w: &Wallet, token: H256, vey_in: bool, amount_in: u64, min_out: u64, deadline: u64, nonce: u64) -> Tx {
+    pub(super) fn swap(&self, w: &Wallet, token: H256, vey_in: bool, amount_in: u64, min_out: u64, deadline: u64, nonce: u64) -> Tx {
         w.sign_account_tx(Tx::PoolSwap { from_pk: w.account_pk().unwrap(), token, vey_in, amount_in, min_out, deadline, fee: self.fee(), nonce, sig: vec![] }).unwrap()
     }
-    fn pool(&self, token: &H256) -> Pool {
+    pub(super) fn pool(&self, token: &H256) -> Pool {
         self.c.state.dex_pool(token).cloned().expect("pool")
     }
 }
@@ -569,4 +569,191 @@ fn dex_pool_lock_rules() {
     t.mine(&[tx]);
     // key migration keeps the lock (cannot be dodged by moving to a new key)
     t.c.state.check_supply().unwrap();
+}
+
+/// Launchpad curve: create, refuse a sale the curve cannot pay, refuse a sniper buy,
+/// trade, graduate into a pool whose shares are all locked, and keep the public ledger honest.
+#[test]
+fn curve_trades_graduate_and_lock_without_burning() {
+    let mut t = T::new();
+    let alice = t.wallet();
+    t.fund(&alice, 100 * V);
+    let burned0 = t.c.state.total_burned;
+    let supply = 1_000_000 * V;
+    let curve_tokens = supply * 8_000 / 10_000;
+    let fee = t.fee();
+    let create = alice.sign_account_tx(Tx::CurveCreate {
+        from_pk: alice.account_pk().unwrap(),
+        symbol: "PEPE".into(),
+        name: "Pepe".into(),
+        decimals: 9,
+        supply,
+        logo_hash: [9u8; 32],
+        creator_bps: 2_000,
+        sniper: true,
+        max_trade_bps: 3_000,
+        fee,
+        nonce: 0,
+        sig: vec![],
+    }).unwrap();
+    let before_c = t.bal(&alice);
+    let locked0 = t.c.state.dex_locked;
+    let ms_create = t.mine(&[create]);
+    let token = launch_token_id(&alice.account_pk().unwrap(), "PEPE", 0);
+    assert_eq!(before_c - t.bal(&alice), CURVE_SEED_VEY + fee, "creation pays the real reserve plus the network fee");
+    assert_eq!(t.c.state.dex_locked, locked0 + CURVE_SEED_VEY);
+    assert_eq!(t.c.state.dex_curves.get(&to_hex(&token)).unwrap().real_vey, CURVE_SEED_VEY);
+    assert_eq!(t.tok(&token, &alice), supply - curve_tokens, "creator keeps 20%");
+    let curve_acc = dex_curve_account(&token);
+    assert_eq!(t.c.state.token_balances.get(&(token, curve_acc)).copied().unwrap_or(0), curve_tokens);
+    let shares = t.c.state.public_token_shares(&token).expect("shares");
+    assert!(shares.ledger_matches_supply);
+    assert_eq!(shares.creator_bps, Some(2_000));
+    let made = t.c.state.dex_curves.get(&to_hex(&token)).unwrap();
+    assert_eq!(made.creator_bps, 2_000);
+    assert!(made.sniper && made.max_trade_bps == 3_000);
+    assert_eq!(shares.curve_bps, 8_000);
+    assert_eq!(shares.burned_bps, Some(0));
+    assert_eq!(shares.pool_bps, 0);
+    assert!(shares.locked_lp_bps.is_none());
+
+    let pk = alice.account_pk().unwrap();
+    let deadline = t.c.height() + 500;
+    let over_in = swap_in_for(CURVE_SEED_VEY + 1, curve_tokens, CURVE_VIRTUAL_VEY).expect("oversized sale");
+    let sell_over = alice.sign_account_tx(Tx::CurveSell {
+        from_pk: pk.clone(), token, token_in: over_in, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    let err = t.c.state.clone().apply_tx(&sell_over, u32::MAX).unwrap_err();
+    assert!(err.contains("holds less"), "{err}");
+    let dump = supply - curve_tokens;
+    let dump_q = curve_quote(curve_tokens, CURVE_VIRTUAL_VEY, dump);
+    assert!(dump_q.amount_out as u128 * 100 > CURVE_SEED_VEY as u128 * DEX_MAX_TRADE_PERCENT, "creator bag must be larger than one allowed sale");
+    let sell_dump = alice.sign_account_tx(Tx::CurveSell {
+        from_pk: pk.clone(), token, token_in: dump, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    let err = t.c.state.clone().apply_tx(&sell_dump, u32::MAX).unwrap_err();
+    assert!(err.contains("3000"), "{err}");
+    assert_eq!(t.c.state.dex_curves.get(&to_hex(&token)).unwrap().real_vey, CURVE_SEED_VEY);
+
+    let snipe = alice.sign_account_tx(Tx::CurveBuy {
+        from_pk: pk.clone(), token, vey_in: V, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    let err = t.c.state.apply_tx(&snipe, u32::MAX).unwrap_err();
+    assert!(err.contains("2%"), "{err}");
+    assert_eq!(t.c.state.dex_curves.get(&to_hex(&token)).unwrap().real_vey, CURVE_SEED_VEY);
+
+    for _ in 0..CURVE_SNIPER_BLOCKS {
+        t.mine(&[]);
+    }
+    let q = curve_quote(CURVE_VIRTUAL_VEY, curve_tokens, V);
+    assert_eq!(q.fee_paid, V * CURVE_FEE_BPS as u64 / 10_000);
+    assert_eq!(q.amount_out, swap_out(V, CURVE_VIRTUAL_VEY, curve_tokens));
+    let mut refused_cap = t.c.state.clone();
+    let big = alice.sign_account_tx(Tx::CurveBuy {
+        from_pk: pk.clone(), token, vey_in: 10 * V, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    let err = refused_cap.apply_tx(&big, u32::MAX).unwrap_err();
+    assert!(err.contains("3000"), "{err}");
+    assert_eq!(refused_cap.dex_curves.get(&to_hex(&token)).unwrap().real_vey, CURVE_SEED_VEY);
+    let mut refused = t.c.state.clone();
+    let too_dear = alice.sign_account_tx(Tx::CurveBuy {
+        from_pk: pk.clone(), token, vey_in: V, min_out: q.amount_out + 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    assert!(refused.apply_tx(&too_dear, u32::MAX).is_err());
+    assert_eq!(refused.dex_locked, t.c.state.dex_locked);
+
+    let before = t.bal(&alice);
+    let buy = alice.sign_account_tx(Tx::CurveBuy {
+        from_pk: pk.clone(), token, vey_in: V, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    let ms_buy = t.mine(&[buy]);
+    assert_eq!(before - t.bal(&alice), V + fee, "the wallet pays the input plus the network fee, not a second fee");
+    assert_eq!(t.tok(&token, &alice), supply - curve_tokens + q.amount_out);
+    let curve = t.c.state.dex_curves.get(&to_hex(&token)).unwrap();
+    assert_eq!(curve.real_vey, CURVE_SEED_VEY + V);
+    assert!(!curve.graduated);
+
+    let sell_tokens = 1_000 * V;
+    let sq = curve_quote(curve.virtual_tok, curve.virtual_vey, sell_tokens);
+    assert!(sq.amount_out > 0 && sq.amount_out <= curve.real_vey);
+    let before_s = t.bal(&alice);
+    let sell = alice.sign_account_tx(Tx::CurveSell {
+        from_pk: pk.clone(), token, token_in: sell_tokens, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+    }).unwrap();
+    let ms_sell = t.mine(&[sell]);
+    let net = t.bal(&alice) as i128 - before_s as i128;
+    assert_eq!(net, sq.amount_out as i128 - fee as i128, "sale pays the quoted VEY and the network fee");
+    assert!(t.c.state.dex_curves.get(&to_hex(&token)).unwrap().real_vey < CURVE_SEED_VEY + V);
+
+    let mut ms_grad = 0.0;
+    let mut extra = 0u32;
+    loop {
+        if t.c.state.dex_curves.get(&to_hex(&token)).unwrap().graduated {
+            break;
+        }
+        assert!(extra < 20, "the curve did not graduate");
+        let buy2 = alice.sign_account_tx(Tx::CurveBuy {
+            from_pk: pk.clone(), token, vey_in: V, min_out: 1, deadline: deadline, fee, nonce: t.nonce(&alice), sig: vec![],
+        }).unwrap();
+        ms_grad = t.mine(&[buy2]);
+        extra += 1;
+    }
+    let curve = t.c.state.dex_curves.get(&to_hex(&token)).unwrap();
+    assert!(curve.graduated && curve.real_vey == 0 && curve.tokens_left == 0);
+    let pool = t.pool(&token);
+    assert!(pool.reserve_vey >= CURVE_GRADUATE_VEY);
+    assert_eq!(t.c.state.dex_shares_of(&token, &dex_locked_account()), pool.shares, "every pool share is locked");
+    assert_eq!(t.c.state.dex_shares_of(&token, &id_of(&alice)), 0);
+    let err = t.c.state.clone().apply_tx(&t.remove(&alice, token, 1, 0, 0, t.nonce(&alice)), u32::MAX).unwrap_err();
+    assert!(err.contains("hold") || err.contains("shares"), "{err}");
+    let after = t.c.state.public_token_shares(&token).unwrap();
+    assert!(after.ledger_matches_supply);
+    assert!(after.creator_bps.unwrap_or(0) > 2_000, "the creator bought more, so their public balance is above the 20% they started with");
+    assert_eq!(after.locked_lp_bps, Some(10_000));
+    assert_eq!(after.burned_bps, Some(0));
+    // The pool opens at the price the curve had reached: no drop for holders. The tokens the pool
+    // did not need stay in the keyless curve account.
+    let pool_side = pool.reserve_vey as u128 * curve.virtual_tok as u128;
+    let curve_side = curve.virtual_vey as u128 * pool.reserve_tok as u128;
+    assert!(pool_side.abs_diff(curve_side) <= curve_side / 1_000_000, "price jumped at graduation: {pool_side} against {curve_side}");
+    assert!(after.curve_bps > 0, "the tokens left over are shown, not hidden");
+    assert!(after.pool_bps > 0);
+    let ticks = t.c.state.dex_ticks.get(&to_hex(&token)).unwrap();
+    assert!(ticks[..ticks.len() - 1].iter().all(|x| x.curve) && !ticks.last().unwrap().curve, "curve trades are marked, the graduating one is not");
+    assert_eq!(t.c.state.total_burned, burned0);
+    assert_eq!(t.c.state.dex_ticks.get(&to_hex(&token)).map(|v| v.len()).unwrap_or(0), 2 + extra as usize);
+    let mut main = t.c.state.clone();
+    main.chain_id = "veylon-mainnet".into();
+    let nope = alice.sign_account_tx(Tx::CurveCreate {
+        from_pk: pk.clone(), symbol: "NOPE".into(), name: "No".into(), decimals: 9, supply, logo_hash: [0u8; 32], creator_bps: 2_000, sniper: false, max_trade_bps: 0, fee, nonce: 0, sig: vec![],
+    }).unwrap();
+    let err = main.apply_tx(&nope, u32::MAX).unwrap_err();
+    assert!(err.contains("not on this network"), "{err}");
+    main.height = DEX_MAINNET_HEIGHT;
+    assert!(main.dex_enabled(), "ordinary pools are on at this height; the curve must still be off");
+    assert!(!curve_active("veylon-mainnet", DEX_MAINNET_HEIGHT));
+    let err = main.apply_tx(&nope, u32::MAX).unwrap_err();
+    assert!(err.contains("not on this network"), "{err}");
+    let buy_no = alice.sign_account_tx(Tx::CurveBuy {
+        from_pk: pk.clone(), token, vey_in: V, min_out: 1, deadline: deadline, fee, nonce: 9, sig: vec![],
+    }).unwrap();
+    let err = main.apply_tx(&buy_no, u32::MAX).unwrap_err();
+    assert!(err.contains("not on this network"), "{err}");
+    let sell_no = alice.sign_account_tx(Tx::CurveSell {
+        from_pk: pk, token, token_in: V, min_out: 1, deadline: deadline, fee, nonce: 9, sig: vec![],
+    }).unwrap();
+    let err = main.apply_tx(&sell_no, u32::MAX).unwrap_err();
+    assert!(err.contains("not on this network"), "{err}");
+
+    println!("METRICS curve seed_vey={CURVE_SEED_VEY} create_ms={ms_create:.3} buy_ms={ms_buy:.3} sell_ms={ms_sell:.3} graduate_ms={ms_grad:.3} graduate_buys={extra}");
+    println!("METRICS curve buy1_vey={V} fee_paid={} tokens_out={} impact_bps={} balance_delta={}", q.fee_paid, q.amount_out, q.impact_bps, V + fee);
+    println!("METRICS curve sell_tokens={sell_tokens} vey_out={} fee_paid={} impact_bps={}", sq.amount_out, sq.fee_paid, sq.impact_bps);
+    println!("METRICS curve holders creator_bps_now={} pool_bps={} locked_lp_bps=10000 burned_bps=0 ledger=1", after.creator_bps.unwrap_or(0), after.pool_bps);
+    println!("METRICS curve burned_delta=0 graduated_reserve_vey={}", pool.reserve_vey);
+    for n in [10u64, 100, 1_000, 10_000] {
+        let want = n * V;
+        let cost = swap_in_for(want, CURVE_VIRTUAL_VEY, curve_tokens).expect("cost");
+        let iq = curve_quote(CURVE_VIRTUAL_VEY, curve_tokens, cost);
+        println!("METRICS curve impact units={n} vey_in={cost} tokens_out={} impact_bps={} fee_paid={}", iq.amount_out, iq.impact_bps, iq.fee_paid);
+    }
 }

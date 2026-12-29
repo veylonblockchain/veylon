@@ -19,6 +19,7 @@
   function load() { try { var s = JSON.parse(localStorage.getItem(LSK) || "{}"); s.files = s.files || {}; return s; } catch (e) { return { files: {} }; } }
   function save(s) { localStorage.setItem(LSK, JSON.stringify(s)); }
   function defaultNode(net) {
+    if (window.VeylonLab && window.VeylonLab.origin) return window.VeylonLab.origin;
     var q = new URLSearchParams(location.search).get("cap");
     var st = load();
     if (q) return q.replace(/\/+$/, "");

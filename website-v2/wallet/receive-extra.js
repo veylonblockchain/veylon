@@ -44,8 +44,42 @@
     var b = el('div', 'card', h); b.id = 'wd-box'; b.style.cssText = 'padding:14px;margin-bottom:16px';
     pane.insertBefore(b, pane.firstChild);
   }
+  // "Request a payment": a link and QR that open the payer's wallet with the form filled in.
+  var PUBLIC = 'https://aegisai-sol.github.io/veylon-site/wallet/index.html';
+  function walletPage() {
+    var web = /^https?:$/.test(location.protocol) && location.hostname !== 'appassets.androidplatform.net';
+    return web ? new URL('index.html', base).href + (V.testchain ? location.search : '') : PUBLIC;
+  }
+  function request() {
+    var after = $('h-box'); if (!after || DEV || $('rq-box')) return;
+    var box = el('details', 'card', '<summary><b>Request a payment</b> <span class="small mut">QR code or link</span></summary>' +
+      '<label for="rq-amt">Amount (VEY)</label><input id="rq-amt" inputmode="decimal" placeholder="Leave empty for any amount">' +
+      '<label for="rq-note">Note (optional, for example an order number)</label><input id="rq-note" maxlength="120">' +
+      '<div id="rq-qr" style="margin:12px auto 6px;width:230px;max-width:100%;background:#fff;border-radius:10px;padding:2px;line-height:0"></div>' +
+      '<div class="row" style="justify-content:center"><button type="button" class="btn" id="rq-copy">Copy link</button><button type="button" class="btn sec" id="rq-share">Share</button></div>' +
+      '<p class="small mut" id="rq-msg" role="status" style="margin:8px 0 0"></p>');
+    box.id = 'rq-box'; box.style.cssText = 'padding:14px;margin-bottom:14px';
+    after.insertAdjacentElement('afterend', box);
+    var link = '';
+    function draw() {
+      var name = ($('h-name') && $('h-name').textContent || '').trim(), amount = $('rq-amt').value.trim().replace(',', '.'), note = $('rq-note').value.trim();
+      var bad = amount && !(/^\d{1,12}(\.\d{1,9})?$/.test(amount) && Number(amount) > 0);
+      link = '';
+      if (name && !bad) { var p = new URLSearchParams({pay: name}); if (amount) p.set('amount', amount); if (note) p.set('note', note); link = walletPage() + '#' + p.toString(); }
+      var q = $('rq-qr'), fits = link && window.VeyQR && new TextEncoder().encode(link).length <= window.VeyQR.maxBytes;
+      q.style.display = fits ? '' : 'none'; q.innerHTML = fits ? window.VeyQR.svg(link, 230) : ''; q.dataset.text = fits ? link : '';
+      $('rq-copy').disabled = $('rq-share').disabled = !link;
+      $('rq-share').classList.toggle('hidden', !navigator.share);
+      $('rq-msg').textContent = !name ? 'Get your free short name above first.' : bad ? 'The amount is not a number above zero.' : 'Anyone who opens this link sees the name, amount and note. Do not put private data in the note.';
+    }
+    $('rq-amt').addEventListener('input', draw); $('rq-note').addEventListener('input', draw); box.addEventListener('toggle', draw);
+    var n = $('h-name'); if (n) new MutationObserver(draw).observe(n, {childList: true, characterData: true, subtree: true});
+    $('rq-copy').onclick = function () { if (link) navigator.clipboard.writeText(link).then(function () { $('rq-msg').textContent = 'Link copied.'; }, function () { $('rq-msg').textContent = link; }); };
+    $('rq-share').onclick = function () { if (link && navigator.share) navigator.share({title: 'Pay with Veylon', url: link}).catch(function () {}); };
+    draw();
+  }
   function start() {
-    build(); slots(); paint();
+    build(); slots(); paint(); request();
     var n = $('h-name'); if (n) new MutationObserver(paint).observe(n, {childList: true, characterData: true, subtree: true});
     var tabs = document.querySelectorAll('.tabs button[data-t="settings"]');
     for (var i = 0; i < tabs.length; i++) tabs[i].addEventListener('click', function () { var o = $('wd-box'); if (o) o.remove(); slots(); });
