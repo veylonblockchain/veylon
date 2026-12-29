@@ -82,6 +82,18 @@ one share in proportion to their work. Miners add the key: `veylon-miner --pool 
 internet can be read on the way). A coinbase pays at most 16 payees, so a private pool with more than about 16 active
 miners folds the smallest ones into the requester; this is a consensus rule and is not changed here.
 
+## Share bank (`--pool-bank`, 3.0.36)
+
+`veylon-node start --pool-enable --pool-bank` pays by a share ledger instead of a window of shares. No change to network rules.
+
+* A share counts for its full work until it has been inside a paid window once; it never expires unpaid.
+* Payouts are strictly proportional. The finder gets a small bonus (1%) and is always in his own coinbase, so `veylon-miner` never refuses a job.
+* A coinbase pays at most 16 outputs (consensus). The pool pays up to 15 queued miners per block, oldest claim first, and skips balances below 6.67% of the reward until they grow. Every block pays the whole reward, so the average payout is at least about 6.7% of it. In a large pool the finder carries an advance (a negative balance repaid from his later shares).
+* The ledger is saved in `pool-ledger.json` (members in `pool-members.json`) in the node data directory, at most every 3 seconds. `GET /api/pool/ledger?address=...` shows the ledger digest, totals and one address's balance.
+* Private pool from the app: `POST /api/pool/private` (local only) creates a members-only bank pool and returns the key once; `GET|POST /api/pool/members` (local only) lists, approves, refuses and removes members. A removed member is still paid what the ledger owes.
+* Simulated first payout for a 100 H/s machine: about 2.7 to 3.5 hours in pools of 150 to 3000 miners (seeded tests with the real ledger, not live-network numbers).
+* Not in this version: signed accounting checkpoints, pool names, holographic ledger copies, long-term withholding statistics.
+
 ## The miner checks the job
 
 With public payouts the job carries the block header, the list of transaction hashes and the coinbase. `veylon-miner`
@@ -99,3 +111,13 @@ Decentralized share-chain pools (`qvpool:` invites, `veylon-node mine --pool qvp
 * `cargo test --release -p veylon-node poolsrv`: share verification, duplicate/invalid rejection, proportional payout, fee, vardiff, block found paying both workers.
 * `scripts/pool-e2e.sh`: local devnet node with `--pool-enable`, 2 real `veylon-miner --pool` workers (one `--light --cpu-percent 50`), blocks committed, on-chain coinbase == pool split, wallets decrypt their notes, supply invariant, then `--no-pool`.
 * `scripts/pool-ui-e2e.sh`: headless Chrome against website-v2/pool.html (needs puppeteer-core via `UI_DEPS`).
+
+## Pools in the wallet and the apps (3.0.37)
+
+No change to network rules. The share-bank pool is now visible where people already are:
+
+- **Web wallet** (`wallet/mine.html`, link "Pools" on the wallet home) and **/app** (tab "Light Miner & Pools"): one Pools card (`wallet/pools.js`). It shows the live pool, your balance in it, the exact `veylon-miner` command for Linux, Windows and small devices, accepts a private-pool invite link, and lets the owner of a node on the same computer create a private pool and approve, refuse or remove members.
+- **Desktop app**: under the pool address on the Miner page, a live line (workers, blocks, fee, what the pool owes your address). **Console**: `pool status`.
+- If the node a page uses runs no pool, the page also asks the known pool doors. The public pool exists only on nodes whose owners turned it on.
+- A browser cannot join a pool by itself: pool mining uses the miner program (computer, Raspberry Pi, Termux on a phone). The page says so.
+- Check: `scripts/pools-card-e2e.mjs` (headless Chrome; creates a private pool on a local test node).

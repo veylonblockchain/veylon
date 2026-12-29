@@ -412,7 +412,7 @@ fn help() {
     println!("  storage pruned|light|full how much blockchain to keep");
     println!("  address <vey1...|vey1@name>  payout address for mining");
     println!("  threads <n>               mining threads");
-    println!("  pool <url|off>            pool mining");
+    println!("  pool status               is the pool live, workers, blocks, what you are owed\n  pool <url|off> [key]      pool mining (key only for a private pool; weak machines: also set memory light)");
     println!("  wallet new|address|balance|send <to> <amount>|handle|handle-claim");
     println!("  network mainnet|testnet   change network (stops node and miner first)");
     println!("  --testnet <command>       run one command on the test network");
@@ -580,10 +580,19 @@ fn command(env: &Env, args: &[String]) -> bool {
             }
             report(save_network(target), &format!("network: {target} (its own wallet, data and settings)"));
         }
-        ["pool", v] => {
+        ["pool", "status"] => {
+            if s.pool.trim().is_empty() {
+                bad("no pool saved: use  pool <url> [key]");
+            } else {
+                ok(pool_summary(&s.pool, &s.address, s.bulgarian));
+            }
+        }
+        ["pool", v, rest @ ..] => {
             s.pool = if *v == "off" { String::new() } else { v.to_string() };
+            // A private pool needs the key from the owner's invite; the public pool needs none.
+            s.pool_key = if *v == "off" { String::new() } else { rest.first().map(|k| k.to_string()).unwrap_or_default() };
             env.save_settings(&s);
-            ok("pool saved");
+            ok(if s.pool_key.is_empty() { "pool saved" } else { "private pool saved (the key is kept in your settings)" });
         }
         ["wallet", rest @ ..] => wallet_cmd(env, &rest.iter().map(|x| x.to_string()).collect::<Vec<_>>()),
         ["autostart", v] => report(set_autostart(*v == "on"), "autostart updated"),

@@ -106,6 +106,9 @@ pub struct Settings {
     pub address: String,
     /// Empty = solo mining on the local node.
     pub pool: String,
+    /// Key of a private pool (from an invite). Empty for the public pool. Passed to the miner by environment, never on the command line.
+    #[serde(default)]
+    pub pool_key: String,
     pub keep_running: bool,
     /// Persistent preference: keep the local node active in the background when the desktop window closes.
     #[serde(default = "default_true")]
@@ -143,6 +146,7 @@ impl Default for Settings {
             mine_mem: MineMem::Auto,
             address: String::new(),
             pool: String::new(),
+            pool_key: String::new(),
             keep_running: true,
             keep_node_running_in_background: true,
             minimize_to_tray: true,
@@ -535,6 +539,40 @@ pub fn stop(env: &Env, what: &str) {
 
 fn http_json(url: &str, secs: u64) -> Option<Value> {
     ureq::get(url).timeout(Duration::from_secs(secs)).call().ok()?.into_json().ok()
+}
+
+/// One line about a pool for the miner page: whether it is live, workers, blocks, fee, and what this
+/// address is owed in the share bank. Runs on a worker thread because it uses the network.
+pub fn pool_summary(url: &str, address: &str, bulgarian: bool) -> String {
+    let t = |en: &str, bg: &str| if bulgarian { bg.to_string() } else { en.to_string() };
+    let base = url.trim().trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return t("Pool address must start with http:// or https://", "Адресът на пула трябва да започва с http:// или https://");
+    }
+    let Some(p) = http_json(&format!("{base}/api/pool"), 8) else {
+        return t("Pool not reachable", "Пулът не отговаря");
+    };
+    if p["enabled"].as_bool() != Some(true) {
+        return t("This node runs no pool", "Този нод не държи пул");
+    }
+    let mut out = format!(
+        "{}: {} {}, {} {}, {} {}%",
+        t("Pool live", "Пулът работи"),
+        p["active_workers"].as_u64().unwrap_or(0),
+        t("workers", "работници"),
+        p["blocks_found"].as_u64().unwrap_or(0),
+        t("blocks found", "намерени блока"),
+        t("fee", "такса"),
+        p["fee_bps"].as_f64().unwrap_or(0.0) / 100.0
+    );
+    let a = address.trim();
+    if a.starts_with("vey") && a.len() > 60 && a.bytes().all(|b| b.is_ascii_alphanumeric()) && p["ledger"].is_object() {
+        if let Some(l) = http_json(&format!("{base}/api/pool/ledger?address={a}"), 8) {
+            let owed = l["you"]["owed"].as_str().and_then(|x| x.parse::<f64>().ok()).or_else(|| l["you"]["owed"].as_f64()).unwrap_or(0.0) / 1e9;
+            out.push_str(&format!(". {} {:.6}", t("Waiting for you:", "Чака теб:"), owed));
+        }
+    }
+    out
 }
 
 /// Percent of the stored chain read, while a starting node is still reading it.
@@ -967,6 +1005,9 @@ pub fn start_miner(env: &Env, s: &Settings) -> Result<(), String> {
         c.arg("--url").arg(format!("http://{}", env.rpc));
     } else {
         c.arg("--pool").arg(s.pool.trim());
+        if !s.pool_key.trim().is_empty() {
+            c.env("VEYLON_POOL_KEY", s.pool_key.trim());
+        }
     }
     c.arg("--address").arg(address);
     c.arg("--threads").arg(s.threads.clamp(1, cores()).to_string());
@@ -1540,6 +1581,12 @@ pub fn autostart_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pool_summary_refuses_a_non_http_address_without_touching_the_network() {
+        assert!(pool_summary("ftp://x", "", false).contains("http"));
+        assert!(pool_summary("pool.example.org", "", true).contains("http"));
+    }
+
     use super::*;
 
     #[test]

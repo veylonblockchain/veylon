@@ -896,6 +896,7 @@ pub mod fast_sync;
 pub mod prune;
 pub mod evm;
 pub mod pool;
+pub mod poolledger;
 
 #[cfg(test)]
 mod tests;

@@ -1,138 +1,288 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Pool Mining: Veylon Blockchain</title><meta name="description" content="Veylon Blockchain pool mining: optional built-in pool server in every Veylon node, non-custodial PPLNS payouts in the block coinbase, light mode for weak devices."><meta name="theme-color" content="#120A2E">
+<title>Mine together: Veylon pools</title><meta name="description" content="Veylon pools: a public pool for everyone and private pools for friends. Strictly proportional payouts, no share expires unpaid, light mode for weak devices."><meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="Pool Mining: Veylon Blockchain"><meta property="og:description" content="Optional built-in pool server in every Veylon Blockchain node. Non-custodial PPLNS payouts. Light mode for weak devices."><meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.35">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.37">
 <style>
 .pool-in{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.pool-in input{flex:1;min-width:220px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:inherit;font:inherit}
 .cmd{display:flex;gap:8px;align-items:flex-start;margin:8px 0}.cmd pre{flex:1;margin:0;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.35);overflow-x:auto;white-space:pre-wrap;word-break:break-all;font-size:13px}
 .cmd button{white-space:nowrap}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}.tabs button.on{outline:2px solid currentColor}
-.wtbl td,.wtbl th{padding:6px 10px;text-align:left;font-size:14px}.addr{font-family:ui-monospace,monospace;font-size:12px}
+.wtbl td,.wtbl th{padding:6px 10px;text-align:left;font-size:14px}.addr{font-family:ui-monospace,monospace;font-size:12px}.hidden{display:none}.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}#pv-qr svg{max-width:220px;background:#fff;padding:8px;border-radius:8px}
 </style><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
 <main class="wrap">
 
-<div class="hero"><h1>Pool Mining</h1><p class="lead">Every Veylon node can optionally run a built-in pool. Phones, Raspberry Pi and weak PCs mine together and are paid directly in the block coinbase. No custody, no extra ports.</p></div>
+<div class="hero"><h1>Mine together</h1><p class="lead">Small computers and phones can take part. A pool shares the work and pays every member in small, frequent pieces, straight from the block, with no one holding your coins.</p>
+<p class="small mut"><b>Honest note:</b> a pool does not create more coins. It only makes payouts more frequent and smaller. Your average income is the same as mining alone.</p></div>
 
-<section><h2>Mine on this phone</h2><div class="card"><p>A light miner that runs in the browser, also on iPhone. It mines only while the page is open and the screen is on, and it is slow next to a computer. It is not an income.</p><a class="btn" href="wallet/mine.html">Open the light miner</a></div></section>
+<section id="invite" class="hidden"><h2>You were invited to a private pool</h2><div class="card">
+ <p>Name: <b id="inv-name"></b></p>
+ <p class="small mut">This invite makes your miner connect to <code id="inv-url"></code>. Only continue if the person who sent it is someone you trust. Your miner still checks that every block pays your own address.</p>
+ <div class="pool-in"><input id="inv-addr" placeholder="Your payout address (vey1...)" autocomplete="off" spellcheck="false"><button class="btn" id="inv-go">Show my command</button></div>
+ <div id="inv-cmd"></div>
+ <p class="small mut" id="inv-msg"></p>
+</div></section>
 
-<section><h2>Pool node <span class="pill" id="pp">loading</span></h2>
+<section><h2>Which way fits you?</h2>
+<div class="grid3">
+ <div class="card"><h3>Public pool <span class="pill" id="pp">loading</span></h3><p class="mut">Open to everyone, one click to join or leave, no limit on size. You are paid by your share of the work, never by promises. Weak computers are welcome: each machine gets easy shares to match its speed.</p><a class="btn" href="#join">Join with one command</a></div>
+ <div class="card"><h3>Private pool</h3><p class="mut">For you and your friends. You approve who joins and can remove anyone. The owner fee is 0 unless you set one, it is shown before anybody joins, and the owner can never take the reward.</p><a class="btn" href="#private">Create or join</a></div>
+ <div class="card"><h3>On this phone</h3><p class="mut">A light miner that runs in the browser, also on iPhone. It mines only while the page is open and the screen is on. It is slow next to a computer and not an income.</p><a class="btn" href="wallet/mine.html">Open the light miner</a></div>
+</div></section>
+
+<section id="weak"><h2>What a weak machine can expect</h2><div class="card">
+ <div class="pool-in"><label for="hs">Your speed (hashes per second)</label><input id="hs" type="number" min="1" step="1" value="100" style="max-width:160px"></div>
+ <div class="kpi" id="calc"></div>
+ <p class="small mut" id="calc-note"></p>
+</div></section>
+
+<section id="join"><h2>Join in one step</h2><div class="card">
+ <p class="mut">Download <b>veylon-miner</b> from the <a href="download.html">download page</a>, put your wallet address here and run the command. Weak devices should use the phone / light tab.</p>
+ <div class="pool-in"><input id="myaddr" placeholder="Your payout address (vey1...)" autocomplete="off" spellcheck="false"></div>
+ <div class="tabs"><button class="btn on" data-t="linux">Linux</button><button class="btn" data-t="windows">Windows</button><button class="btn" data-t="phone">Phone / weak device</button></div>
+ <div id="jcmd"></div>
+ <p class="small mut" id="jnote"></p>
+ <div id="mybal" class="hidden"><h3>Your balance in this pool</h3><div class="kpi" id="mybalk"></div></div>
+</div></section>
+
+<section id="private"><h2>Private pool for friends</h2><div class="card">
+ <p>Create it on your own computer (your node runs the pool). Friends need an address that reaches your node: a server, or a tunnel such as a Cloudflare tunnel. The pool works only while your node is running.</p>
+ <div class="pool-in"><input id="pv-name" placeholder="Pool name, e.g. friends" maxlength="40" autocomplete="off"><input id="pv-local" placeholder="Your node on this computer" value="http://127.0.0.1:9545" autocomplete="off" spellcheck="false"><button class="btn" id="pv-make">Create private pool</button></div>
+ <div class="pool-in" style="margin-top:8px"><input id="pv-pub" placeholder="Address friends will use, e.g. https://my-pool.example.org" autocomplete="off" spellcheck="false"></div>
+ <p class="small mut" id="pv-msg"></p>
+ <div id="pv-out" class="hidden">
+  <h3>Invite</h3>
+  <div class="cmd"><pre id="pv-link"></pre><button class="btn cp">Copy</button></div>
+  <div id="pv-qr"></div>
+  <p class="small mut">The key is inside the link after the # sign, so it is never sent to a web server. Share it only with people you trust.</p>
+ </div>
+ <h3>Members</h3>
+ <div class="pool-in"><button class="btn" id="pv-refresh">Refresh list</button></div>
+ <div class="tscroll"><table class="wtbl" id="pv-members"><tr><td class="mut">Press "Refresh list" while your node runs on this computer.</td></tr></table></div>
+ <p class="small mut">A new member asks to join with the invite. You approve the address here. If you remove someone, they get no new work, but what they already earned is still paid to them.</p>
+</div></section>
+
+<section><h2>Pool node <span class="pill" id="pp2">loading</span></h2>
 <div class="card">
  <div class="pool-in"><input id="purl" placeholder="Pool node URL, e.g. http://127.0.0.1:9545 or https://pool.example.org" autocomplete="off" spellcheck="false">
  <button class="btn" id="pgo">Connect</button><button class="btn" id="pdef">Use default node</button></div>
  <p class="small mut" id="pmsg"></p>
 </div>
 <div class="kpi" id="pk"></div>
+<div id="bank" class="card hidden"><h3>Share bank (public ledger)</h3><div class="kpi" id="bankk"></div><p class="small mut" id="banknote"></p></div>
 </section>
 
-<section><h2>Workers</h2><div class="card tscroll"><table class="wtbl" id="pw"><tr><td class="mut">No data yet.</td></tr></table></div>
-<p class="small mut">Share % = share of the PPLNS window (weighted by share difficulty). Each found block pays the window directly in its coinbase.</p></section>
-
+<section><h2>Workers</h2><div class="card tscroll"><table class="wtbl" id="pw"><tr><td class="mut">No data yet.</td></tr></table></div></section>
 <section><h2>Recent pool blocks</h2><div class="card tscroll"><table class="wtbl" id="pb"><tr><td class="mut">No blocks found by this pool yet.</td></tr></table></div></section>
 
-<section><h2>Join this pool</h2><div class="card">
- <p class="mut">Download <b>veylon-miner</b> from the <a href="download.html">download page</a>, then run one of these. Replace the address with your own wallet address.</p>
- <div class="tabs"><button class="btn on" data-t="linux">Linux</button><button class="btn" data-t="windows">Windows</button><button class="btn" data-t="phone">Phone / weak device</button></div>
- <div id="jcmd"></div>
- <p class="small mut" id="jnote"></p>
-</div></section>
-
 <section><h2>Host your own pool</h2><div class="card">
- <p>The pool is part of <b>veylon-node</b> and is <b>off by default</b>. Turn it on with one flag; it is served on the node's existing RPC port (<code>/pool/work</code>, <code>/pool/submit</code>, <code>/api/pool</code>), so no extra firewall port is needed on a Linux server, a Windows PC or a cloud host.</p>
+ <p>The pool is part of <b>veylon-node</b> and is <b>off by default</b>. It is served on the node's RPC port (<code>/pool/work</code>, <code>/pool/submit</code>, <code>/api/pool</code>), so no extra firewall port is needed.</p>
  <h3>Linux server or PC</h3>
  <div class="cmd"><pre>veylon-node init --network <span class="vnet">mainnet</span> --dir veylon-pool --rpc 0.0.0.0:<span class="vport">9545</span>
-veylon-node start --dir veylon-pool --pool-enable --pool-name my-pool</pre><button class="btn cp">Copy</button></div>
+veylon-node start --dir veylon-pool --pool-enable --pool-bank --pool-name my-pool</pre><button class="btn cp">Copy</button></div>
  <h3>Windows (PowerShell)</h3>
  <div class="cmd"><pre>.\veylon-node.exe init --network <span class="vnet">mainnet</span> --dir veylon-pool --rpc 0.0.0.0:<span class="vport">9545</span>
-.\veylon-node.exe start --dir veylon-pool --pool-enable --pool-name my-pool</pre><button class="btn cp">Copy</button></div>
+.\veylon-node.exe start --dir veylon-pool --pool-enable --pool-bank --pool-name my-pool</pre><button class="btn cp">Copy</button></div>
  <h3>Without pool (normal full node)</h3>
  <div class="cmd"><pre>veylon-node start --dir veylon-pool --no-pool</pre><button class="btn cp">Copy</button></div>
- <p class="small mut">Options: <code>--pool-share-diff N</code> (fixed share difficulty; default = automatic per-worker vardiff), <code>--pool-window N</code> (PPLNS window, default 200 shares), <code>--pool-fee-bps 0..500</code> with <code>--pool-fee-address</code> (default fee 0). Containers: set <code>QV_POOL_ENABLE=1</code>. Pool settings are saved in <code>node.toml</code>; <code>veylon-node pool status</code> shows the live pool. The node can also mine itself at the same time (<code>veylon-node mine --pool-enable</code>).</p>
+ <p class="small mut"><code>--pool-bank</code> turns on the share bank described below. Settings are saved in <code>node.toml</code>; <code>veylon-node pool status</code> shows the live pool.</p>
 </div></section>
 
 <section class="adv"><h2>How it works</h2><div class="card tscroll"><table>
-<tr><th>Payouts</th><td>PPLNS over the last window of shares, weighted by share difficulty. Every job's coinbase already contains the split (up to 16 outputs), so a found block pays all workers at once. The pool never holds funds.</td></tr>
-<tr><th>Share difficulty</th><td>Per-worker vardiff targeting one share about every 10 s, between a minimum and the network difficulty. Weak devices get easy shares; payouts stay proportional to real work.</td></tr>
-<tr><th>Verification</th><td>The node recomputes the real QV-RAM hash of every share (light mode) and rejects invalid, duplicate and stale shares.</td></tr>
-<tr><th>Light mode</th><td><code>veylon-miner --light</code> uses only the 256 MiB verification cache instead of the 2 GiB dataset (slower per hash, fits phones and Raspberry Pi). <code>--cpu-percent</code> limits heat and battery use.</td></tr>
-<tr><th>Share-chain pools</th><td>Decentralized share-chain pools (<code>qvpool:</code> invites, <code>veylon-node mine --pool qvpool:...</code>) are a separate mode for full nodes and can run on the same node.</td></tr>
-<tr><th>Safety</th><td>The JSON-RPC interface for AI agents stays read-only plus signed transaction submission; <code>/pool/*</code> exists only when the operator enables it.</td></tr>
+<tr><th>Share bank</th><td>Every accepted share is written to a deterministic ledger. Income is strictly proportional to work. No share expires unpaid: a share that has not been paid yet stays in the next payout until it is. Anyone can replay the ledger and get the same numbers (its fingerprint is shown above).</td></tr>
+<tr><th>Payouts</th><td>A block's coinbase has at most 16 outputs, so one block pays up to 15 members from a queue (balances that reached the minimum first, oldest first) plus the miner who found it. The pool never holds funds: the coinbase pays the members directly. A small bonus (1%) goes to the finder of the block.</td></tr>
+<tr><th>Weak machines</th><td>Share difficulty follows each machine's speed, so a phone and a rig both send shares often. Light mode (<code>veylon-miner --light</code>) needs only a 256 MiB cache. Simulated first payout for a 100 H/s machine: about 3 to 4 hours.</td></tr>
+<tr><th>Fairness checks</th><td>Splitting one machine into many addresses gives no extra income. Switching pools to chase luck gives no gain, because the window is measured in work, not in time.</td></tr>
+<tr><th>Private pools</th><td>The owner approves members. A removed member's balance is still paid. The fee is part of the pool's rules, shown before joining.</td></tr>
+<tr><th>Status</th><td>The share bank is new and runs on testnet first. Numbers on this page that say "simulated" come from our simulation, not from a live network yet.</td></tr>
 </table></div></section>
 
+
 </main>
-<script src="./assets/site.js?v=3.0.35" data-root="./"></script>
+<script src="./assets/site.js?v=3.0.37" data-root="./"></script>
+<script src="./wallet/qr.js"></script>
 <script>veyHeader('pool.html'); veyFooter();</script>
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const short = (a) => { a = String(a || ''); return a.length > 22 ? a.slice(0, 12) + '...' + a.slice(-6) : a; };
-  const fmtVey = (u) => (Number(u) / 1e9).toLocaleString(undefined, {maximumFractionDigits: 3}) + ' VEY';
-  // The pool address is never taken from the link (a foreign link could point a miner at a foreign pool);
-  // only the address the user typed here and saved on this device is used.
+  const fmtVey = (u) => veyFmt(u);
+  // Veylon addresses are long (post-quantum keys): about 1,900 letters and digits
+  const okAddr = (a) => /^veyt?1[0-9a-z]{60,4000}$/i.test(String(a || '').trim());
+  // The pool address is never taken from a normal link. Only an invite (#j=...) can carry one, and the
+  // user must press a button after reading where it points. Nothing from it is saved before that.
   let custom = (localStorage.getItem('vey-pool-url') || '');
   let base = '';
+  let key = '';
   const test = VEY.net === 'testnet', port = test ? 8545 : 9545;
   if (test) {
     document.querySelectorAll('.vnet').forEach((e) => { e.textContent = 'testnet-v2'; });
     document.querySelectorAll('.vport').forEach((e) => { e.textContent = port; });
     $('purl').placeholder = $('purl').placeholder.replace('9545', port);
+    $('pv-local').value = 'http://127.0.0.1:' + port;
   }
   let tab = 'linux';
   let timer = null;
   let last = null;
   $('purl').value = custom;
+  $('myaddr').value = localStorage.getItem('vey-pool-addr') || '';
 
   async function getPool() {
     if (custom) { base = custom.replace(/\/+$/, ''); const r = await fetch(base + '/api/pool', {signal: AbortSignal.timeout(15000), cache: 'no-store'}); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
-    const d = await veyApi('/api/pool'); base = VEY.endpoint; return d;
+    const d = await veyApi('/api/pool'); base = VEY.endpoint;
+    if (d && d.enabled === true) return d;
+    // this node runs no pool: look at the known pool doors (nodes whose owners turned the public pool on)
+    const doors = [...new Set([...(((VEY.cfg || {}).mainnet || {}).pool_endpoints || []), ...(test ? [] : ['https://veylon-laptop.fthelper.app'])])];
+    for (const u of doors) {
+      try {
+        const r = await fetch(u + '/api/pool', {signal: AbortSignal.timeout(8000), cache: 'no-store'});
+        if (!r.ok) continue;
+        const x = await r.json();
+        if (x && x.enabled === true) { base = u; return x; }
+      } catch (_) { /* try the next one */ }
+    }
+    return d;
   }
-  function cmds() {
-    const u = base || 'http://YOUR-POOL-NODE:' + port;
-    const a = (test ? 'veyt1' : 'vey1') + 'YOUR_ADDRESS';
-    if (tab === 'windows') return ['.\\veylon-miner.exe --pool ' + u + ' --address ' + a + ' --worker my-pc --threads 2'];
-    if (tab === 'phone') return ['# Android (Termux), Raspberry Pi, old laptops: low RAM, limited CPU\n./veylon-miner --pool ' + u + ' --address ' + a + ' --worker my-phone --light --cpu-percent 50 --threads 1'];
-    return ['./veylon-miner --pool ' + u + ' --address ' + a + ' --worker my-rig --threads 4'];
+  function addrText() { const a = $('myaddr').value.trim(); return okAddr(a) ? a : (test ? 'veyt1' : 'vey1') + 'YOUR_ADDRESS'; }
+  function cmdFor(u, a, k, t) {
+    // a private pool key goes in an environment variable, so it does not show in the process list
+    const pre = k ? (t === 'windows' ? "$env:VEYLON_POOL_KEY='" + k + "'; " : 'VEYLON_POOL_KEY=' + k + ' ') : '';
+    if (t === 'windows') return pre + '.\\veylon-miner.exe --pool ' + u + ' --address ' + a + ' --worker my-pc --threads 2';
+    if (t === 'phone') return '# Android (Termux), Raspberry Pi, old laptops: low RAM, limited CPU\n' + pre + './veylon-miner --pool ' + u + ' --address ' + a + ' --worker my-phone --light --cpu-percent 50 --threads 1';
+    return pre + './veylon-miner --pool ' + u + ' --address ' + a + ' --worker my-rig --threads 4';
   }
   function renderCmds(d) {
-    $('jcmd').innerHTML = cmds().map((c) => '<div class="cmd"><pre>' + esc(c) + '</pre><button class="btn cp">Copy</button></div>').join('') +
-      (d && d.invite ? '<p class="small mut">Share-chain invite of this node (full nodes): <code>' + esc(d.invite) + '</code></p>' : '');
-    $('jnote').textContent = d && d.enabled ? 'Live pool: ' + d.pool_id + ' at ' + base : 'Pool disabled on this node: enter a pool node URL above or host your own below.';
+    const u = base || 'http://YOUR-POOL-NODE:' + port;
+    $('jcmd').innerHTML = '<div class="cmd"><pre>' + esc(cmdFor(u, addrText(), key, tab)) + '</pre><button class="btn cp">Copy</button></div>';
+    $('jnote').textContent = d && d.enabled ? 'Live pool: ' + d.pool_id + ' at ' + base + (key ? ' (private: key from your invite)' : '') : 'No pool is live on this node: enter a pool node URL below or host your own.';
+  }
+  function calc(d) {
+    const h = Math.max(1, Number($('hs').value) || 100);
+    const D = Number(d && d.network_difficulty) || 0;
+    const items = [];
+    if (D > 0) {
+      const perDay = 86400 * h / D;   // blocks per day, 10 s blocks: network speed = D / 10 s
+      const days = perDay > 0 ? 1 / perDay : 0;
+      items.push([days >= 1 ? days.toFixed(1) + ' days' : (days * 24).toFixed(1) + ' h', 'Mining alone: average wait for one whole block (can be far longer or sooner)']);
+      items.push([(100 * h * 10 / D).toFixed(5) + '%', 'Your share of the whole network']);
+    }
+    items.push(['about 3 to 4 h', 'In the pool: first payout (simulated)']);
+    items.push(['the same', 'Average income: alone or in the pool']);
+    $('calc').innerHTML = items.map(([v, k]) => '<div><b>' + esc(v) + '</b><span>' + esc(k) + '</span></div>').join('');
+    $('calc-note').textContent = D > 0 ? 'The pool does not make you richer. It turns "one big payment, maybe never" into many small payments, so a weak machine sees income.' : 'Connect to a node to see the network numbers.';
   }
   function render(d) {
     last = d;
     const on = d.enabled === true;
-    $('pp').className = 'pill ' + (on ? 'live' : 'prev'); $('pp').textContent = on ? 'pool live' : 'pool disabled';
+    for (const id of ['pp', 'pp2']) { $(id).className = 'pill ' + (on ? 'live' : 'prev'); $(id).textContent = on ? 'pool live' : 'no pool live here'; }
+    calc(d);
     if (!on) {
-      $('pmsg').textContent = 'Pool disabled on this node (' + base + ') - enter a pool node URL or host your own below.';
-      $('pk').innerHTML = [['Height', d.height], ['Network difficulty', d.network_difficulty], ['Pool', 'disabled']].map(([k, v]) => '<div><b>' + esc(v) + '</b><span>' + esc(k) + '</span></div>').join('');
-      $('pw').innerHTML = '<tr><td class="mut">Pool disabled on this node.</td></tr>'; $('pb').innerHTML = '<tr><td class="mut">-</td></tr>';
+      $('pmsg').textContent = 'No pool on this node (' + base + '). Enter a pool node URL or host your own below.';
+      $('pk').innerHTML = [['Height', d.height], ['Network difficulty', d.network_difficulty], ['Pool', 'none']].map(([k, v]) => '<div><b>' + esc(v) + '</b><span>' + esc(k) + '</span></div>').join('');
+      $('pw').innerHTML = '<tr><td class="mut">No pool on this node.</td></tr>'; $('pb').innerHTML = '<tr><td class="mut">-</td></tr>'; $('bank').classList.add('hidden');
       renderCmds(d); return;
     }
-    $('pmsg').textContent = 'Pool ' + d.pool_id + ' - fee ' + (d.fee_bps / 100) + '% - PPLNS window ' + d.window + ' shares';
-    $('pk').innerHTML = [['Active workers', d.active_workers], ['Start share difficulty (' + d.share_difficulty_mode + ')', d.share_difficulty], ['Network difficulty', d.network_difficulty], ['Shares in window', d.window_shares], ['Total shares', d.total_shares], ['Blocks found', d.blocks_found + ' (' + d.blocks_on_chain + ' on chain)']]
+    $('pmsg').textContent = 'Pool ' + d.pool_id + ' - fee ' + (d.fee_bps / 100) + '%' + (d.private ? ' - private' : '') + (d.members_only ? ' - members only' : '');
+    $('pk').innerHTML = [['Active workers', d.active_workers], ['Start share difficulty (' + d.share_difficulty_mode + ')', d.share_difficulty], ['Network difficulty', d.network_difficulty], ['Total shares', d.total_shares], ['Blocks found', d.blocks_found + ' (' + d.blocks_on_chain + ' on chain)']]
       .map(([k, v]) => '<div><b>' + esc(v) + '</b><span>' + esc(k) + '</span></div>').join('');
+    const L = d.ledger;
+    if (L && L.mode === 'share-bank') {
+      $('bank').classList.remove('hidden');
+      $('bankk').innerHTML = [['Blocks settled', L.blocks_settled], ['Members with a balance', L.members_with_balance], ['Owed to members', fmtVey(L.owed_total)], ['Paid out', fmtVey(L.paid_total)], ['Ledger fingerprint', String(L.digest).slice(0, 16) + '...']]
+        .map(([k, v]) => '<div><b>' + esc(v) + '</b><span>' + esc(k) + '</span></div>').join('');
+      $('banknote').textContent = 'Minimum payout ' + (L.rules.min_payout_bps / 100) + '% of a block, finder bonus ' + (L.rules.finder_bonus_bps / 100) + '%, owner fee ' + (L.rules.owner_fee_bps / 100) + '%. No share expires unpaid.';
+    } else { $('bank').classList.add('hidden'); }
     const paid = {}; (d.paid || []).forEach((p) => { paid[p.address] = p.amount; });
     const ws = d.workers || [];
-    $('pw').innerHTML = ws.length ? '<tr><th>Address</th><th>Worker</th><th>Shares</th><th>Share %</th><th>Hashrate</th><th>Share diff</th><th>Paid (on chain)</th><th>Last seen</th></tr>' + ws.map((w) =>
-      '<tr><td class="addr" title="' + esc(w.address) + '">' + esc(short(w.address)) + '</td><td>' + esc(w.worker_name) + '</td><td>' + esc(w.shares) + '</td><td>' + esc(w.share_pct) + '%</td><td>' + esc(w.estimated_hashrate) + ' H/s</td><td>' + esc(w.share_difficulty) + '</td><td>' + esc(fmtVey(paid[w.address] || 0)) + '</td><td>' + (w.active ? esc(w.last_seen_s_ago) + ' s ago' : 'inactive') + '</td></tr>').join('')
-      : '<tr><td class="mut">No workers yet. Be the first: copy a join command below.</td></tr>';
+    $('pw').innerHTML = ws.length ? '<tr><th>Address</th><th>Worker</th><th>Shares</th><th>Hashrate</th><th>Share diff</th><th>Paid (on chain)</th><th>Last seen</th></tr>' + ws.map((w) =>
+      '<tr><td class="addr" title="' + esc(w.address) + '">' + esc(short(w.address)) + '</td><td>' + esc(w.worker_name) + '</td><td>' + esc(w.shares) + '</td><td>' + esc(w.estimated_hashrate) + ' H/s</td><td>' + esc(w.share_difficulty) + '</td><td>' + esc(fmtVey(paid[w.address] || 0)) + '</td><td>' + (w.active ? esc(w.last_seen_s_ago) + ' s ago' : 'inactive') + '</td></tr>').join('')
+      : '<tr><td class="mut">No workers yet. Be the first: copy the command above.</td></tr>';
     const bs = d.blocks || [];
-    $('pb').innerHTML = bs.length ? '<tr><th>Height</th><th>Hash</th><th>Found by</th><th>Coinbase split</th><th>Status</th></tr>' + bs.slice(0, 20).map((b) =>
+    $('pb').innerHTML = bs.length ? '<tr><th>Height</th><th>Hash</th><th>Found by</th><th>Coinbase</th><th>Status</th></tr>' + bs.slice(0, 20).map((b) =>
       '<tr><td>' + esc(b.height) + '</td><td class="addr">' + esc(String(b.hash).slice(0, 16)) + '...</td><td>' + esc(b.worker) + '</td><td>' + esc((b.payouts || []).length) + ' address(es)</td><td>' + (b.on_chain ? 'on chain' : 'orphaned') + '</td></tr>').join('')
       : '<tr><td class="mut">No blocks found by this pool yet.</td></tr>';
     renderCmds(d);
+    myBalance();
+  }
+  async function myBalance() {
+    const a = $('myaddr').value.trim();
+    if (!okAddr(a) || !last || !last.ledger) { $('mybal').classList.add('hidden'); return; }
+    try {
+      const r = await fetch(base + '/api/pool/ledger?address=' + encodeURIComponent(a), {signal: AbortSignal.timeout(10000), cache: 'no-store'});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const v = await r.json(), y = v.you || {};
+      $('mybal').classList.remove('hidden');
+      $('mybalk').innerHTML = [['Waiting for you', fmtVey(y.owed)], ['Work in the bank', y.work_held], ['Place in the payout queue', y.queue_position ? y.queue_position + ' of ' + y.queue_length : 'not waiting']].map(([k, x]) => '<div><b>' + esc(x) + '</b><span>' + esc(k) + '</span></div>').join('');
+    } catch (e) { $('mybal').classList.add('hidden'); }
   }
   async function tick() {
     clearTimeout(timer);
     try { render(await getPool()); }
-    catch (e) { last = null; $('pp').className = 'pill bad'; $('pp').textContent = 'offline'; $('pmsg').textContent = 'Pool node not reachable' + ': ' + e.message; $('pk').innerHTML = ''; renderCmds(null); }
+    catch (e) { last = null; for (const id of ['pp', 'pp2']) { $(id).className = 'pill bad'; $(id).textContent = 'offline'; } $('pmsg').textContent = 'Pool node not reachable: ' + e.message; $('pk').innerHTML = ''; renderCmds(null); calc(null); }
     timer = setTimeout(tick, 10000);
   }
-  $('pgo').onclick = () => { custom = $('purl').value.trim(); if (custom && !/^https?:\/\//.test(custom)) custom = 'http://' + custom; localStorage.setItem('vey-pool-url', custom); tick(); };
-  $('pdef').onclick = () => { custom = ''; $('purl').value = ''; localStorage.removeItem('vey-pool-url'); tick(); };
+  // --- private pool: invite link ---
+  function readInvite() {
+    const m = /^#j=(.+)$/.exec(location.hash || '');
+    if (!m) return;
+    let j; try { j = JSON.parse(decodeURIComponent(m[1])); } catch (e) { return; }
+    if (!Array.isArray(j) || j.length < 3) return;
+    const [name, url, k] = j.map(String);
+    if (!/^https?:\/\/[^\s<>"']{3,200}$/.test(url) || !/^[A-Za-z0-9_-]{16,128}$/.test(k)) return;
+    $('invite').classList.remove('hidden');
+    $('inv-name').textContent = name.slice(0, 40); $('inv-url').textContent = url;
+    $('inv-go').onclick = () => {
+      const a = $('inv-addr').value.trim();
+      if (!okAddr(a)) { $('inv-msg').textContent = 'Enter a valid payout address first.'; return; }
+      const u = url.replace(/\/+$/, '');
+      $('inv-cmd').innerHTML = ['linux', 'windows', 'phone'].map((t) => '<div class="cmd"><pre>' + esc(cmdFor(u, a, k, t)) + '</pre><button class="btn cp">Copy</button></div>').join('');
+      $('inv-msg').textContent = 'First the pool owner must approve your address. Run the command; the miner waits and tells you.';
+      localStorage.setItem('vey-pool-addr', a);
+    };
+  }
+  async function localApi(path, body) {
+    const loc = $('pv-local').value.trim().replace(/\/+$/, '');
+    const r = await fetch(loc + path, {method: body ? 'POST' : 'GET', headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000)});
+    const t = await r.text(); let v; try { v = JSON.parse(t); } catch (e) { v = {error: t}; }
+    if (!r.ok) throw new Error(v.error || ('HTTP ' + r.status));
+    return v;
+  }
+  async function members() {
+    try {
+      const v = await localApi('/api/pool/members');
+      const rows = [];
+      (v.pending || []).forEach((p) => rows.push('<tr><td class="addr" title="' + esc(p.address) + '">' + esc(short(p.address)) + '</td><td>asks to join</td><td><button class="btn" data-ap="' + esc(p.address) + '">Approve</button> <button class="btn" data-rm="' + esc(p.address) + '">Refuse</button></td></tr>'));
+      (v.members || []).forEach((m) => rows.push('<tr><td class="addr" title="' + esc(m.address) + '">' + esc(short(m.address)) + '</td><td>member, waiting ' + esc(fmtVey(m.owed)) + '</td><td><button class="btn" data-rm="' + esc(m.address) + '">Remove</button></td></tr>'));
+      $('pv-members').innerHTML = rows.length ? '<tr><th>Address</th><th>State</th><th></th></tr>' + rows.join('') : '<tr><td class="mut">No members yet.</td></tr>';
+    } catch (e) { $('pv-members').innerHTML = '<tr><td class="mut">' + esc(e.message) + ' (is your node running on this computer, with the pool enabled?)</td></tr>'; }
+  }
+  $('pv-make').onclick = async () => {
+    $('pv-msg').textContent = 'Creating...';
+    try {
+      const pub = $('pv-pub').value.trim().replace(/\/+$/, '');
+      if (!/^https?:\/\/[^\s<>"']{3,200}$/.test(pub)) throw new Error('Enter the address friends will use to reach your node (https://...).');
+      const v = await localApi('/api/pool/private', {name: $('pv-name').value.trim() || 'friends', owner: $('myaddr').value.trim() || undefined});
+      const link = location.origin + location.pathname + '#j=' + encodeURIComponent(JSON.stringify([v.name, pub, v.key]));
+      $('pv-link').textContent = link; $('pv-out').classList.remove('hidden');
+      $('pv-qr').innerHTML = (window.VeyQR && link.length <= 200) ? window.VeyQR.svg(link, 220) : '<p class="small mut">The link is too long for a QR code: copy it instead.</p>';
+      $('pv-msg').textContent = 'Private pool "' + v.name + '" is running on your node. Fee 0%. Send the invite to your friends.';
+      members();
+    } catch (e) { $('pv-msg').textContent = e.message; }
+  };
+  $('pv-refresh').onclick = members;
+  $('pv-members').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('button'); if (!b) return;
+    const ap = b.dataset.ap, rm = b.dataset.rm;
+    try { await localApi('/api/pool/members', ap ? {approve: [ap]} : {remove: [rm]}); } catch (e) { $('pv-msg').textContent = e.message; }
+    members();
+  });
+  $('pgo').onclick = () => { custom = $('purl').value.trim(); if (custom && !/^https?:\/\//.test(custom)) custom = 'http://' + custom; localStorage.setItem('vey-pool-url', custom); key = ''; tick(); };
+  $('pdef').onclick = () => { custom = ''; key = ''; $('purl').value = ''; localStorage.removeItem('vey-pool-url'); tick(); };
+  $('myaddr').oninput = () => { const a = $('myaddr').value.trim(); if (okAddr(a)) localStorage.setItem('vey-pool-addr', a); renderCmds(last); myBalance(); };
+  $('hs').oninput = () => calc(last);
   document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => { tab = b.dataset.t; document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b)); renderCmds(last); });
   document.addEventListener('click', (ev) => { const b = ev.target.closest('.cp'); if (!b) return; const t = b.parentElement.querySelector('pre').textContent; navigator.clipboard.writeText(t).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }); });
-  renderCmds(null); tick();
+  readInvite(); renderCmds(null); calc(null); tick();
 })();
 </script>
 </body></html>

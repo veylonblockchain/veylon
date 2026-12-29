@@ -260,6 +260,34 @@ impl App {
             }
             ui.label(self.t("Pool address (empty = solo: the whole reward is yours when you find a block)", "Адрес на пул (празно = сам: цялата награда е твоя, когато намериш блок)"));
             ui.add_enabled_ui(!on, |ui| input(ui, &mut self.s.pool, "https://pool.example.org", f32::INFINITY));
+            ui.label(RichText::new(self.t("A weak computer or laptop should use a pool: you get many small payments instead of one rare big one. A pool does not create more coins, so your average income is the same as mining alone. Open the Pools page on the Veylon website to see the public pool and to create a private pool for friends.", "Слаб компютър или лаптоп е добре да използва пул: получаваш много малки плащания вместо едно рядко голямо. Пулът не създава повече монети, така че средният ти доход е същият като при самостоятелно копаене. На сайта на Veylon, страница Pools, виждаш публичния пул и можеш да създадеш частен пул за приятели.")).small().weak());
+            if !self.s.pool.trim().is_empty() {
+                // Ask the pool about itself every 20 s, on a worker thread, so the page never waits for the network.
+                if let Some(rx) = &self.pool_rx {
+                    if let Ok(line) = rx.try_recv() {
+                        self.pool_info = line;
+                        self.pool_rx = None;
+                    }
+                }
+                let due = self.pool_at.map_or(true, |t| t.elapsed().as_secs() >= 20);
+                if self.pool_rx.is_none() && due {
+                    let (tx, rx) = channel();
+                    let (url, addr, bg) = (self.s.pool.clone(), self.s.address.clone(), self.s.bulgarian);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(veylon_desktop::pool_summary(&url, &addr, bg));
+                    });
+                    self.pool_rx = Some(rx);
+                    self.pool_at = Some(std::time::Instant::now());
+                }
+                if !self.pool_info.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&self.pool_info).small().color(good())).wrap());
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+            }
+            if !self.s.pool.trim().is_empty() {
+                ui.label(self.t("Private pool key (only if the pool owner gave you one)", "Ключ за частен пул (само ако собственикът ти е дал)"));
+                ui.add_enabled_ui(!on, |ui| password(ui, &mut self.s.pool_key, "", f32::INFINITY));
+            }
             ui.add_enabled_ui(!on, |ui| {
                 let l = self.t("processor threads", "процесорни нишки");
                 ui.add(egui::Slider::new(&mut self.s.threads, 1..=cores()).text(l));

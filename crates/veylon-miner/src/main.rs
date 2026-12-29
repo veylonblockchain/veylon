@@ -111,7 +111,8 @@ fn get(host: &str, path: &str) -> Result<Value, String> {
     let (st, body) = veylon_net::request(host, "GET", path, None, Duration::from_secs(30))?;
     let v: Value = serde_json::from_slice(&body).map_err(|e| format!("{path}: {e}"))?;
     if st != 200 {
-        return Err(format!("{path}: HTTP {st}: {}", v["error"].as_str().unwrap_or("")));
+        // the pool's own words first (for example "the pool owner must approve your address first"), without the long address in the path
+        return Err(format!("{} (HTTP {st}, {})", v["error"].as_str().unwrap_or("no reason given"), path.split('?').next().unwrap_or(path)));
     }
     Ok(v)
 }
@@ -396,6 +397,7 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     let mut rate = 0f64;
     let mut last_height = 0u64;
     let mut last_pct = -1.0f64;
+    let mut last_pct_log: Option<Instant> = None;
     loop {
         let q = format!("/pool/work?address={}&worker={}{}{}", enc(&cfg.address), enc(&worker), if rate > 0.0 { format!("&hashrate={rate:.2}") } else { String::new() }, if cfg.pool_key.is_empty() { String::new() } else { format!("&key={}", enc(&cfg.pool_key)) });
         match get(&host, &q) {
@@ -403,9 +405,12 @@ fn run_pool(cfg: Config) -> Result<(), String> {
                 if !cfg.pool_trust {
                     match verify_pool_job(&t, &cfg.address) {
                         Ok(pct) => {
-                            if (pct - last_pct).abs() > 0.005 {
-                                log(&format!("pool job checked: the block pays your address {pct:.2}% of the reward"));
+                            // A share-bank pool pays the others from its ledger, so this number changes with every block:
+                            // say it at most once a minute, and say what it means.
+                            if last_pct_log.map_or(true, |t| t.elapsed() >= Duration::from_secs(60)) && (last_pct_log.is_none() || (pct - last_pct).abs() > 0.005) {
+                                log(&format!("pool job checked: if you find this block, it pays your address {pct:.2}% of the reward and the rest goes to other pool members; the pool never holds the coins"));
                                 last_pct = pct;
+                                last_pct_log = Some(Instant::now());
                             }
                         }
                         Err(e) => {

@@ -353,7 +353,11 @@ impl PowNode {
         if let Some(ps) = &cfg.pool_server {
             ps.validate()?;
         }
-        let pool_server = cfg.pool_server.clone().map(|c| crate::poolsrv::PoolServer::new(c, &chain.genesis.chain_id, &cfg.name));
+        let pool_server = cfg.pool_server.clone().map(|c| {
+            let mut ps = crate::poolsrv::PoolServer::new(c, &chain.genesis.chain_id, &cfg.name);
+            ps.attach_store(&cfg.data_dir);
+            ps
+        });
         chain.no_auto_signal = cfg.mining.no_auto_signal;
         chain.public_payout = cfg.mining.public_payout || cfg.pool_server.as_ref().map(|p| p.public_payout).unwrap_or(false);
         chain.treasury_yes = cfg.mining.treasury_yes.clone();
@@ -2292,13 +2296,88 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
             });
             let invite = share_chain.as_ref().and_then(|s| s["invite"].as_str().map(|x| x.to_string()));
             let mut v = match &n.pool_server {
-                Some(ps) => ps.status(&n.chain, invite, now_ms()),
+                Some(ps) => {
+                    ps.flush();
+                    ps.status(&n.chain, invite, now_ms())
+                }
                 None => json!({"enabled": false, "mode": null, "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "invite": invite,
                     "network_difficulty": n.chain.next_difficulty(&n.chain.tip(), Algo::Cpu), "height": n.chain.height(), "active_workers": 0, "blocks_found": 0, "total_shares": 0, "window_shares": 0, "workers": [],
                     "note": "Pool server disabled on this node. The operator can enable it with: veylon-node start --pool-enable"}),
             };
             v["share_chain"] = share_chain.unwrap_or(Value::Null);
             Response::json(&v)
+        }
+        ("GET", ["pool", "ledger"]) => {
+            let n = node.lock().unwrap();
+            if let Some(p) = n.pool_server.as_ref() {
+                p.flush();
+            }
+            match n.pool_server.as_ref().map(|p| p.ledger_view(req.q("address"))) {
+                Some(v) if !v.is_null() => Response::json(&v),
+                _ => Response::error(404, "this pool does not use the share bank"),
+            }
+        }
+        ("GET", ["pool", "members"]) => {
+            if !is_local(req) {
+                return Response::error(403, "the member list is only shown on this computer");
+            }
+            let n = node.lock().unwrap();
+            match n.pool_server.as_ref() {
+                Some(ps) => Response::json(&ps.members_view()),
+                None => Response::error(404, "no pool server on this node"),
+            }
+        }
+        ("POST", ["pool", "members"]) => {
+            if !is_local(req) {
+                return Response::error(403, "only the owner on this computer can change the members");
+            }
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let list = |k: &str| -> Vec<String> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).take(200).collect()).unwrap_or_default() };
+            let mut n = node.lock().unwrap();
+            let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "no pool server on this node") };
+            let added = match ps.approve(&list("approve")) {
+                Ok(c) => c,
+                Err(e) => return Response::error(400, &e),
+            };
+            let removed = ps.remove_members(&list("remove"));
+            Response::json(&json!({"ok": true, "approved": added, "removed": removed}))
+        }
+        ("POST", ["pool", "private"]) => {
+            // create a private share-bank pool on THIS node: a key, an approved member list, fee 0 unless asked
+            if !is_local(req) {
+                return Response::error(403, "a private pool can only be created from this computer");
+            }
+            let v: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let mut n = node.lock().unwrap();
+            if n.pool_server.is_some() {
+                return Response::error(409, "this node already runs a pool server: stop it first (veylon-node start --no-pool)");
+            }
+            let name: String = v["name"].as_str().unwrap_or("friends").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+            let mut c = crate::poolsrv::PoolServerConfig { name: if name.is_empty() { "friends".into() } else { name }, ..Default::default() };
+            c.bank_preset();
+            c.members_only = true;
+            c.access_key = to_hex(&veylon_crypto::hash::random32())[..32].to_string();
+            if let Some(f) = v["fee_bps"].as_u64().filter(|f| *f > 0) {
+                c.fee_bps = f;
+                c.fee_address = v["fee_address"].as_str().unwrap_or("").to_string();
+            }
+            if let Err(e) = c.validate() {
+                return Response::error(400, &e);
+            }
+            let key = c.access_key.clone();
+            let mut ps = crate::poolsrv::PoolServer::new(c.clone(), &n.chain.genesis.chain_id, &n.cfg.name);
+            ps.attach_store(&n.cfg.data_dir);
+            if let Some(a) = v["owner"].as_str() {
+                let _ = ps.approve(&[a.to_string()]);
+            }
+            let pool_id = ps.pool_id.clone();
+            n.chain.public_payout = true;
+            n.pool_server = Some(ps);
+            n.cfg.pool_server = Some(c.clone());
+            if let Some(p) = n.cfg_path.clone() {
+                let _ = n.cfg.save(&p);
+            }
+            Response::json(&json!({"ok": true, "pool_id": pool_id, "name": c.name, "key": key, "fee_bps": c.fee_bps, "members_only": true, "note": "share the invite only with people you trust; approve each address in the member list"}))
         }
         ("POST", ["pool"]) => {
             // {"create": "<name>"} or {"join": "qvpool:<id>@endpoints"} or {"leave": true} — local only; restart required

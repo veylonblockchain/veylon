@@ -411,11 +411,15 @@ struct PoolArgs {
     /// pay the pool reward as public credits, so miners can check the block pays them (on by --pool-open)
     #[arg(long)]
     pool_public_payout: bool,
+    /// pool v1 "share bank": strictly proportional payouts from a public ledger, no share expires unpaid,
+    /// small balances wait in a payout queue, no hashrate caps. Implies public payouts
+    #[arg(long)]
+    pool_bank: bool,
 }
 
 impl PoolArgs {
     fn any(&self) -> bool {
-        self.pool_enable || self.no_pool || self.pool_name.is_some() || self.pool_share_diff.is_some() || self.pool_window.is_some() || self.pool_fee_bps.is_some() || self.pool_fee_address.is_some() || self.pool_open || self.pool_max_client_hps.is_some() || self.pool_max_client_bps.is_some() || self.pool_max_network_bps.is_some() || self.pool_max_addr_bps.is_some() || self.pool_key.is_some() || self.pool_public_payout
+        self.pool_enable || self.no_pool || self.pool_name.is_some() || self.pool_share_diff.is_some() || self.pool_window.is_some() || self.pool_fee_bps.is_some() || self.pool_fee_address.is_some() || self.pool_open || self.pool_max_client_hps.is_some() || self.pool_max_client_bps.is_some() || self.pool_max_network_bps.is_some() || self.pool_max_addr_bps.is_some() || self.pool_key.is_some() || self.pool_public_payout || self.pool_bank
     }
     /// Apply to the config; returns true if it changed something.
     fn apply(&self, cfg: &mut pownode::PowConfig) -> Result<bool, String> {
@@ -442,6 +446,7 @@ impl PoolArgs {
         if let Some(v) = self.pool_max_addr_bps { c.max_addr_bps = v }
         if let Some(v) = &self.pool_key { c.access_key = v.clone() }
         if self.pool_public_payout { c.public_payout = true }
+        if self.pool_bank { c.bank_preset() }
         c.validate()?;
         cfg.pool_server = Some(c);
         Ok(true)

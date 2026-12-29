@@ -147,6 +147,10 @@ pub struct App {
     /// Waiting for the node to catch up before the miner starts.
     pub want_mine: bool,
     pub starting_node: Option<Receiver<Result<(), String>>>,
+    /// Last pool summary line, its pending answer, and when it was asked for.
+    pub pool_info: String,
+    pub pool_rx: Option<Receiver<String>>,
+    pub pool_at: Option<Instant>,
     pub autostart: bool,
     ask_close: bool,
     closing: bool,
@@ -546,6 +550,9 @@ fn run(renderer: eframe::Renderer, edition: Edition) -> eframe::Result<()> {
                 info: None,
                 want_mine,
                 starting_node: None,
+                pool_info: String::new(),
+                pool_rx: None,
+                pool_at: None,
                 autostart: autostart_enabled(),
                 ask_close: false,
                 closing: false,

@@ -20,6 +20,35 @@ ul.lim{padding-left:18px;margin:8px 0}
  <h1 style="font-size:1.7rem">Light miner</h1>
  <p class="mut">Mines Veylon on this device <b>only while this page is open and the screen is on</b>.</p>
 
+ <div class="card" id="pl-root" style="margin-top:12px">
+  <p style="margin:0"><b>Pools: mine together</b> <span class="small mut" id="pl-state">checking&hellip;</span></p>
+  <p class="small mut" style="margin:6px 0 0">A pool shares the work and pays many small amounts, so a weak machine sees income. It does not create more coins: your average income is the same as mining alone. The pool never holds your coins; each block pays members directly. Pools run with the miner program on a computer, a Raspberry Pi or Termux on a phone; this page shows the pool and gives the exact command.</p>
+  <div class="stats" id="pl-k"></div>
+  <p class="small" id="pl-me" style="margin:0 0 8px"></p>
+  <div class="row"><button class="btn" type="button" data-pl-tab="linux">Linux / Mac</button><button class="btn sec" type="button" data-pl-tab="windows">Windows</button><button class="btn sec" type="button" data-pl-tab="phone">Phone / small</button></div>
+  <div id="pl-cmd"></div>
+  <p class="small mut" id="pl-note" style="margin:6px 0 0"></p>
+  <details style="margin-top:10px"><summary>I have an invite to a private pool</summary>
+   <label for="pl-inv-in">Paste the invite link</label><textarea id="pl-inv-in" rows="2" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
+   <div class="row" style="margin-top:6px"><button class="btn" id="pl-inv-read" type="button">Read invite</button><button class="btn sec" id="pl-public" type="button">Back to the public pool</button></div>
+   <p class="small" id="pl-inv-msg" style="margin:6px 0 0"></p>
+   <button class="btn block hidden" id="pl-inv-use" type="button" style="margin-top:6px">Use this pool</button>
+  </details>
+  <details style="margin-top:8px"><summary>Create a private pool for friends</summary>
+   <p class="small mut" style="margin:6px 0 0">Needs a Veylon node on this computer (started with <code>--pool-bank</code>). You approve and remove members. The fee is 0 by default. A private pool does not create more coins either.</p>
+   <label for="pl-name">Pool name</label><input id="pl-name" maxlength="40" placeholder="friends" autocomplete="off">
+   <label for="pl-pub">Address friends use to reach your node</label><input id="pl-pub" placeholder="https://my-node.example.org" autocomplete="off" autocapitalize="none">
+   <label for="pl-local">Your node on this computer</label><input id="pl-local" autocomplete="off">
+   <button class="btn block" id="pl-make" type="button" style="margin-top:8px">Create private pool</button>
+   <p class="small" id="pl-msg" role="status" style="margin:6px 0 0"></p>
+   <div id="pl-out" class="hidden"><p class="small" style="margin:6px 0 0;word-break:break-all" id="pl-link"></p><button class="btn sec" type="button" data-pl-copylink>Copy invite</button><div id="pl-qr" style="margin-top:8px"></div></div>
+   <div class="tscroll" style="margin-top:8px"><table id="pl-members"><tr><td class="mut">Press Refresh to load members.</td></tr></table></div>
+   <button class="btn sec" id="pl-refresh" type="button" style="margin-top:6px">Refresh members</button>
+  </details>
+  <a class="btn sec block" id="pl-all" style="margin-top:10px" href="../pool.html" target="_blank" rel="noopener">Open the full Pools page</a>
+ </div>
+
+
  <div class="card">
   <p style="margin:0 0 6px"><b>Rewards go to</b></p>
   <p class="to" id="to" style="margin:0 0 8px"></p>
@@ -65,5 +94,7 @@ ul.lim{padding-left:18px;margin:8px 0}
 </div></main>
 <div id="night-screen" class="hidden" role="button" tabindex="0" aria-label="Show the miner again"><div><p id="night-text" style="margin:0">Mining</p><p style="margin:8px 0 0">Tap to show the screen</p></div></div>
 <script src="../assets/site.js" data-root="../" data-net="mainnet"></script>
+<script src="qr.js"></script>
+<script src="pools.js"></script>
 <script type="module" src="mine.js"></script>
 </body></html>
