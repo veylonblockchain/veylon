@@ -252,6 +252,18 @@ impl Ledger {
         Ok(inside)
     }
 
+    /// Shared public pool, after a block found through another node: a payee (not the finder) that was
+    /// paid more than this node knew it was owed does not have to pay it back, and balances of accounts
+    /// this node has no address for are dropped (nobody can be paid from them).
+    pub fn forgive(&mut self, paid: &[(String, u64)], finder: &str) {
+        for (a, _) in paid {
+            if a != finder && self.balances.get(a).is_some_and(|b| b.owed < 0) {
+                self.balances.remove(a);
+            }
+        }
+        self.balances.retain(|a, _| !a.starts_with("acct:"));
+    }
+
     fn apply_paid(&mut self, paid: &[(String, u64)]) -> Result<(), String> {
         for (a, amt) in paid {
             let b = self.balances.entry(a.clone()).or_default();

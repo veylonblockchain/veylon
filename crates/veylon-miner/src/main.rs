@@ -11,6 +11,7 @@ use clap::Parser;
 use veylon_pow::ram::{Cache, Dataset, RamInput, RamParams, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use veylon_types::pooljob::verify_pool_job;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -320,54 +321,6 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// Check that the job the pool handed out is the block it says: the header matches `header_pre_hex`,
-/// the coinbase is the last transaction of the header's `tx_root`, it pays exactly the list the pool
-/// shows, and it pays OUR address. Returns our share of the reward in percent. A pool that pays
-/// shielded notes cannot be checked (the recipient is encrypted), so such a job is refused.
-fn verify_pool_job(t: &Value, my_address: &str) -> Result<f64, String> {
-    use veylon_crypto::keys::{AddrNet, Address};
-    use veylon_types::{verify_tx_inclusion, PowHeader, Tx};
-    let header: PowHeader = serde_json::from_value(t["header"].clone()).map_err(|_| "the pool did not send the block header: it cannot be checked (older pool node, or use --pool-trust)".to_string())?;
-    if veylon_crypto::hash::to_hex(&header.pre_hash()) != t["header_pre_hex"].as_str().unwrap_or("") {
-        return Err("the header does not match the job the pool wants you to mine".into());
-    }
-    if header.height != t["height"].as_u64().unwrap_or(u64::MAX) {
-        return Err("the header height does not match the job".into());
-    }
-    let hashes: Vec<[u8; 32]> = t["tx_hashes"].as_array().ok_or("no transaction list")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?;
-    if hashes.is_empty() || hashes.len() > 5000 {
-        return Err("bad transaction list".into());
-    }
-    let cb: Tx = serde_json::from_value(t["coinbase"].clone()).map_err(|_| "no coinbase in the job".to_string())?;
-    if !verify_tx_inclusion(&header.tx_root, &hashes, hashes.len() - 1, &cb.hash()) {
-        return Err("the coinbase shown is not the one inside the block the pool wants you to mine".into());
-    }
-    let Tx::Coinbase { payouts, outputs, .. } = &cb else { return Err("last transaction is not a coinbase".into()) };
-    if payouts.is_empty() || !outputs.is_empty() {
-        return Err("this pool pays hidden (shielded) notes, so the miner cannot check that it pays you; ask the operator for public payouts, or use --pool-trust".into());
-    }
-    let mine = [AddrNet::Mainnet, AddrNet::Testnet].iter().find_map(|n| Address::decode_for(my_address, *n).ok()).ok_or("your payout address is not valid")?;
-    let total: u128 = payouts.iter().map(|p| p.amount as u128).sum();
-    let my: u128 = payouts.iter().filter(|p| p.account == mine.account_id).map(|p| p.amount as u128).sum();
-    if my == 0 || total == 0 {
-        return Err("the block pays nothing to your address".into());
-    }
-    // what the pool shows must be what the block pays
-    let shown = t["payouts"].as_array().ok_or("no payout list")?;
-    let mut a: Vec<(String, u64)> = vec![];
-    for p in shown {
-        let ad = [AddrNet::Mainnet, AddrNet::Testnet].iter().find_map(|n| Address::decode_for(p["address"].as_str().unwrap_or(""), *n).ok()).ok_or("the pool shows a payout address that is not valid")?;
-        a.push((veylon_crypto::hash::to_hex(&ad.account_id), p["amount"].as_u64().unwrap_or(0)));
-    }
-    let mut b: Vec<(String, u64)> = payouts.iter().map(|p| (veylon_crypto::hash::to_hex(&p.account), p.amount)).collect();
-    a.sort();
-    b.sort();
-    if a != b {
-        return Err("the payouts the pool shows are not what the block pays".into());
-    }
-    Ok(my as f64 * 100.0 / total as f64)
-}
-
 fn run_pool(cfg: Config) -> Result<(), String> {
     let (host, _) = split(&cfg.pool)?;
     if cfg.address.is_empty() {
@@ -414,7 +367,8 @@ fn run_pool(cfg: Config) -> Result<(), String> {
                             }
                         }
                         Err(e) => {
-                            log(&format!("REFUSED pool job: {e}"));
+                            let hint = if e.contains("cannot be checked") || e.contains("hidden (shielded)") { " (--pool-trust skips this check: use it only with a pool you fully trust)" } else { "" };
+                            log(&format!("REFUSED pool job: {e}{hint}"));
                             *job.write().unwrap() = None;
                             std::thread::sleep(Duration::from_secs(10));
                             continue;

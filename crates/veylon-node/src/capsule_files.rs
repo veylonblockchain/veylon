@@ -388,6 +388,25 @@ fn piece(id: &str, i: u64, j: usize) -> String {
     format!("{id}-{i}-{j}")
 }
 
+/// Free bytes on the storage processes that answer, how many of them still take a full piece, and how many answered.
+fn free_space(up: &[(String, String, String)]) -> (u64, usize, usize) {
+    let piece_max = (CHUNK + SEAL) / K as u64 + 1;
+    let free: Vec<u64> = std::thread::scope(|s| {
+        let hs: Vec<_> = up
+            .iter()
+            .map(|u| {
+                s.spawn(move || {
+                    let (st, b) = veylon_net::request(&u.1, "GET", &format!("/blob-info?k={}", u.2), None, SHARD_TIMEOUT).ok()?;
+                    let v: Value = serde_json::from_slice(&b).ok().filter(|_| st == 200)?;
+                    Some(v["disk"].as_u64()?.saturating_sub(v["used"].as_u64()?))
+                })
+            })
+            .collect();
+        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+    (free.iter().sum(), free.iter().filter(|f| **f >= piece_max).count(), free.len())
+}
+
 /// Nodes in a fixed pseudo-random order for one chunk, so pieces spread evenly.
 fn order(up: &[(String, String, String)], id: &str, i: u64) -> Vec<(String, String, String)> {
     let mut v: Vec<([u8; 32], (String, String, String))> =
@@ -727,6 +746,21 @@ impl Files {
         }
         let sha = b["sha256"].as_str().filter(|s| hex_ok(s, 64)).map(String::from);
         let q = quote(size, days, mode);
+        // refuse before any payment when the pieces cannot fit: never take money and stop half way
+        let (up, promised) = {
+            let st = self.lock();
+            // room that paid uploads still in progress will take
+            let promised: u64 = st.caps.values().filter(|c| c.finished_ms.is_none() && c.pay.price > 0 && c.paid()).map(|c| (c.chunks - c.done() as u64) * (CHUNK + SEAL) * N as u64 / K as u64).sum();
+            (st.up(), promised)
+        };
+        if up.len() >= MIN_PLACED {
+            let need = (size + SEAL * size.div_ceil(CHUNK)) * N as u64 / K as u64;
+            let (free, open, answered) = free_space(&up);
+            let free = free.saturating_sub(promised);
+            if answered >= MIN_PLACED && (open < MIN_PLACED || need + need / 10 > free) {
+                return Err((507, format!("not enough free space on the storage nodes: this file needs {} MiB of pieces, {} MiB are free; nothing is to be paid", need.div_ceil(MIB), free / MIB)));
+            }
+        }
         let ip = req.client_ip();
         let mut st = self.lock();
         if !crate::pownode::is_local(req) {
@@ -818,6 +852,10 @@ impl Files {
                 if let Some(u) = cands.iter().find(|c| &c.0 == p) {
                     blob_del(&u.1, &u.2, &piece(id, i, j));
                 }
+            }
+            let (_, open, answered) = free_space(&up);
+            if answered >= MIN_PLACED && open < MIN_PLACED {
+                return Err((507, "the storage nodes are full; free space or add a node, then upload again".into()));
             }
             return Err((503, format!("only {count} of 8 pieces could be placed (need {MIN_PLACED}); retry")));
         }

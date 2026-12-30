@@ -18,13 +18,14 @@
   function ivFor(i) { var iv = new Uint8Array(12); new DataView(iv.buffer).setUint32(8, i); return iv; }
   function load() { try { var s = JSON.parse(localStorage.getItem(LSK) || "{}"); s.files = s.files || {}; return s; } catch (e) { return { files: {} }; } }
   function save(s) { localStorage.setItem(LSK, JSON.stringify(s)); }
+  function autoNode(net) { return net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "https://veylon-gcp.fthelper.app"; }
   function defaultNode(net) {
     if (window.VeylonLab && window.VeylonLab.origin) return window.VeylonLab.origin;
     var q = new URLSearchParams(location.search).get("cap");
     var st = load();
     if (q) return q.replace(/\/+$/, "");
     if (st.node) return st.node;
-    return net === "testnet" ? "https://veylon-gcp.fthelper.app/testnet" : "https://veylon-gcp.fthelper.app";
+    return autoNode(net);
   }
   function kindOf(rec) {
     var k = rec.kind; if (k === "video" || k === "audio" || k === "pdf" || k === "image" || k === "zip") return k;
@@ -46,7 +47,7 @@
     var tab = "mine";
     var viewer = $e("div"), status = $e("div", "muted"), main = $e("div");
     var live = {}; // id -> latest record
-    var busy = false;
+    var busy = false, gen = 0; // gen: a slow screen never draws over the one opened after it
 
     function say(msg, cls) { status.textContent = msg; status.className = "muted " + (cls || ""); }
     function auth(it) { return it.tok ? "t=" + it.tok : it.proof ? "s=" + it.proof : ""; }
@@ -64,11 +65,12 @@
     async function pageApi(path) { var r = await fetch(node + path); var j = null; try { j = await r.json(); } catch (e) {} return { status: r.status, json: j }; }
 
     /* ---------- header ---------- */
-    var head = $e("div", "row");
-    var nodeIn = $e("input"); nodeIn.type = "text"; nodeIn.value = node; nodeIn.size = 34; nodeIn.setAttribute("aria-label", "Node address"); nodeIn.id = "nf-node";
+    // no node address on screen: only an address the person chose themselves is shown, and only when they open this
+    var head = $e("details", "muted"); head.appendChild($e("summary", "", "Advanced: choose a node"));
+    var nodeIn = $e("input"); nodeIn.type = "text"; nodeIn.value = node === autoNode(net()) ? "" : node; nodeIn.placeholder = "automatic"; nodeIn.size = 30; nodeIn.setAttribute("aria-label", "Node address"); nodeIn.id = "nf-node";
     var setB = $e("button", "sm", "Connect"); setB.id = "nf-connect";
-    head.appendChild($e("span", "muted", "Node:")); head.appendChild(nodeIn); head.appendChild(setB);
-    setB.addEventListener("click", function () { node = nodeIn.value.trim().replace(/\/+$/, ""); S.node = node; save(S); refresh(); });
+    head.appendChild(nodeIn); head.appendChild(setB);
+    setB.addEventListener("click", function () { var v = nodeIn.value.trim().replace(/\/+$/, ""); node = v || autoNode(net()); S.node = v; save(S); refresh(); });
     var tabs = $e("div", "row tabs");
     [["mine", "My files"], ["public", "Public files"], ["upload", "Upload"], ["open", "Open with code"], ["domains", ".vey names"]].forEach(function (t) {
       var b = $e("button", "", t[1]); b.dataset.tab = t[0]; b.addEventListener("click", function () { tab = t[0]; render(); }); tabs.appendChild(b);
@@ -193,7 +195,9 @@
       var link = location.origin + location.pathname + "#netfiles=" + code + "@" + encodeURIComponent(node);
       viewer.textContent = ""; var b = $e("div", "pay"); b.id = "nf-sharebox";
       b.appendChild($e("div", "", "Share code (shown once; the node stores only its hash):")); var c = $e("code", "", code); c.id = "nf-sharecode"; b.appendChild(c);
-      b.appendChild($e("div", "muted", "Link: " + link)); viewer.appendChild(b);
+      b.dataset.link = link; var lb = $e("button", "sm", "Copy link"); lb.id = "nf-copylink";
+      lb.addEventListener("click", function () { if (navigator.clipboard) navigator.clipboard.writeText(link).then(function () { say("Link copied.", "ok"); }, function () { prompt("Copy the link", link); }); else prompt("Copy the link", link); });
+      b.appendChild(lb); viewer.appendChild(b);
       S.files[rec.id].lastShare = r.json.share; save(S); say("Share code made, valid " + hours + " h, " + (dl ? "view and download" : "view only") + ".", "ok");
     }
     async function revoke(it, rec, sid) { var r = await call("POST", rec.id + "/revoke?t=" + it.tok, { share: sid }); say(r.status === 200 ? "Code revoked. It stops working now." : "Could not revoke: " + r.status, r.status === 200 ? "ok" : "bad"); refresh(); }
@@ -225,17 +229,19 @@
       }
       return row;
     }
-    async function renderMine() {
+    async function renderMine(my) {
       main.textContent = ""; var ids = Object.keys(S.files).filter(function (k) { return S.files[k].node === node; });
       if (!ids.length) { main.appendChild($e("div", "muted", "No files here yet. Use Upload.")); return; }
       for (var i = 0; i < ids.length; i++) {
         var it = S.files[ids[i]]; var r = await call("GET", it.id + "?t=" + it.tok);
+        if (my !== gen) return;
         if (r.status === 404) { main.appendChild($e("div", "muted", it.name + ": no longer on this node (deleted or expired).")); continue; }
         if (r.status !== 200) continue; live[it.id] = r.json; main.appendChild(card(it, r.json, true));
       }
     }
-    async function renderPublic() {
+    async function renderPublic(my) {
       main.textContent = ""; var r = await call("GET", "list");
+      if (my !== gen) return;
       if (r.status !== 200) { main.appendChild($e("div", "bad", "This node has no file service (" + ((r.json && r.json.error) || r.status) + ").")); return; }
       var l = (r.json && r.json.public) || [];
       if (!l.length) main.appendChild($e("div", "muted", "No public files on this node yet."));
@@ -291,10 +297,12 @@
     }
 
     async function render() {
+      var my = ++gen;
       Array.prototype.forEach.call(tabs.children, function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
       var info = await call("GET", "info").catch(function () { return { status: 0 }; });
-      if (info.status !== 200) { main.textContent = ""; main.appendChild($e("div", "bad", "This node does not offer the file service yet (" + (info.status || "no answer") + "). Put another node address above.")); return; }
-      if (tab === "mine") await renderMine(); else if (tab === "public") await renderPublic(); else if (tab === "upload") renderUpload(); else if (tab === "open") renderOpen(); else renderDomains();
+      if (my !== gen) return;
+      if (info.status !== 200) { main.textContent = ""; main.appendChild($e("div", "bad", info.status === 404 ? "File storage runs on the test chain only for now. The public network does not offer it yet." : "The file service does not answer right now (" + (info.status || "no answer") + "). Try again in a moment.")); return; }
+      if (tab === "mine") await renderMine(my); else if (tab === "public") await renderPublic(my); else if (tab === "upload") renderUpload(); else if (tab === "open") renderOpen(); else renderDomains();
     }
     function refresh() { render(); }
     var m = /#netfiles=([0-9a-f]{32})@(.+)$/.exec(location.hash);

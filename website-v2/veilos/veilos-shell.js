@@ -1184,6 +1184,8 @@
       if (g && W[k]) { W[k].x = g.x; W[k].y = g.y; W[k].w = g.w; W[k].h = g.h; W[k].max = g.max; }
       openWin(k, { quiet: true });
     });
+    // a shared file link opens Network Files at once
+    if (/^#netfiles=[0-9a-f]{32}@/.test(location.hash)) openWin("netfiles");
 
     // the saved desktop of this Vault Key on the network (newer than ours -> use it)
     window.addEventListener("veilos:holo-synced", function () { restoreFromNetwork(false); });

@@ -399,6 +399,8 @@ details.card summary{cursor:pointer}
  </div>
 
  <div class="card" style="margin-top:12px">
+  <div class="row" id="mode" role="group" aria-label="How to mine" style="margin-bottom:6px"><button class="btn" type="button" data-mode="solo">On my own</button><button class="btn sec" type="button" data-mode="pool">In a pool</button></div>
+  <p class="small mut" id="mode-note" style="margin:0 0 10px"></p>
   <label for="effort">Effort: <b id="effort-v">50%</b></label>
   <input type="range" id="effort" min="20" max="100" step="10" value="50">
   <p class="small mut" style="margin:4px 0 0">Lower effort means less heat and battery use.</p>
@@ -407,11 +409,12 @@ details.card summary{cursor:pointer}
   <button class="btn block big" id="go" type="button" disabled>Start mining</button>
   <button class="btn sec block hidden" id="night" type="button" style="margin-top:8px">Black screen (keeps mining)</button>
   <p class="small" id="msg" role="status" style="margin:10px 0 0">Loading&hellip;</p>
+  <button class="btn sec hidden" id="copy-addr" type="button" style="margin-top:8px">Copy my address</button>
   <div class="stats">
    <div><b id="st-rate">&mdash;</b><span>hashes per second</span></div>
-   <div><b id="st-acc">0</b><span>blocks accepted</span></div>
+   <div><b id="st-acc">0</b><span id="st-acc-k">blocks accepted</span></div>
    <div><b id="st-time">0:00</b><span>time mining</span></div>
-   <div><b id="st-eta">&mdash;</b><span>average wait for a block</span></div>
+   <div><b id="st-eta">&mdash;</b><span id="st-eta-k">average wait for a block</span></div>
   </div>
   <p class="small mut" id="st-more" style="margin:0"></p>
   <p class="small mut" id="st-batt" style="margin:6px 0 0"></p>
@@ -421,12 +424,14 @@ details.card summary{cursor:pointer}
 
  <div class="card" id="pl-root" style="margin-top:12px">
   <p style="margin:0"><b>Pools: mine together</b> <span class="small mut" id="pl-state">checking&hellip;</span></p>
-  <p class="small mut" style="margin:6px 0 0">A pool shares the work and pays many small amounts, so a weak machine sees income. It does not create more coins: your average income is the same as mining alone. The pool never holds your coins; each block pays members directly. Pools run with the miner program on a computer, a Raspberry Pi or Termux on a phone; this page shows the pool and gives the exact command.</p>
+  <p class="small mut" style="margin:6px 0 0">A pool shares the work and pays many small amounts, so a weak machine sees income. It does not create more coins: your average income is the same as mining alone. The pool never holds your coins; each block pays members directly. To join with this device, choose <b>In a pool</b> in the mining card and press Start.</p>
   <div class="stats" id="pl-k"></div>
   <p class="small" id="pl-me" style="margin:0 0 8px"></p>
-  <div class="row"><button class="btn" type="button" data-pl-tab="linux">Linux / Mac</button><button class="btn sec" type="button" data-pl-tab="windows">Windows</button><button class="btn sec" type="button" data-pl-tab="phone">Phone / small</button></div>
-  <div id="pl-cmd"></div>
-  <p class="small mut" id="pl-note" style="margin:6px 0 0"></p>
+  <p class="small mut" id="pl-note" style="margin:0"></p>
+  <details style="margin-top:10px"><summary>Use the miner program on a computer instead (faster)</summary>
+   <div class="row" style="margin-top:6px"><button class="btn" type="button" data-pl-tab="linux">Linux / Mac</button><button class="btn sec" type="button" data-pl-tab="windows">Windows</button><button class="btn sec" type="button" data-pl-tab="phone">Termux / Raspberry Pi</button></div>
+   <div id="pl-cmd"></div>
+  </details>
   <details style="margin-top:10px"><summary>I have an invite to a private pool</summary>
    <label for="pl-inv-in">Paste the invite link</label><textarea id="pl-inv-in" rows="2" spellcheck="false" autocomplete="off" autocapitalize="none"></textarea>
    <div class="row" style="margin-top:6px"><button class="btn" id="pl-inv-read" type="button">Read invite</button><button class="btn sec" id="pl-public" type="button">Back to the public pool</button></div>

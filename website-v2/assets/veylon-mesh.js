@@ -6,7 +6,7 @@
 (function (root) {
   "use strict";
 
-  const MESH_VERSION = "3.0.38";
+  const MESH_VERSION = "3.0.39";
   const CACHE_PREFIX = "veylon.mesh.peers.v1.";
   const CUSTOM_PREFIX = "veylon.mesh.custom.v1.";
   const MAX_CACHED_PEERS = 24;

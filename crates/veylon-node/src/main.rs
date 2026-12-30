@@ -29,6 +29,7 @@ mod selfupdate;
 mod winservice;
 mod rpc;
 mod seeds;
+mod sharebank;
 mod store;
 mod treasury_api;
 mod trust;

@@ -2,7 +2,7 @@
 <title>Mine together: Veylon pools</title><meta name="description" content="Veylon pools: a public pool for everyone and private pools for friends. Strictly proportional payouts, no share expires unpaid, light mode for weak devices."><meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="Pool Mining: Veylon Blockchain"><meta property="og:description" content="Optional built-in pool server in every Veylon Blockchain node. Non-custodial PPLNS payouts. Light mode for weak devices."><meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.38">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.39">
 <style>
 .pool-in{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.pool-in input{flex:1;min-width:220px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:inherit;font:inherit}
 .cmd{display:flex;gap:8px;align-items:flex-start;margin:8px 0}.cmd pre{flex:1;margin:0;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.35);overflow-x:auto;white-space:pre-wrap;word-break:break-all;font-size:13px}
@@ -17,6 +17,8 @@
 <section id="invite" class="hidden"><h2>You were invited to a private pool</h2><div class="card">
  <p>Name: <b id="inv-name"></b></p>
  <p class="small mut">This invite makes your miner connect to <code id="inv-url"></code>. Only continue if the person who sent it is someone you trust. Your miner still checks that every block pays your own address.</p>
+ <p><button class="btn" id="inv-mine" type="button">Mine with this device</button></p>
+ <p class="small mut">Or with the miner program on a computer:</p>
  <div class="pool-in"><input id="inv-addr" placeholder="Your payout address (vey1...)" autocomplete="off" spellcheck="false"><button class="btn" id="inv-go">Show my command</button></div>
  <div id="inv-cmd"></div>
  <p class="small mut" id="inv-msg"></p>
@@ -26,7 +28,7 @@
 <div class="grid3">
  <div class="card"><h3>Public pool <span class="pill" id="pp">loading</span></h3><p class="mut">Open to everyone, one click to join or leave, no limit on size. You are paid by your share of the work, never by promises. Weak computers are welcome: each machine gets easy shares to match its speed.</p><a class="btn" href="#join">Join with one command</a></div>
  <div class="card"><h3>Private pool</h3><p class="mut">For you and your friends. You approve who joins and can remove anyone. The owner fee is 0 unless you set one, it is shown before anybody joins, and the owner can never take the reward.</p><a class="btn" href="#private">Create or join</a></div>
- <div class="card"><h3>On this phone</h3><p class="mut">A light miner that runs in the browser, also on iPhone. It mines only while the page is open and the screen is on. It is slow next to a computer and not an income.</p><a class="btn" href="wallet/mine.html">Open the light miner</a></div>
+ <div class="card"><h3>On this phone</h3><p class="mut">A light miner that runs in the browser, also on iPhone. It mines alone or joins a pool, only while the page is open and the screen is on. It is slow next to a computer and not an income.</p><a class="btn" href="wallet/mine.html">Open the light miner</a></div>
 </div></section>
 
 <section id="weak"><h2>What a weak machine can expect</h2><div class="card">
@@ -36,7 +38,7 @@
 </div></section>
 
 <section id="join"><h2>Join in one step</h2><div class="card">
- <p class="mut">Download <b>veylon-miner</b> from the <a href="download.html">download page</a>, put your wallet address here and run the command. Weak devices should use the phone / light tab.</p>
+ <p class="mut">On a phone nothing needs installing: open the <a href="wallet/mine.html">light miner</a> and choose <b>In a pool</b>. A computer is faster with <b>veylon-miner</b> from the <a href="download.html">download page</a>: put your wallet address here and run the command.</p>
  <div class="pool-in"><input id="myaddr" placeholder="Your payout address (vey1...)" autocomplete="off" spellcheck="false"></div>
  <div class="tabs"><button class="btn on" data-t="linux">Linux</button><button class="btn" data-t="windows">Windows</button><button class="btn" data-t="phone">Phone / weak device</button></div>
  <div id="jcmd"></div>
@@ -93,12 +95,12 @@ veylon-node start --dir veylon-pool --pool-enable --pool-bank --pool-name my-poo
 <tr><th>Weak machines</th><td>Share difficulty follows each machine's speed, so a phone and a rig both send shares often. Light mode (<code>veylon-miner --light</code>) needs only a 256 MiB cache. Simulated first payout for a 100 H/s machine: about 3 to 4 hours.</td></tr>
 <tr><th>Fairness checks</th><td>Splitting one machine into many addresses gives no extra income. Switching pools to chase luck gives no gain, because the window is measured in work, not in time.</td></tr>
 <tr><th>Private pools</th><td>The owner approves members. A removed member's balance is still paid. The fee is part of the pool's rules, shown before joining.</td></tr>
-<tr><th>Status</th><td>The share bank is new and runs on testnet first. Numbers on this page that say "simulated" come from our simulation, not from a live network yet.</td></tr>
+<tr><th>Status</th><td>The share bank is part of the released node and is off by default. A public pool shows as live above only when a node owner has turned it on. Numbers that say "simulated" come from our simulation, not from a live network.</td></tr>
 </table></div></section>
 
 
 </main>
-<script src="./assets/site.js?v=3.0.38" data-root="./"></script>
+<script src="./assets/site.js?v=3.0.39" data-root="./"></script>
 <script src="./wallet/qr.js"></script>
 <script>veyHeader('pool.html'); veyFooter();</script>
 <script>
@@ -116,7 +118,7 @@ veylon-node start --dir veylon-pool --pool-enable --pool-bank --pool-name my-poo
   let key = '';
   const test = VEY.net === 'testnet', port = test ? 8545 : 9545;
   if (test) {
-    document.querySelectorAll('.vnet').forEach((e) => { e.textContent = 'testnet-v2'; });
+    document.querySelectorAll('.vnet').forEach((e) => { e.textContent = 'testnet-v3'; });
     document.querySelectorAll('.vport').forEach((e) => { e.textContent = port; });
     $('purl').placeholder = $('purl').placeholder.replace('9545', port);
     $('pv-local').value = 'http://127.0.0.1:' + port;
@@ -132,13 +134,13 @@ veylon-node start --dir veylon-pool --pool-enable --pool-bank --pool-name my-poo
     const d = await veyApi('/api/pool'); base = VEY.endpoint;
     if (d && d.enabled === true) return d;
     // this node runs no pool: look at the known pool doors (nodes whose owners turned the public pool on)
-    const doors = [...new Set([...(((VEY.cfg || {}).mainnet || {}).pool_endpoints || []), ...(test ? [] : ['https://veylon-laptop.fthelper.app'])])];
+    const doors = test || VEY.testchain ? [] : [...new Set([...(((VEY.cfg || {}).mainnet || {}).pool_endpoints || []), 'https://veylon-laptop.fthelper.app'])];
     for (const u of doors) {
       try {
         const r = await fetch(u + '/api/pool', {signal: AbortSignal.timeout(8000), cache: 'no-store'});
         if (!r.ok) continue;
         const x = await r.json();
-        if (x && x.enabled === true) { base = u; return x; }
+        if (x && x.enabled === true && x.private !== true) { base = u; return x; }
       } catch (_) { /* try the next one */ }
     }
     return d;
@@ -174,7 +176,7 @@ veylon-node start --dir veylon-pool --pool-enable --pool-bank --pool-name my-poo
   function render(d) {
     last = d;
     const on = d.enabled === true;
-    for (const id of ['pp', 'pp2']) { $(id).className = 'pill ' + (on ? 'live' : 'prev'); $(id).textContent = on ? 'pool live' : 'no pool live here'; }
+    for (const id of ['pp', 'pp2']) { const yes = on && (id === 'pp2' || d.private !== true); $(id).className = 'pill ' + (yes ? 'live' : 'prev'); $(id).textContent = yes ? 'pool live' : id === 'pp' ? 'no public pool reachable' : 'no pool live here'; }
     calc(d);
     if (!on) {
       $('pmsg').textContent = 'No pool on this node (' + base + '). Enter a pool node URL or host your own below.';
@@ -231,6 +233,14 @@ veylon-node start --dir veylon-pool --pool-enable --pool-bank --pool-name my-poo
     if (!/^https?:\/\/[^\s<>"']{3,200}$/.test(url) || !/^[A-Za-z0-9_-]{16,128}$/.test(k)) return;
     $('invite').classList.remove('hidden');
     $('inv-name').textContent = name.slice(0, 40); $('inv-url').textContent = url;
+    $('inv-mine').onclick = () => {
+      const u = url.replace(/\/+$/, '');
+      if (location.protocol === 'https:' && !/^https:/.test(u)) { $('inv-msg').textContent = 'This pool has no secure address (https), so a browser cannot join it. Use the miner program below.'; return; }
+      localStorage.setItem('vey.pool.invite', JSON.stringify({name: name.slice(0, 40), url: u, key: k}));
+      localStorage.setItem('vey.miner.mode', 'pool');
+      const a = $('inv-addr').value.trim(); if (okAddr(a)) localStorage.setItem('vey.miner.to', a);
+      location.href = 'wallet/mine.html' + (VEY.testchain ? '?testchain=' + encodeURIComponent(VEY.testchain) : '');
+    };
     $('inv-go').onclick = () => {
       const a = $('inv-addr').value.trim();
       if (!okAddr(a)) { $('inv-msg').textContent = 'Enter a valid payout address first.'; return; }

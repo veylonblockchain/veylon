@@ -14,11 +14,11 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
-  <link rel="stylesheet" href="./veilos.css?v=3.0.38">
-  <link rel="stylesheet" href="./veilos-shell.css?v=3.0.38">
-  <link rel="stylesheet" href="../assets/dev-light.css?v=3.0.38">
-  <script src="../assets/devmode-boot.js?v=3.0.38"></script>
-  <link rel="stylesheet" href="../assets/transparency.css?v=3.0.38">
+  <link rel="stylesheet" href="./veilos.css?v=3.0.39">
+  <link rel="stylesheet" href="./veilos-shell.css?v=3.0.39">
+  <link rel="stylesheet" href="../assets/dev-light.css?v=3.0.39">
+  <script src="../assets/devmode-boot.js?v=3.0.39"></script>
+  <link rel="stylesheet" href="../assets/transparency.css?v=3.0.39">
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -94,7 +94,7 @@
     <div class="drop-overlay-card">
       <img src="./assets/logo-512.png" alt="Veylon" width="64" height="64">
       <h2>Drop files to upload holographically</h2>
-      <p>Encrypted in memory (AES-256-GCM) &middot; Split into holographic shards &middot; Stored directly on Veylon nodes (zero local storage)</p>
+      <p>Encrypted in your browser (AES-256-GCM) &middot; Stored on the one Veylon node you are connected to &middot; Keep your own copy</p>
     </div>
   </div>
 
@@ -267,10 +267,10 @@
 
         <div class="veyfs-banner">
           <div>
-            <span class="label">Holographic Vault Owner &middot; Live Node Storage</span>
+            <span class="label">Vault owner &middot; stored on one node</span>
             <code class="mono hash-sm" id="veyfs-root-hash">Initializing vault...</code>
           </div>
-          <span class="pill ok" id="holo-node-badge">Live Holographic Mesh</span>
+          <span class="pill" id="holo-node-badge">Connecting&hellip;</span>
         </div>
 
         <div class="share-panel hidden" id="share-panel">
@@ -724,7 +724,7 @@
         <button type="button" class="win-btn" id="vault-modal-close" aria-label="Close">&#10005;</button>
       </div>
       <p class="small muted">
-        Your files are encrypted in memory with <strong>AES-256-GCM</strong> before leaving your device and stored directly on Veylon holographic nodes. Open VeilOS on any phone or computer with this same Vault Key to instantly access and decrypt all your files.
+        Your files are encrypted in memory with <strong>AES-256-GCM</strong> before leaving your device and stored on the one Veylon node you are connected to. With this same Vault Key you can open them again through that node. It is not a backup: keep your own copy.
       </p>
       <div class="field">
         <span>Active Vault Key (Wallet Seed or Passphrase)</span>
@@ -781,14 +781,14 @@
   </nav>
 
   <script src="../assets/veylon-mesh.js"></script>
-  <script src="./veilos.js?v=3.0.38" defer></script>
+  <script src="./veilos.js?v=3.0.39" defer></script>
   <script src="./veilos-holo.js" defer></script>
-  <script src="./veilos-media.js?v=3.0.38" defer></script>
-  <script src="./veilos-reader.js?v=3.0.38" defer></script>
+  <script src="./veilos-media.js?v=3.0.39" defer></script>
+  <script src="./veilos-reader.js?v=3.0.39" defer></script>
   <script src="./veilos-hologate.js" defer></script>
-  <script src="./veilos-netfiles.js?v=3.0.38" defer></script>
+  <script src="./veilos-netfiles.js?v=3.0.39" defer></script>
   <script src="./veilos-crosschain.js" defer></script>
-  <script src="./veilos-shell.js?v=3.0.38" defer></script>
-  <script src="../assets/transparency.js?v=3.0.38" defer></script>
+  <script src="./veilos-shell.js?v=3.0.39" defer></script>
+  <script src="../assets/transparency.js?v=3.0.39" defer></script>
 </body>
 </html>

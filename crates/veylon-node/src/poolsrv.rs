@@ -18,9 +18,12 @@
 //! [min_share_diff, network difficulty], so a phone and a rig both submit shares smoothly. Shares
 //! are weighted by their difficulty, so vardiff never changes anybody's expected payout.
 //!
-//! The pool server state (share window, worker stats) is kept in memory: a restart starts a new
-//! window. The decentralized share-chain mode (`qvpool:` invites, veylon_chain::pool) is independent and
+//! The public pool (share bank without a key or member list) is one pool for the whole network: every
+//! pool node takes every node's shares and works out the same balances (see `sharebank`).
+//!
+//! The older window mode and worker stats are kept in memory. The decentralized share-chain mode (`qvpool:` invites, veylon_chain::pool) is independent and
 //! can run on the same node.
+use crate::sharebank::{self, Bank, Receipt};
 use veylon_chain::poolledger::{Ledger, LedgerParams};
 use veylon_chain::PowChain;
 use veylon_crypto::hash::{hash, random32, to_hex, H256};
@@ -132,15 +135,15 @@ impl PoolServerConfig {
     /// Public pool: the share bank. Payouts follow proven work. No hashrate cap and no payout cap.
     /// A share is never dropped unpaid. Big and small machines use the same rule.
     pub fn open_preset(&mut self) {
+        self.bank_preset();
+    }
+
+    /// Pool v1 "share bank" mode: no caps, public payouts, ledger accounting. Old hand limits are cleared.
+    pub fn bank_preset(&mut self) {
         self.max_client_hps = 0;
         self.max_client_bps = 0;
         self.max_network_bps = 0;
         self.max_addr_bps = 0;
-        self.bank_preset();
-    }
-
-    /// Pool v1 "share bank" mode: no caps, public payouts, ledger accounting.
-    pub fn bank_preset(&mut self) {
         self.ledger = true;
         self.public_payout = true;
     }
@@ -313,6 +316,13 @@ pub struct PoolServer {
     pub members: std::collections::BTreeSet<String>,
     pub pending: BTreeMap<String, u64>,
     members_file: Option<std::path::PathBuf>,
+    /// the public pool of the whole network; None for private pools and the old window mode
+    pub bank: Option<Bank>,
+    pub net: [u8; 6],
+    bank_file: Option<std::path::PathBuf>,
+    bank_saved: std::cell::Cell<(u64, u64)>,
+    /// (tip, bank version) the current `ledger` view was made for
+    view_key: Option<(H256, u64)>,
 }
 
 /// A share that passed the cheap checks; its PoW hash still has to be computed (outside the node lock).
@@ -330,6 +340,8 @@ pub struct Accepted {
     /// Some(block) when the share also meets the network difficulty: commit it to the chain
     pub block: Option<PowBlock>,
     pub payouts: Vec<(String, u64)>,
+    /// public pool: the share to pass on to the other nodes
+    pub receipt: Option<Receipt>,
 }
 
 #[derive(Deserialize)]
@@ -345,11 +357,19 @@ pub struct Submit {
 }
 
 impl PoolServer {
-    pub fn new(cfg: PoolServerConfig, chain_id: &str, node_id: &str) -> PoolServer {
+    pub fn new(mut cfg: PoolServerConfig, chain_id: &str, node_id: &str) -> PoolServer {
+        // one pool for the whole network needs payouts everybody can read in the block
+        let public = cfg.ledger && cfg.access_key.is_empty() && !cfg.members_only && veylon_types::fastpay::public_payout_active(chain_id, u64::MAX - 1);
+        if public {
+            // all nodes keep the same books, so one node cannot have its own fee
+            cfg.fee_bps = 0;
+            cfg.fee_address.clear();
+        }
         let tag = to_hex(&hash("veylon.poolserver.id.v1", &[cfg.name.as_bytes(), chain_id.as_bytes(), node_id.as_bytes()])[..4]);
         let pool_id = format!("{}-{}", cfg.name, tag);
         let ledger = if cfg.ledger { Ledger::new(cfg.ledger_params()).ok() } else { None };
-        PoolServer { cfg, pool_id, jobs: HashMap::new(), window: VecDeque::new(), workers: BTreeMap::new(), found: vec![], total_shares: 0, rejected_shares: 0, started_ms: veylon_now(), clients: HashMap::new(), rate_limited: 0, jobs_refused: 0, ledger, ledger_file: None, ledger_saved_ms: 0, ledger_dirty: Default::default(), members: Default::default(), pending: Default::default(), members_file: None }
+        let bank = if public { Bank::new(cfg.ledger_params()).ok() } else { None };
+        PoolServer { bank, net: sharebank::net_id(chain_id), bank_file: None, bank_saved: Default::default(), view_key: None, cfg, pool_id, jobs: HashMap::new(), window: VecDeque::new(), workers: BTreeMap::new(), found: vec![], total_shares: 0, rejected_shares: 0, started_ms: veylon_now(), clients: HashMap::new(), rate_limited: 0, jobs_refused: 0, ledger, ledger_file: None, ledger_saved_ms: 0, ledger_dirty: Default::default(), members: Default::default(), pending: Default::default(), members_file: None }
     }
 
     /// Keep the ledger in `dir/pool-ledger.json`: load it when it exists and has the same rules, save it
@@ -364,6 +384,9 @@ impl PoolServer {
             }
         }
         self.ledger_file = Some(f);
+        // a node that ran the pool before: what it already owes stays owed
+        let before = self.ledger.clone();
+        self.attach_bank(dir, before);
         let mf = dir.join("pool-members.json");
         if let Ok(bytes) = std::fs::read(&mf) {
             if let Ok((m, p)) = serde_json::from_slice::<(std::collections::BTreeSet<String>, BTreeMap<String, u64>)>(&bytes) {
@@ -381,6 +404,67 @@ impl PoolServer {
                 if std::fs::write(&tmp, b).is_ok() {
                     let _ = std::fs::rename(&tmp, f);
                 }
+            }
+        }
+    }
+
+    /// Keep the public pool's books in `dir/pool-bank.json`.
+    pub fn attach_bank(&mut self, dir: &std::path::Path, before: Option<Ledger>) {
+        let Some(bank) = self.bank.as_mut() else { return };
+        let file = dir.join("pool-bank.json");
+        match std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Bank>(&b).ok()).filter(|b| b.base.params == bank.base.params) {
+            Some(old) => *bank = old,
+            None => {
+                if let Some(l) = before {
+                    bank.base = l;
+                }
+            }
+        }
+        bank.reindex();
+        self.bank_file = Some(file);
+    }
+
+    /// The books a node keeps without serving a pool.
+    pub fn book(chain_id: &str, node: &str) -> PoolServer {
+        let mut c = PoolServerConfig::default();
+        c.bank_preset();
+        PoolServer::new(c, chain_id, node)
+    }
+
+    /// Public pool: bring the books up to the chain and the shares of all nodes.
+    pub fn refresh(&mut self, chain: &PowChain) {
+        let Some(bank) = self.bank.as_mut() else { return };
+        bank.touch(chain.height(), veylon_now(), chain.pp.target_block_ms);
+        bank.advance(chain, &self.net);
+        let key = (chain.tip(), bank.version);
+        if self.view_key != Some(key) {
+            self.ledger = Some(bank.view(chain, &self.net));
+            self.view_key = Some(key);
+        }
+    }
+
+    /// A checked share from another node (or our own). False = already known or too old.
+    pub fn take_receipt(&mut self, r: Receipt) -> bool {
+        let new = self.bank.as_mut().is_some_and(|b| b.insert(r));
+        if new {
+            self.save_bank(false);
+        }
+        new
+    }
+
+    fn save_bank(&self, now_too: bool) {
+        let (Some(bank), Some(f)) = (&self.bank, &self.bank_file) else { return };
+        let (saved_version, saved_ms) = self.bank_saved.get();
+        let now = veylon_now();
+        // changed books are written at most every 3 s; unchanged ones once a minute, for `seen_ms`
+        let wait = if bank.version == saved_version { 60_000 } else { 3_000 };
+        if !now_too && now.saturating_sub(saved_ms) < wait {
+            return;
+        }
+        if let Ok(b) = serde_json::to_vec(bank) {
+            let tmp = f.with_extension("tmp");
+            if std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, f).is_ok() {
+                self.bank_saved.set((bank.version, now));
             }
         }
     }
@@ -434,6 +518,7 @@ impl PoolServer {
 
     /// Write the ledger if shares arrived since the last write (called when the pool is looked at, so an idle pool is exact on disk too).
     pub fn flush(&self) {
+        self.save_bank(true);
         if self.ledger_dirty.get() {
             self.save_ledger();
         }
@@ -441,6 +526,9 @@ impl PoolServer {
 
     fn save_ledger(&self) {
         self.ledger_dirty.set(false);
+        if self.bank.is_some() {
+            return; // the public pool keeps pool-bank.json
+        }
         if let (Some(l), Some(f)) = (&self.ledger, &self.ledger_file) {
             if let Ok(b) = serde_json::to_vec(l) {
                 let tmp = f.with_extension("tmp");
@@ -575,9 +663,13 @@ impl PoolServer {
         let hashrate_cap = if self.cfg.ledger || self.cfg.max_client_hps == 0 { u64::MAX } else { self.cfg.max_client_hps.saturating_mul(self.cfg.target_share_secs.max(1)).max(1) };
         if self.cfg.share_diff > 0 {
             let cap = if self.cfg.ledger { hashrate_cap.min((net / 16).max(1)) } else { hashrate_cap };
-            return self.cfg.share_diff.min(cap).clamp(1, net);
+            let low = if self.bank.is_some() { sharebank::floor(net) } else { 1 };
+            return self.cfg.share_diff.min(cap).clamp(low, net);
         }
-        let min = self.cfg.min_share_diff.max(1).min(net);
+        let mut min = self.cfg.min_share_diff.max(1).min(net);
+        if self.bank.is_some() {
+            min = min.max(sharebank::floor(net));
+        }
         let cap = if self.cfg.ledger { hashrate_cap.min((net / 16).max(1)) } else { hashrate_cap };
         let target = self.cfg.target_share_secs.max(1) as f64;
         let rate = self.workers.get(key).and_then(|w| w.hashrate(now).or(if w.hint > 0.0 { Some(w.hint) } else { None }));
@@ -633,6 +725,7 @@ impl PoolServer {
         }
         let network_diff = chain.next_difficulty(&tip, Algo::Cpu);
         let sd = self.share_difficulty(&key, network_diff, now);
+        self.refresh(chain);
         let weights = if let Some(l) = &self.ledger {
             // pool v1: a first template tells the reward (with fees), the ledger quotes who is paid in it
             let one = [(Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?, 1u64)];
@@ -647,7 +740,12 @@ impl PoolServer {
             Self::to_u64_weights(&self.payout_weights_from(address, sd, client))
         };
         let addrs: Vec<(Address, u64)> = weights.iter().map(|(a, w)| Address::decode(a).map(|ad| (ad, *w))).collect::<Result<_, _>>()?;
-        let block = chain.template(&addrs, Algo::Cpu, mempool, now, 0)?;
+        let mut block = chain.template(&addrs, Algo::Cpu, mempool, now, 0)?;
+        if self.bank.is_some() {
+            let account = Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?.account_id;
+            let short = chain.state.deployments.values().any(|d| d.name == "qip-9001-rehearsal-dummy" && d.status == "active");
+            sharebank::tag_block(&mut block, &self.net, sd, &account, if short { 32 } else { 64 });
+        }
         let total: u64 = match block.txs.last() {
             Some(Tx::Coinbase { outputs, payouts, .. }) => outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>(),
             _ => return Err("template without coinbase".into()),
@@ -743,7 +841,17 @@ impl PoolServer {
             b.header.nonce = p.nonce;
             block = Some(b);
         }
-        if let Some(l) = self.ledger.as_mut() {
+        let mut receipt = None;
+        if self.bank.is_some() {
+            let mut b = j.block.clone();
+            b.header.nonce = p.nonce;
+            receipt = Receipt::from_block(&b, &address);
+        }
+        if self.bank.is_some() {
+            if let Some(r) = receipt.clone() {
+                self.take_receipt(r);
+            }
+        } else if let Some(l) = self.ledger.as_mut() {
             let _ = l.add_share(&address, sd as u128);
             self.ledger_dirty.set(true);
         } else {
@@ -767,14 +875,15 @@ impl PoolServer {
         while w.recent.front().map(|x| x.0 + RATE_SPAN_MS < now).unwrap_or(false) || w.recent.len() > 512 {
             w.recent.pop_front();
         }
-        Ok(Accepted { share_diff: sd, network_diff: net, block, payouts })
+        Ok(Accepted { share_diff: sd, network_diff: net, block, payouts, receipt })
     }
 
     pub fn record_block(&mut self, b: &PowBlock, address: &str, worker: &str, payouts: Vec<(String, u64)>, now: u64) {
         if let Some(w) = self.workers.get_mut(&(address.to_string(), worker.to_string())) {
             w.blocks += 1;
         }
-        if let Some(l) = self.ledger.as_mut() {
+        // the public pool books its blocks from the chain (`refresh`), the same way on every node
+        if let Some(l) = self.ledger.as_mut().filter(|_| self.bank.is_none()) {
             let total: u64 = payouts.iter().map(|x| x.1).sum();
             if let Err(e) = l.settle_block(total, b.header.difficulty as u128, address, &payouts) {
                 eprintln!("pool ledger: cannot settle block {}: {e}", b.header.height);
@@ -830,7 +939,7 @@ impl PoolServer {
             "limits": {"max_client_hashrate": self.cfg.max_client_hps, "max_client_payout_bps": self.cfg.max_client_bps, "max_address_payout_bps": self.cfg.max_addr_bps, "max_network_share_bps": self.cfg.max_network_bps},
             "rate_limited": self.rate_limited, "jobs_refused": self.jobs_refused, "connections_seen": self.clients.len(),
             "started_ms": self.started_ms, "payout_scheme": if self.ledger.is_some() { "share bank: strictly proportional to work, no share expires unpaid, small balances wait in a payout queue, paid directly in the block coinbase (non-custodial)" } else { "PPLNS over the last window shares weighted by share difficulty, paid directly in the block coinbase (non-custodial)" },
-            "ledger": self.ledger_view(None), "members_only": self.cfg.members_only, "members": self.members.len(),
+            "network_pool": self.bank.is_some(), "ledger": self.ledger_view(None), "members_only": self.cfg.members_only, "members": self.members.len(),
         })
     }
 
@@ -845,6 +954,10 @@ impl PoolServer {
                 "owner_fee_bps": l.params.fee_bps, "owner_fee_address": if l.params.fee_bps > 0 { Value::from(l.params.fee_addr.clone()) } else { Value::Null }, "shares_expire": false},
             "text": "A pool does not create more coins. It only makes payouts more frequent and smaller: your expected income is the same as mining alone.",
         });
+        if let Some(b) = &self.bank {
+            v["network_pool"] = json!(true);
+            v["recent_shares"] = json!(b.recent_count());
+        }
         if let Some(a) = address {
             let owed = l.balance(a);
             let (mut ahead, mut tot) = (0usize, 0usize);
@@ -1074,6 +1187,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Mine one share (or a block) on `srv` and return what it passes to the other nodes.
+    fn mine(chain: &PowChain, srv: &mut PoolServer, addr: &str, block: bool, start: u64, now: u64) -> Accepted {
+        let (jid, _) = srv.new_job(chain, &[], addr, Some("w"), None, now).unwrap();
+        let hd = srv.jobs[&jid].block.header.clone();
+        let n = if block { solve(chain, &hd, hd.difficulty, None, start) } else { solve(chain, &hd, srv.jobs[&jid].share_diff, Some(hd.difficulty), start) };
+        let p = srv.prepare(chain, &sub(&jid, addr, "w", n)).unwrap();
+        let pow = chain.pow_of(&p.header).unwrap();
+        srv.finish(p, &pow, now).unwrap()
+    }
+
+    #[test]
+    fn every_node_keeps_the_same_public_pool_books() {
+        let (_, _, a) = setup();
+        let mut chain = PowChain::new(pow_genesis("veylon-devnet-sm", 1_990_000, pp())).unwrap();
+        chain.public_payout = true;
+        let id = chain.genesis.chain_id.clone();
+        let cfg = || {
+            let mut c = PoolServerConfig { share_diff: 4, ..Default::default() };
+            c.bank_preset();
+            c
+        };
+        let (mut one, mut two, mut quiet) = (PoolServer::new(cfg(), &id, "one"), PoolServer::new(cfg(), &id, "two"), PoolServer::book(&id, "quiet"));
+        let net = sharebank::net_id(&id);
+        let digest = |p: &mut PoolServer, chain: &PowChain| {
+            p.refresh(chain);
+            p.ledger.as_ref().unwrap().digest()
+        };
+        // a share found on one node, one on the other; every node checks and keeps both
+        let x = mine(&chain, &mut one, &a[0], false, 0, 2_000_000).receipt.unwrap();
+        let y = mine(&chain, &mut two, &a[1], false, 1 << 40, 2_000_001).receipt.unwrap();
+        assert!(x.check(&chain, &net).is_ok() && y.check(&chain, &net).is_ok());
+        assert!(two.take_receipt(x.clone()) && quiet.take_receipt(x.clone()));
+        assert!(one.take_receipt(y.clone()) && quiet.take_receipt(y.clone()));
+        assert!(!quiet.take_receipt(x.clone()), "the same share counts once");
+        assert_eq!(digest(&mut one, &chain), digest(&mut two, &chain));
+        assert_eq!(digest(&mut one, &chain), digest(&mut quiet, &chain));
+        // nobody can move the work to another address or change what the share says
+        let mut stolen = x.clone();
+        stolen.miner = a[2].clone();
+        assert!(stolen.check(&chain, &net).is_err());
+        let mut bigger = x.clone();
+        if let Tx::Coinbase { extra, .. } = &mut bigger.coinbase {
+            let n = extra.len();
+            extra[n - 24] ^= 0xff;
+        }
+        assert!(bigger.check(&chain, &net).is_err());
+        assert!(x.check(&chain, &sharebank::net_id("veylon-other")).is_err());
+        // a block found through node two is booked the same way everywhere
+        let acc = mine(&chain, &mut two, &a[1], true, 7 << 40, 2_000_002);
+        let (b, r) = (acc.block.unwrap(), acc.receipt.unwrap());
+        assert!(matches!(chain.add_block(b, 2_000_012, true).unwrap(), Added::Tip));
+        assert!(one.take_receipt(r.clone()));
+        assert!(quiet.take_receipt(r));
+        assert_eq!(digest(&mut one, &chain), digest(&mut two, &chain));
+        assert_eq!(digest(&mut one, &chain), digest(&mut quiet, &chain));
+        assert_eq!(one.ledger.as_ref().unwrap().seq, 1);
+        // a new node copies the books of a node that kept them longer, then the recent shares
+        let mut late = PoolServer::book(&id, "late");
+        let q = quiet.bank.as_ref().unwrap();
+        assert!(late.bank.as_mut().unwrap().adopt(q.base.clone(), q.base_height, q.since.unwrap()));
+        let ids = q.ids(&chain.best, q.base_height);
+        let missing = late.bank.as_ref().unwrap().lacks(&ids);
+        assert_eq!(missing.len(), ids.len());
+        for r in q.get(&missing) {
+            late.take_receipt(r);
+        }
+        assert!(late.bank.as_ref().unwrap().lacks(&ids).is_empty());
+        assert_eq!(digest(&mut late, &chain), digest(&mut one, &chain));
+        // a node that was away no longer claims complete books, so it takes them from one that stayed
+        let b = late.bank.as_mut().unwrap();
+        let (since, seen, at) = (b.since.unwrap(), b.seen, b.seen_ms);
+        b.touch(seen + 1, at + 1_000, 2_000);
+        assert_eq!(b.since, Some(since), "a short pause changes nothing");
+        b.touch(seen + 1 + sharebank::KEEP + 1, at + 2_000, 2_000);
+        assert!(b.since.unwrap() > since);
+        let q = quiet.bank.as_ref().unwrap();
+        assert!(b.adopt(q.base.clone(), q.base_height, q.since.unwrap()), "the books of the node that stayed win");
+    }
+
     #[test]
     fn members_only_pool_needs_approval_and_keeps_balances_after_removal() {
         let (chain, _, a) = setup();
@@ -1272,6 +1464,9 @@ mod tests {
         cfg.open_preset();
         assert!(cfg.ledger && cfg.public_payout);
         assert_eq!((cfg.max_client_hps, cfg.max_client_bps, cfg.max_addr_bps, cfg.max_network_bps), (0, 0, 0, 0));
+        let mut bank = PoolServerConfig { max_client_hps: 100, max_network_bps: 3_000, ..Default::default() };
+        bank.bank_preset();
+        assert_eq!((bank.max_client_hps, bank.max_network_bps), (0, 0), "--pool-bank has no caps either");
         let mut srv = PoolServer::new(cfg, &chain.genesis.chain_id, "test");
         assert!(srv.ledger.is_some());
         srv.cfg.max_client_bps = 2_500;

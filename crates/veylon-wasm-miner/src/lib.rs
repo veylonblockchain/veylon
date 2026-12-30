@@ -1,19 +1,29 @@
 //! Browser light miner: QV-RAM v1 in light mode (the 256 MiB epoch cache on mainnet).
 //!
 //! It is an ordinary client of the public mining API (`/api/mining/template`, `/state`,
-//! `/submit`), like `veylon-miner --light`. No consensus rule changes. No key or seed is
-//! ever needed: only the public payout address. The block JSON stays inside Rust, so no
-//! 64-bit number passes through JavaScript floating point.
+//! `/submit`), like `veylon-miner --light`, or of a pool (`/pool/work`, `/pool/submit`),
+//! like `veylon-miner --pool`. No consensus rule changes. No key or seed is ever needed:
+//! only the public payout address. The block and share JSON stays inside Rust, so no 64-bit
+//! number passes through JavaScript floating point.
 use std::sync::Arc;
 use veylon_crypto::keys::{addr_net_for_chain, set_addr_net, Address};
 use veylon_pow::ram::{hash, Cache, RamInput, RamParams, Source};
-use veylon_types::{tx_root, PowBlock};
+use veylon_types::pooljob::verify_pool_job;
+use veylon_types::{tx_root, PowBlock, PowHeader};
 use wasm_bindgen::prelude::*;
 
 type H256 = [u8; 32];
 
+/// What a found nonce is for.
+enum Work {
+    /// Mining alone: a whole block, sent once.
+    Solo(Box<PowBlock>),
+    /// Mining in a pool: shares, many per job.
+    Pool { job_id: String, address: String, worker: String, key: String },
+}
+
 struct Job {
-    block: PowBlock,
+    work: Work,
     pre: H256,
     difficulty: u64,
     ram_seed: H256,
@@ -58,8 +68,36 @@ impl Core {
         let state_id = t["state_id"].as_str().unwrap_or("").to_string();
         let difficulty = block.header.difficulty;
         self.params = Some(params);
-        self.job = Some(Job { block, pre, difficulty, ram_seed, state_id });
+        self.job = Some(Job { work: Work::Solo(Box::new(block)), pre, difficulty, ram_seed, state_id });
         Ok(())
+    }
+
+    /// Take a `/pool/work` reply. Refuses a job that does not pay `address` as the pool says.
+    /// Returns the percent of the reward that goes to `address` if this job finds the block.
+    fn set_pool_job(&mut self, job: &str, address: &str, worker: &str, key: &str, chain_id: &str) -> Result<f64, String> {
+        self.job = None; // never keep hashing an older job after a refused one
+        let t: serde_json::Value = serde_json::from_str(job).map_err(|_| "the pool sent an unreadable job")?;
+        check(address, chain_id)?;
+        let pct = verify_pool_job(&t, address)?;
+        let header: PowHeader = serde_json::from_value(t["header"].clone()).map_err(|_| "the pool did not send the block header")?;
+        if header.chain_id != chain_id {
+            return Err(format!("this pool works on another network ({})", header.chain_id));
+        }
+        let params: RamParams = serde_json::from_value(t["ram"].clone()).map_err(|_| "this pool's network does not use QV-RAM")?;
+        params.validate()?;
+        // a job must not be able to make a phone run out of memory or hang on one hash
+        let max = RamParams::mainnet();
+        if params.cache_mib > max.cache_mib || params.accesses > max.accesses.saturating_mul(4) || params.item_rounds > max.item_rounds.saturating_mul(4) {
+            return Err("the pool asks for more work memory than the network uses".into());
+        }
+        let job_id = t["job_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 64).ok_or("job without an id")?.to_string();
+        let ram_seed = h32(t["ram_seed"].as_str().ok_or("job without a RAM seed (pool node too old)")?)?;
+        let state_id = t["state_id"].as_str().unwrap_or("").to_string();
+        let difficulty = t["share_difficulty"].as_u64().filter(|d| *d > 0).ok_or("job without a share difficulty")?;
+        self.params = Some(params);
+        let work = Work::Pool { job_id, address: address.to_string(), worker: worker.to_string(), key: key.to_string() };
+        self.job = Some(Job { work, pre: header.pre_hash(), difficulty, ram_seed, state_id });
+        Ok(pct)
     }
 
     fn need_cache(&self) -> bool {
@@ -101,7 +139,8 @@ impl Core {
         Ok(true)
     }
 
-    /// Try `count` nonces. Returns the submit body when one meets the difficulty.
+    /// Try `count` nonces. Returns the submit body when one meets the difficulty
+    /// (the block when mining alone, a share when mining in a pool).
     fn mine(&mut self, count: u32) -> Result<Option<String>, String> {
         if self.need_cache() || self.need_state() {
             return Err("job not ready".into());
@@ -114,10 +153,24 @@ impl Core {
             self.nonce = self.nonce.wrapping_add(1);
             self.hashes += 1;
             if veylon_pow::meets(&hash(p, &inp, &j.pre, self.nonce), j.difficulty) {
-                let mut b = j.block.clone();
-                b.header.nonce = self.nonce;
-                let body = serde_json::to_string(&serde_json::json!({ "block": b })).map_err(|e| e.to_string())?;
-                self.job = None; // one block per job
+                let body = match &j.work {
+                    Work::Solo(block) => {
+                        let mut b = block.clone();
+                        b.header.nonce = self.nonce;
+                        serde_json::json!({ "block": b })
+                    }
+                    Work::Pool { job_id, address, worker, key } => {
+                        let mut share = serde_json::json!({"job_id": job_id, "address": address, "worker": worker, "nonce": self.nonce});
+                        if !key.is_empty() {
+                            share["key"] = serde_json::json!(key);
+                        }
+                        share
+                    }
+                };
+                let body = serde_json::to_string(&body).map_err(|e| e.to_string())?;
+                if matches!(j.work, Work::Solo(_)) {
+                    self.job = None; // one block per job
+                }
                 return Ok(Some(body));
             }
         }
@@ -143,6 +196,14 @@ impl LightMiner {
     }
     pub fn set_job(&mut self, template: &str) -> Result<(), JsValue> {
         self.0.set_job(template).map_err(|e| JsValue::from_str(&e))
+    }
+    /// Take a `/pool/work` reply; returns the percent of the reward this job pays to `address`.
+    pub fn set_pool_job(&mut self, job: &str, address: &str, worker: &str, key: &str, chain_id: &str) -> Result<f64, JsValue> {
+        self.0.set_pool_job(job, address, worker, key, chain_id).map_err(|e| JsValue::from_str(&e))
+    }
+    /// Forget the job (after Stop), so an old one is never hashed for a new run.
+    pub fn drop_job(&mut self) {
+        self.0.job = None;
     }
     pub fn has_job(&self) -> bool {
         self.0.job.is_some()
@@ -178,6 +239,7 @@ impl LightMiner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use veylon_crypto::keys::AddrNet;
     use veylon_types::PowHeader;
 
     fn template(difficulty: u64) -> String {
@@ -214,11 +276,69 @@ mod tests {
         assert!(veylon_pow::meets(&h, 16));
     }
 
+    /// A `/pool/work` reply that pays `me` 30% and `other` 70%.
+    fn pool_job(me: &str, other: &str, chain_id: &str, share: u64, cache_mib: u32) -> String {
+        use veylon_types::{Payout, Tx};
+        // decode_for, not the global address network: tests run in parallel
+        let account = |a: &str| Address::decode_for(a, AddrNet::Testnet).unwrap().account_id;
+        let pay = [(me, 300u64), (other, 700)];
+        let cb = Tx::Coinbase { height: 5, outputs: vec![], extra: vec![], payouts: pay.iter().map(|(a, x)| Payout { account: account(a), amount: *x }).collect() };
+        let header = PowHeader { chain_id: chain_id.into(), version: 1, height: 5, parent: [1; 32], tx_root: tx_root(std::slice::from_ref(&cb)), timestamp_ms: 9, algo: 0, difficulty: u64::MAX / 2, nonce: 0 };
+        let p = RamParams { cache_mib, dataset_mib: cache_mib * 4, accesses: 64, ..RamParams::devnet() };
+        serde_json::json!({"header": header, "header_pre_hex": hex::encode(header.pre_hash()), "height": 5,
+            "tx_hashes": [hex::encode(cb.hash())], "coinbase": cb, "payouts": pay.iter().map(|(a, x)| serde_json::json!({"address": a, "amount": x})).collect::<Vec<_>>(),
+            "job_id": "j1", "share_difficulty": share, "ram": p, "ram_seed": hex::encode([7u8; 32]), "state_id": "s1"})
+        .to_string()
+    }
+
+    fn address() -> String {
+        let a = veylon_wallet_core::Wallet::generate().address().unwrap();
+        let parsed = Address::decode_for(&a, AddrNet::Testnet).or_else(|_| Address::decode_for(&a, AddrNet::Mainnet)).unwrap();
+        parsed.encode_for(AddrNet::Testnet)
+    }
+
+    #[test]
+    fn pool_shares_keep_the_job_and_carry_the_exact_nonce() {
+        let (me, other) = (address(), address());
+        let mut c = Core { nonce: u64::MAX - 1_000_000, ..Default::default() };
+        let pct = c.set_pool_job(&pool_job(&me, &other, "veylon-devnet", 4, 1), &me, "phone", "friends-only-key-0123456789", "veylon-devnet").unwrap();
+        assert!((pct - 30.0).abs() < 1e-9, "{pct}");
+        c.build_cache().unwrap();
+        assert!(c.set_state(&format!(r#"{{"state_id":"s1","state":["{}"]}}"#, hex::encode([9u8; 32]))).unwrap());
+        let mut nonces = vec![];
+        for _ in 0..3 {
+            let body = (0..200).find_map(|_| c.mine(16).unwrap()).expect("a share at difficulty 4");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!((v["job_id"].as_str(), v["address"].as_str(), v["worker"].as_str(), v["key"].as_str()), (Some("j1"), Some(me.as_str()), Some("phone"), Some("friends-only-key-0123456789")));
+            assert!(v.get("block").is_none());
+            nonces.push(v["nonce"].as_u64().expect("a whole 64-bit number"));
+        }
+        assert!(nonces.windows(2).all(|w| w[0] < w[1]), "{nonces:?}");
+        assert!(c.job.is_some(), "the job stays for the next share");
+    }
+
+    #[test]
+    fn pool_jobs_that_do_not_pay_us_or_are_unsafe_are_refused() {
+        let (me, other, stranger) = (address(), address(), address());
+        let job = pool_job(&me, &other, "veylon-devnet", 4, 1);
+        let mut c = Core::default();
+        c.set_pool_job(&job, &me, "phone", "", "veylon-devnet").unwrap();
+        // a refused job also drops the previous one
+        let e = c.set_pool_job(&job, &stranger, "phone", "", "veylon-devnet").unwrap_err();
+        assert!(e.contains("pays nothing to your address"), "{e}");
+        assert!(c.job.is_none());
+        let e = c.set_pool_job(&job, &me, "phone", "", "veylon-devnet-other").unwrap_err();
+        assert!(e.contains("another network"), "{e}");
+        let e = c.set_pool_job(&pool_job(&me, &other, "veylon-devnet", 4, 512), &me, "phone", "", "veylon-devnet").unwrap_err();
+        assert!(e.contains("more work memory"), "{e}");
+        assert!(c.set_pool_job(&pool_job(&me, &other, "veylon-devnet", 0, 1), &me, "phone", "", "veylon-devnet").is_err());
+    }
+
     #[test]
     fn tampered_job_and_bad_address_are_refused() {
         let mut t: serde_json::Value = serde_json::from_str(&template(16)).unwrap();
         t["block"]["header"]["tx_root"] = serde_json::json!(hex::encode([3u8; 32]));
         assert!(Core::default().set_job(&t.to_string()).is_err());
-        assert!(!address_problem("vey1notanaddress", "veylon-mainnet").is_empty());
+        assert!(!address_problem("vey1notanaddress", "veylon-devnet").is_empty());
     }
 }

@@ -5,10 +5,11 @@ use crate::config::split_url;
 use crate::genesis_builder::now_ms;
 use crate::p2p::{handle_hello, start_discovery, Net};
 use veylon_chain::pool::{PoolParams, Share, ShareAdded, ShareChain};
+use veylon_chain::poolledger::Ledger;
 use veylon_chain::{Added, Checkpoint, PowChain};
 use veylon_crypto::hash::{from_hex32, to_hex, H256};
 use veylon_crypto::keys::Address;
-use veylon_net::{get_json, Request, Response};
+use veylon_net::{get_json, post_json, Request, Response};
 use veylon_pow::Algo;
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
@@ -266,6 +267,8 @@ pub struct PowNode {
     pub chain: PowChain,
     pub pool: Option<ShareChain>,
     pub pool_server: Option<crate::poolsrv::PoolServer>,
+    /// the public pool's books, kept here when this node serves no public pool itself
+    pub pool_book: Option<crate::poolsrv::PoolServer>,
     pub mempool: Vec<Tx>,
     /// transactions pushed out of a full mempool by better-paying ones
     pub evicted: u64,
@@ -319,6 +322,15 @@ pub fn log(name: &str, msg: &str) {
 }
 
 impl PowNode {
+    /// The books of the network's public pool that this node keeps: its own public pool server, or a
+    /// copy on a node that serves no pool (or a private one).
+    pub fn public_book(&mut self) -> Option<&mut crate::poolsrv::PoolServer> {
+        match self.pool_server.as_mut() {
+            Some(p) if p.bank.is_some() => Some(p),
+            _ => self.pool_book.as_mut(),
+        }
+    }
+
     pub fn new(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<PowNode, String> {
         std::fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
         let gs = std::fs::read_to_string(&cfg.genesis).map_err(|e| format!("{}: {e}", cfg.genesis.display()))?;
@@ -361,7 +373,12 @@ impl PowNode {
         chain.no_auto_signal = cfg.mining.no_auto_signal;
         chain.public_payout = cfg.mining.public_payout || cfg.pool_server.as_ref().map(|p| p.public_payout).unwrap_or(false);
         chain.treasury_yes = cfg.mining.treasury_yes.clone();
-        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, mempool: vec![], evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
+        let pool_book = (!chain.is_light() && !pool_server.as_ref().is_some_and(|p| p.bank.is_some())).then(|| {
+            let mut b = crate::poolsrv::PoolServer::book(&chain.genesis.chain_id, &cfg.name);
+            b.attach_bank(&cfg.data_dir, None);
+            b
+        });
+        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, pool_book, mempool: vec![], evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
         let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
         n.guard.configure(&n.cfg.guard, public_chain, Instant::now());
         n.replay()?;
@@ -963,7 +980,111 @@ struct ShareMsg {
     share: Share,
 }
 
+#[derive(Deserialize)]
+struct PoolShareMsg {
+    from: String,
+    share: crate::sharebank::Receipt,
+}
+
 const MAX_MSG: usize = 4 * 1024 * 1024;
+const POOL_SHARES_PER_SOURCE: u32 = 100;
+const POOL_SHARES_PER_WINDOW: u32 = 300;
+/// Missed shares are asked for in parts of this size.
+const POOL_SHARES_PER_REQUEST: usize = 200;
+const POOL_FETCHES_PER_WINDOW: u32 = 600;
+
+/// A public-pool share from another node: cheap checks under the lock, the PoW hash outside it.
+/// True = valid and new here (pass it on).
+fn take_share(node: &Shared, r: crate::sharebank::Receipt) -> bool {
+    let (sd, ram) = {
+        let mut g = node.lock().unwrap();
+        let n = &mut *g;
+        let Some(bank) = n.public_book().and_then(|p| p.bank.as_ref()) else { return false };
+        if bank.has(&r) {
+            return false;
+        }
+        let Ok(sd) = r.check(&n.chain, &crate::sharebank::net_id(&n.chain.genesis.chain_id)) else { return false };
+        let ram = match n.chain.ram_job(&r.header.parent, r.header.height) {
+            Ok(Some(j)) => Some((n.chain.pp.ram.clone().unwrap(), veylon_pow::ram::RamInput { src: Arc::new(veylon_pow::ram::Source::Light(n.chain.light_cache(&j.seed))), state: j.state })),
+            Ok(None) => None,
+            Err(_) => return false,
+        };
+        (sd, ram)
+    };
+    let pow = match &ram {
+        Some((rp, inp)) => veylon_pow::ram::hash(rp, inp, &r.header.pre_hash(), r.header.nonce),
+        None => match node.lock().unwrap().chain.pow_of(&r.header) {
+            Ok(h) => h,
+            Err(_) => return false,
+        },
+    };
+    veylon_pow::meets(&pow, sd) && node.lock().unwrap().public_book().is_some_and(|p| p.take_receipt(r))
+}
+
+/// Keep the public pool's books complete: shares this node missed, and the settled books of a node
+/// that has kept them longer.
+fn pool_sync(node: Shared, net: Arc<Net>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(10));
+        let (from, since) = {
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            let chain = &n.chain;
+            let book = match n.pool_server.as_mut() {
+                Some(p) if p.bank.is_some() => Some(p),
+                _ => n.pool_book.as_mut(),
+            };
+            let Some(p) = book else { return };
+            p.refresh(chain);
+            p.flush();
+            let b = p.bank.as_ref().expect("public book");
+            (b.base_height, b.since)
+        };
+        let mut older: Vec<String> = vec![];
+        for peer in net.peer_addrs().into_iter().take(8) {
+            let Ok(v) = get_json::<Value>(&peer, &format!("/p2p/pool/shares?from={from}")) else { continue };
+            if v["since"].as_u64().is_some_and(|s| since.map_or(true, |mine| s < mine)) {
+                older.push(peer.clone());
+            }
+            let ids: Vec<String> = v["ids"].as_array().into_iter().flatten().take(crate::sharebank::MAX_SYNC).filter_map(|x| x.as_str().map(String::from)).collect();
+            let missing = node.lock().unwrap().public_book().and_then(|p| p.bank.as_ref()).map(|b| b.lacks(&ids)).unwrap_or_default();
+            for chunk in missing.chunks(POOL_SHARES_PER_REQUEST) {
+                let Ok(v) = post_json::<Value>(&peer, "/p2p/pool/shares/get", &json!({"ids": chunk})) else { break };
+                let shares = v["shares"].as_array().into_iter().flatten().take(POOL_SHARES_PER_REQUEST);
+                let kept = shares.filter_map(|x| serde_json::from_value::<crate::sharebank::Receipt>(x.clone()).ok()).filter(|r| take_share(&node, r.clone())).count();
+                if kept == 0 {
+                    break; // nothing usable from this peer: do not spend more work on it
+                }
+            }
+        }
+        // (books, their block height, since, peers that gave them, one of them is trusted)
+        let mut copies: Vec<(Ledger, u64, u64, usize, bool)> = vec![];
+        for peer in older {
+            let Ok(v) = get_json::<Value>(&peer, "/p2p/pool/book") else { continue };
+            let (Some(height), Some(s), Ok(book)) = (v["base_height"].as_u64(), v["since"].as_u64(), serde_json::from_value::<Ledger>(v["book"].clone())) else { continue };
+            let ours = node.lock().unwrap().chain.best.get(height as usize).map(|h| to_hex(h));
+            if ours.is_none() || ours.as_deref() != v["block"].as_str() {
+                continue;
+            }
+            let trusted = net.peers.lock().unwrap().get(&peer).is_some_and(|i| matches!(i.source.as_str(), "builtin" | "config" | "manual"));
+            match copies.iter_mut().find(|c| c.1 == height && c.0.digest() == book.digest()) {
+                Some(c) => {
+                    c.3 += 1;
+                    c.4 |= trusted;
+                }
+                None => copies.push((book, height, s, 1, trusted)),
+            }
+        }
+        let best = copies.into_iter().filter(|c| c.3 >= 2 || c.4).max_by_key(|c| (c.3, std::cmp::Reverse(c.2)));
+        if let Some((book, height, s, peers, _)) = best {
+            let mut n = node.lock().unwrap();
+            let name = n.cfg.name.clone();
+            if n.public_book().and_then(|p| p.bank.as_mut()).is_some_and(|b| b.adopt(book, height, s)) {
+                log(&name, &format!("copied the public pool books kept since block {s} from {peers} node(s)"));
+            }
+        }
+    });
+}
 
 pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
     if req.path.starts_with(veylon_net::RELAY_PREFIX) {
@@ -1135,6 +1256,68 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                 net.post_all("/p2p/pow/tx", req.body.clone(), Some(&m.from));
             }
             Response::json(&json!({"ok": true}))
+        }
+        ("POST", "/p2p/pool/share") => {
+            if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+                let mut g = net.guard.lock().unwrap();
+                if !g.allow_up_to(&format!("poolshare:{who}"), now_ms(), POOL_SHARES_PER_SOURCE) || !g.allow_up_to("poolshare:*", now_ms(), POOL_SHARES_PER_WINDOW) {
+                    return Response::error(429, "too many pool shares; slow down");
+                }
+            }
+            let Ok(m) = serde_json::from_slice::<PoolShareMsg>(&req.body) else { return Response::error(400, "bad pool share msg") };
+            let (n2, net2, body) = (node.clone(), net.clone(), req.body.clone());
+            std::thread::spawn(move || {
+                let id = m.share.id();
+                if m.share.header.height + crate::sharebank::GOSSIP_AGE <= n2.lock().unwrap().chain.height() || !net2.mark_seen_pub(id) {
+                    return;
+                }
+                if take_share(&n2, m.share) {
+                    net2.post_all("/p2p/pool/share", body, Some(&m.from));
+                } else {
+                    net2.unmark_seen(id); // the block under it may simply not be here yet
+                }
+            });
+            Response::json(&json!({"ok": true}))
+        }
+        ("GET", "/p2p/pool/shares") => {
+            let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(0);
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            let book = match n.pool_server.as_ref() {
+                Some(p) if p.bank.is_some() => Some(p),
+                _ => n.pool_book.as_ref(),
+            };
+            let v = match book.and_then(|p| p.bank.as_ref()) {
+                Some(b) => json!({"since": b.since, "ids": b.ids(&n.chain.best, from)}),
+                None => json!({"since": null, "ids": []}),
+            };
+            drop(g);
+            json_maybe_compressed(req, &v)
+        }
+        ("POST", "/p2p/pool/shares/get") => {
+            if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+                if !net.guard.lock().unwrap().allow_up_to(&format!("poolget:{who}"), now_ms(), POOL_FETCHES_PER_WINDOW) {
+                    return Response::error(429, "too many requests");
+                }
+            }
+            let Ok(ids) = serde_json::from_slice::<Value>(&req.body).map(|v| v["ids"].as_array().into_iter().flatten().take(POOL_SHARES_PER_REQUEST).filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()) else {
+                return Response::error(400, "bad request");
+            };
+            let mut g = node.lock().unwrap();
+            let shares = g.public_book().and_then(|p| p.bank.as_ref()).map(|b| b.get(&ids)).unwrap_or_default();
+            drop(g);
+            json_maybe_compressed(req, &json!({"shares": shares}))
+        }
+        ("GET", "/p2p/pool/book") => {
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            let chain_block = n.public_book().and_then(|p| p.bank.as_ref()).map(|b| (b.base_height, b.since, b.base.clone()));
+            let v = chain_block.and_then(|(h, since, book)| Some(json!({"base_height": h, "since": since?, "block": to_hex(n.chain.best.get(h as usize)?), "book": book})));
+            drop(g);
+            match v {
+                Some(v) => json_maybe_compressed(req, &v),
+                None => Response::error(404, "no pool books here"),
+            }
         }
         ("POST", "/p2p/pow/share") => {
             let Ok(m) = serde_json::from_slice::<ShareMsg>(&req.body) else { return Response::error(400, "bad share msg") };
@@ -2369,7 +2552,11 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
             }
         }
         ("GET", ["pool"]) => {
-            let n = node.lock().unwrap();
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            if let Some(ps) = n.pool_server.as_mut() {
+                ps.refresh(&n.chain);
+            }
             let share_chain = n.pool.as_ref().map(|p| {
                 let eps: Vec<String> = p.members().into_iter().map(|m| m.0).filter(|e| e.starts_with("ws") || e.starts_with("http")).collect();
                 json!({"pool_id": p.params.pool_id, "share_height": p.height(), "shares_known": p.len(), "ratio": p.params.ratio, "window": p.params.window, "fee_bps": 0,
@@ -2389,11 +2576,19 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
             Response::json(&v)
         }
         ("GET", ["pool", "ledger"]) => {
-            let n = node.lock().unwrap();
-            if let Some(p) = n.pool_server.as_ref() {
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            // ?network=1 = the public pool's books even when this node runs a private pool
+            let network = req.q("network").is_some() || n.pool_server.is_none();
+            let p = match n.pool_server.as_mut() {
+                Some(p) if p.bank.is_some() || !network => Some(p),
+                _ => n.pool_book.as_mut(),
+            };
+            match p.map(|p| {
+                p.refresh(&n.chain);
                 p.flush();
-            }
-            match n.pool_server.as_ref().map(|p| p.ledger_view(req.q("address"))) {
+                p.ledger_view(req.q("address"))
+            }) {
                 Some(v) if !v.is_null() => Response::json(&v),
                 _ => Response::error(404, "this pool does not use the share bank"),
             }
@@ -2928,6 +3123,7 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
         light_sync_loop(shared.clone(), net.clone());
     } else {
         sync_loop(shared.clone(), net.clone(), stats.clone());
+        pool_sync(shared.clone(), net.clone());
     }
     if cfg.mining.enabled {
         start_miners(shared.clone(), net.clone(), stats.clone());
@@ -3025,6 +3221,10 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
                 Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
             };
             let mut out = json!({"accepted": true, "share_difficulty": acc.share_diff, "network_difficulty": acc.network_diff, "block": false});
+            if let Some(r) = &acc.receipt {
+                net.mark_seen_pub(r.id());
+                net.post_all("/p2p/pool/share", serde_json::to_vec(&json!({"from": net.me(), "share": r})).unwrap(), None);
+            }
             if let Some(b) = acc.block.filter(|_| n.mining_gate().is_ok()) {
                 let name = n.cfg.name.clone();
                 match n.add_block(b.clone(), true) {

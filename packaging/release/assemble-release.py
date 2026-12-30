@@ -3,7 +3,7 @@
 nothing touches a key). Writes every package into OUT, then runs make-manifests.py on it (SHA256SUMS.txt, updates.json,
 android.json; the .mldsa65.sig signatures are made afterwards by the release key holder with `veylon-node release sign`).
 
-  python packaging/release/assemble-release.py --nodes E:/BuildSpace/target-cross --apps E:/BuildSpace/target-cross-apps \
+  python packaging/release/assemble-release.py --nodes <target-cross> --apps <target-cross-apps> \
          --apk dist/veylon-<V>-android.apk --out release-out/v<V>/public
 
 Packages (names the website links and the app updater read):
@@ -183,6 +183,8 @@ if missing:
     print("MISSING INPUTS (release is NOT complete):")
     print("\n".join("  " + m for m in missing))
     sys.exit(1)
+# nothing published may carry this computer's account or folder names (build with `. scripts/release-env.sh`)
+subprocess.run([sys.executable, str(ROOT / "scripts" / "check-no-local-paths.py"), str(OUT)], check=True)
 subprocess.run([sys.executable, str(ROOT / "packaging" / "release" / "make-manifests.py"), str(OUT)], check=True)
 
 # release.json: what the download page and the checker read (same shape as the previously published one)
