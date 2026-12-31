@@ -185,7 +185,7 @@ pub fn net_group(addr: &str) -> String {
     format!("dns:{host}")
 }
 
-fn rand_u64() -> u64 {
+pub(crate) fn rand_u64() -> u64 {
     u64::from_le_bytes(veylon_crypto::hash::random32()[..8].try_into().unwrap())
 }
 
@@ -419,7 +419,7 @@ impl Net {
         if self.is_me(addr) || addr.is_empty() || addr.len() > 200 || addr.starts_with("nat://") {
             return;
         }
-        if matches!(source, "pex" | "ad" | "dns" | "seedlist" | "import") && is_local(addr) && !self.private_ok() {
+        if matches!(source, "pex" | "ad" | "dns" | "seedlist" | "import" | "dht") && is_local(addr) && !self.private_ok() {
             return;
         }
         if GOSSIP_SOURCES.contains(&source) && self.guard.lock().unwrap().banned(via, now_ms()) {

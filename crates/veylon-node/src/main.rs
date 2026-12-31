@@ -23,6 +23,7 @@ mod pownode;
 mod poolsrv;
 mod pow_cli;
 mod punch;
+mod rendezvous;
 mod release;
 mod selfupdate;
 #[cfg(windows)]
@@ -184,6 +185,9 @@ enum Cmd {
         dir: Option<PathBuf>,
         #[arg(long)]
         address: Option<String>,
+        /// your name for this machine, e.g. "laptop": your wallet history shows which machine mined each reward
+        #[arg(long)]
+        name: Option<String>,
         #[arg(long, default_value_t = 1)]
         threads: usize,
         /// cpu | gpu | both
@@ -370,13 +374,14 @@ enum Cmd {
     },
 }
 
-/// Optional built-in pool server (served on the node's RPC port; disabled unless --pool-enable).
+/// Pool settings. Every full node serves the public pool with no settings; these options are for
+/// operators who want their own pool server, or none (--no-pool).
 #[derive(clap::Args, Clone, Default)]
 struct PoolArgs {
     /// enable the built-in pool server (/pool/work, /pool/submit, /api/pool) and save it in node.toml
     #[arg(long)]
     pool_enable: bool,
-    /// disable the built-in pool server and save that in node.toml
+    /// stop serving any pool from this node (the public pool too) and save that in node.toml
     #[arg(long, conflicts_with = "pool_enable")]
     no_pool: bool,
     /// pool name shown to workers
@@ -432,6 +437,7 @@ impl PoolArgs {
         }
         if self.no_pool {
             cfg.pool_server = None;
+            cfg.no_public_pool = true;
             return Ok(true);
         }
         if !self.pool_enable && cfg.pool_server.is_none() {
@@ -453,6 +459,7 @@ impl PoolArgs {
         if self.pool_bank { c.bank_preset() }
         c.validate()?;
         cfg.pool_server = Some(c);
+        cfg.no_public_pool = false;
         Ok(true)
     }
 }
@@ -869,6 +876,7 @@ fn run(cli: Cli) -> Result<(), String> {
             PoolCmd::Disable { dir } => {
                 let (mut cfg, path) = pow_cli::load(dir)?;
                 cfg.pool_server = None;
+                cfg.no_public_pool = true;
                 cfg.save(&path)?;
                 println!("built-in pool server disabled in {} (takes effect on the next start)", path.display());
             }
@@ -895,7 +903,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
         },
-        Cmd::Mine { dir, address, threads, algo, cpu_percent, pool, signal, no_signal, public_payout, treasury_yes, pool_server, net } => {
+        Cmd::Mine { dir, address, name, threads, algo, cpu_percent, pool, signal, no_signal, public_payout, treasury_yes, pool_server, net } => {
             let (mut cfg, path) = pow_cli::load(dir)?;
             pool_server.apply(&mut cfg)?;
             net.apply(&mut cfg)?;
@@ -925,6 +933,9 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             cfg.mining.enabled = true;
             cfg.mining.address = addr;
+            if let Some(name) = name {
+                cfg.mining.machine = veylon_types::cbtag::clean_name(&name);
+            }
             cfg.mining.threads = threads.max(1);
             cfg.mining.algo = algo;
             cfg.mining.cpu_percent = cpu_percent.clamp(1, 100);

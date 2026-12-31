@@ -28,6 +28,8 @@ clap.workspace = true
 toml.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 igd-next = "0.18"
+# MIT; the public BitTorrent DHT as a meeting place that belongs to nobody (rendezvous.rs)
+mainline = { version = "8.0.1", default-features = false, features = ["node"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [target.'cfg(windows)'.dependencies]

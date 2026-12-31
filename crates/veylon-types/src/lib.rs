@@ -1,4 +1,5 @@
 //! Veylon core data types: amounts, transactions, votes, QCs, blocks, genesis.
+pub mod cbtag;
 pub mod handle;
 pub mod purse;
 pub mod pooljob;

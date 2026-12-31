@@ -14,7 +14,8 @@ pub const ALPHA: usize = 3;
 pub const MAX_LOOKUP_QUERIES: usize = 24;
 /// Outbound peers that one informant may have introduced.
 pub const MAX_OUT_PER_VIA: usize = 4;
-pub const GOSSIP_SOURCES: [&str; 3] = ["pex", "ad", "lan"];
+/// "dht" is anybody's word too: the public DHT lets a stranger list any address.
+pub const GOSSIP_SOURCES: [&str; 4] = ["pex", "ad", "lan", "dht"];
 pub const SEED_SOURCES: [&str; 6] = ["config", "builtin", "seedlist", "dns", "seed-url", "import"];
 const BAN_AT: u32 = 100;
 const BAN_MS: u64 = 3600 * 1000;

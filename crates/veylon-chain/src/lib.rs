@@ -760,6 +760,18 @@ impl PowChain {
     /// Build a block template on the current tip. `payouts` = (address, weight) list for the
     /// coinbase (one entry = solo mining; several = pool/share-chain payout split).
     pub fn template(&self, payouts: &[(veylon_crypto::keys::Address, u64)], algo: Algo, mempool: &[Tx], now_ms: u64, signal_bits: u32) -> Result<PowBlock, String> {
+        self.template_as(payouts, algo, mempool, now_ms, signal_bits, self.public_payout)
+    }
+
+    /// `template` with the kind of payout chosen by the caller: a pool job pays public accounts so
+    /// every miner can check his part, while the node's own solo blocks keep the node's setting.
+    pub fn template_as(&self, payouts: &[(veylon_crypto::keys::Address, u64)], algo: Algo, mempool: &[Tx], now_ms: u64, signal_bits: u32, public_payout: bool) -> Result<PowBlock, String> {
+        self.template_named(payouts, algo, mempool, now_ms, signal_bits, public_payout, None)
+    }
+
+    /// `template_as`, with the name the finder gave this machine. Only the finder's wallet can read it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn template_named(&self, payouts: &[(veylon_crypto::keys::Address, u64)], algo: Algo, mempool: &[Tx], now_ms: u64, signal_bits: u32, public_payout: bool, machine: Option<(&veylon_crypto::keys::Address, &str)>) -> Result<PowBlock, String> {
         if payouts.is_empty() || payouts.len() > MAX_COINBASE_OUTPUTS {
             return Err("1..=16 payout addresses".into());
         }
@@ -799,18 +811,16 @@ impl PowChain {
             let amt = if i + 1 == payouts.len() { total - paid } else { (total as u128 * (*w).max(1) as u128 / wsum) as u64 };
             paid += amt;
             if amt > 0 {
-                outputs.push(qv_wallet_core_shim::coinbase_output(addr, amt, &self.genesis.chain_id, height, i as u64)?);
+                let name = machine.filter(|(finder, _)| finder.owner_tag == addr.owner_tag).map_or("", |m| m.1);
+                outputs.push(qv_wallet_core_shim::coinbase_output_named(addr, amt, &self.genesis.chain_id, height, i as u64, &veylon_types::cbtag::mined_memo(height, name))?);
             }
         }
         if outputs.is_empty() {
             return Err("nothing to mint".into());
         }
-        if !self.pp.shielded_enabled || (self.public_payout && veylon_types::fastpay::public_payout_active(&self.genesis.chain_id, height)) {
+        if !self.pp.shielded_enabled || (public_payout && veylon_types::fastpay::public_payout_active(&self.genesis.chain_id, height)) {
             // transparent network (or opt-in public payout): pay accounts instead of shielded notes
             let mut pays: Vec<Payout> = vec![];
-            for o in &outputs {
-                let _ = o;
-            }
             let mut paid = 0u64;
             for (i, (addr, w)) in payouts.iter().enumerate() {
                 let amt = if i + 1 == payouts.len() { total - paid } else { (total as u128 * (*w).max(1) as u128 / wsum) as u64 };
@@ -819,7 +829,15 @@ impl PowChain {
                     pays.push(Payout { account: addr.account_id, amount: amt });
                 }
             }
-            txs.push(Tx::Coinbase { height, outputs: vec![], extra: self.treasury_extra(height), payouts: pays });
+            let mut extra = self.treasury_extra(height);
+            // the name never displaces treasury votes: it goes in only beside nothing or the commitment
+            if let Some((finder, name)) = machine.filter(|_| extra.is_empty() || extra.len() == 32) {
+                let seg = veylon_types::cbtag::name_segment(&finder.owner_tag, height, name);
+                if extra.len() + seg.len() <= self.max_coinbase_extra() {
+                    extra.extend(seg);
+                }
+            }
+            txs.push(Tx::Coinbase { height, outputs: vec![], extra, payouts: pays });
         } else {
             txs.push(Tx::Coinbase { height, outputs, extra: self.treasury_extra(height), payouts: vec![] });
         }
@@ -838,6 +856,11 @@ impl PowChain {
             nonce: 0,
         };
         Ok(PowBlock { header, txs })
+    }
+
+    /// Most bytes the coinbase extra may hold under the rules now in force.
+    pub fn max_coinbase_extra(&self) -> usize {
+        if self.state.deployments.values().any(|d| d.name == "qip-9001-rehearsal-dummy" && d.status == "active") { 32 } else { 64 }
     }
 
     /// Validate a mempool tx against the tip state.
@@ -868,10 +891,14 @@ mod qv_wallet_core_shim {
     use veylon_crypto::keys::Address;
     use veylon_crypto::note::{encrypt_note, Note};
     use veylon_types::{CoinbaseOutput, OutputNote};
+    #[cfg(test)]
     pub fn coinbase_output(addr: &Address, amount: u64, chain_id: &str, height: u64, index: u64) -> Result<CoinbaseOutput, String> {
+        coinbase_output_named(addr, amount, chain_id, height, index, &format!("mined block {height}"))
+    }
+    pub fn coinbase_output_named(addr: &Address, amount: u64, chain_id: &str, height: u64, index: u64, memo: &str) -> Result<CoinbaseOutput, String> {
         let rho = veylon_crypto::hash::hash("veylon.coinbase.rho.v0", &[chain_id.as_bytes(), &height.to_le_bytes(), &index.to_le_bytes(), &random32()]);
         let note = Note { value: amount, owner_tag: addr.owner_tag, rho, r: random32() };
-        let enc = encrypt_note(&addr.ek, &note, &format!("mined block {height}")).ok_or("encryption failed")?;
+        let enc = encrypt_note(&addr.ek, &note, memo).ok_or("encryption failed")?;
         Ok(CoinbaseOutput { amount, inner: note.inner(), output: OutputNote { cm: note.commitment(), enc } })
     }
 }

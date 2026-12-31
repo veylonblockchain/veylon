@@ -21,13 +21,12 @@ use veylon_chain::PowChain;
 use veylon_crypto::hash::{from_hex32, hash, to_hex, H256};
 use veylon_crypto::keys::Address;
 use veylon_pow::Algo;
-use veylon_types::{tx_root, verify_tx_inclusion, PowBlock, PowHeader, Tx};
+use veylon_types::{cbtag, tx_root, verify_tx_inclusion, PowBlock, PowHeader, Tx};
 
 /// Blocks replayed on top of the settled books (deeper reorgs are not rewound).
 pub const KEEP: u64 = 16;
 /// A share is passed between nodes only while its block is this close to the tip.
 pub const GOSSIP_AGE: u64 = 8;
-const TAG: &[u8; 2] = b"QP";
 const MAX_PER_HEIGHT: usize = 5_000;
 /// The most share ids one node tells or compares.
 pub const MAX_SYNC: usize = MAX_PER_HEIGHT * (KEEP as usize + 1);
@@ -39,13 +38,12 @@ pub fn floor(network_diff: u64) -> u64 {
 
 /// Id of the one public pool of this chain.
 pub fn net_id(chain_id: &str) -> [u8; 6] {
-    let h = hash("veylon.pool.public.v1", &[chain_id.as_bytes()]);
-    [h[0], h[1], h[2], h[3], h[4], h[5]]
+    cbtag::public_pool_net(chain_id)
 }
 
 fn tag(net: &[u8; 6], share_diff: u64, account: &H256) -> [u8; 32] {
     let mut t = [0u8; 32];
-    t[..2].copy_from_slice(TAG);
+    t[..2].copy_from_slice(cbtag::POOL_TAG);
     t[2..8].copy_from_slice(net);
     t[8..16].copy_from_slice(&share_diff.to_le_bytes());
     t[16..].copy_from_slice(&account[..16]);
@@ -54,18 +52,19 @@ fn tag(net: &[u8; 6], share_diff: u64, account: &H256) -> [u8; 32] {
 
 /// (share difficulty, first 16 bytes of the miner's account) when the coinbase extra ends in our tag.
 pub fn read_tag(net: &[u8; 6], extra: &[u8]) -> Option<(u64, [u8; 16])> {
-    let t = extra.get(extra.len().checked_sub(32)?..)?;
-    if &t[..2] != TAG || &t[2..8] != net {
-        return None;
-    }
-    Some((u64::from_le_bytes(t[8..16].try_into().ok()?), t[16..].try_into().ok()?))
+    cbtag::read_pool_tag(net, extra)
 }
 
 /// Put the tag into the block of a pool job. A pool block carries no treasury votes (the work is the
 /// miners', not the node owner's); the epoch commitment, when due, stays in front.
 pub fn tag_block(block: &mut PowBlock, net: &[u8; 6], share_diff: u64, account: &H256, max_extra: usize) {
     let Some(Tx::Coinbase { extra, .. }) = block.txs.last_mut() else { return };
-    let mut new = if extra.len() >= 32 { extra[..32].to_vec() } else { vec![] };
+    let (commit, name) = cbtag::split_extra(extra);
+    let mut new = commit.to_vec();
+    // the finder's machine name stays when there is room; the pool tag always comes last
+    if commit.len() + name.len() + 32 <= max_extra {
+        new.extend_from_slice(name);
+    }
     new.extend_from_slice(&tag(net, share_diff, account));
     if new.len() > max_extra {
         return;
@@ -302,6 +301,35 @@ impl Bank {
         self.reindex();
         self.version += 1;
         true
+    }
+
+    /// The network's pool as it looks now, from the shares every node holds: who mines, how fast, and
+    /// which part of the recent work is whose. A share of difficulty d stands for d hashes on average.
+    pub fn live(&self, chain: &PowChain, net: &[u8; 6], now_ms: u64) -> serde_json::Value {
+        let from = chain.height().saturating_sub(KEEP);
+        let mut work: BTreeMap<&str, (u128, u64)> = BTreeMap::new();
+        for (h, m) in self.shares.range(from..) {
+            let Some(parent) = chain.best.get(*h as usize) else { continue };
+            for r in m.values().filter(|r| r.header.parent == *parent) {
+                let Tx::Coinbase { extra, .. } = &r.coinbase else { continue };
+                let Some((sd, _)) = read_tag(net, extra) else { continue };
+                let e = work.entry(r.miner.as_str()).or_default();
+                e.0 += sd as u128;
+                e.1 += 1;
+            }
+        }
+        let first = chain.block_at(from.max(1)).map(|b| b.header.timestamp_ms).unwrap_or(now_ms);
+        let secs = (now_ms.saturating_sub(first) as f64 / 1000.0).max((KEEP * chain.pp.target_block_ms) as f64 / 1000.0).max(1.0);
+        let total: u128 = work.values().map(|x| x.0).sum();
+        let mut members: Vec<(&str, u128, u64)> = work.iter().map(|(a, x)| (*a, x.0, x.1)).collect();
+        members.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let round = |x: f64| (x * 100.0).round() / 100.0;
+        let rows: Vec<serde_json::Value> = members
+            .iter()
+            .take(100)
+            .map(|(a, w, n)| serde_json::json!({"address": a, "shares": n, "share_pct": round(*w as f64 * 100.0 / total.max(1) as f64), "hashrate": round(*w as f64 / secs)}))
+            .collect();
+        serde_json::json!({"members": members.len(), "hashrate": round(total as f64 / secs), "shares": members.iter().map(|m| m.2).sum::<u64>(), "window_s": secs.round(), "list": rows})
     }
 
     pub fn recent_count(&self) -> usize {

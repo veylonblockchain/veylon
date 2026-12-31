@@ -226,8 +226,8 @@ const RATE_SPAN_MS: u64 = 600_000;
 pub fn clean_worker(w: Option<&str>) -> Result<String, String> {
     let w = w.unwrap_or("default").trim();
     let w = if w.is_empty() { "default" } else { w };
-    if w.len() > 32 || !w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
-        return Err("worker name: 1-32 chars, letters, digits, '-', '_' or '.'".into());
+    if w.len() > 32 || !w.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')) {
+        return Err("worker name: 1-32 bytes, letters, digits, space, '-', '_' or '.'".into());
     }
     Ok(w.to_string())
 }
@@ -729,7 +729,7 @@ impl PoolServer {
         let weights = if let Some(l) = &self.ledger {
             // pool v1: a first template tells the reward (with fees), the ledger quotes who is paid in it
             let one = [(Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?, 1u64)];
-            let tmp = chain.template(&one, Algo::Cpu, mempool, now, 0)?;
+            let tmp = chain.template_as(&one, Algo::Cpu, mempool, now, 0, self.cfg.public_payout || chain.public_payout)?;
             let reward: u64 = match tmp.txs.last() {
                 Some(Tx::Coinbase { outputs, payouts, .. }) => outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>(),
                 _ => return Err("template without coinbase".into()),
@@ -740,11 +740,12 @@ impl PoolServer {
             Self::to_u64_weights(&self.payout_weights_from(address, sd, client))
         };
         let addrs: Vec<(Address, u64)> = weights.iter().map(|(a, w)| Address::decode(a).map(|ad| (ad, *w))).collect::<Result<_, _>>()?;
-        let mut block = chain.template(&addrs, Algo::Cpu, mempool, now, 0)?;
+        // the worker name is the finder's name for that machine: it goes into his own reward, readable only by him
+        let finder = Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?;
+        let name = if worker == "default" { "" } else { worker.as_str() };
+        let mut block = chain.template_named(&addrs, Algo::Cpu, mempool, now, 0, self.cfg.public_payout || chain.public_payout, Some((&finder, name)))?;
         if self.bank.is_some() {
-            let account = Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?.account_id;
-            let short = chain.state.deployments.values().any(|d| d.name == "qip-9001-rehearsal-dummy" && d.status == "active");
-            sharebank::tag_block(&mut block, &self.net, sd, &account, if short { 32 } else { 64 });
+            sharebank::tag_block(&mut block, &self.net, sd, &finder.account_id, chain.max_coinbase_extra());
         }
         let total: u64 = match block.txs.last() {
             Some(Tx::Coinbase { outputs, payouts, .. }) => outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>(),
@@ -913,19 +914,24 @@ impl PoolServer {
                 *paid.entry(a.clone()).or_default() += x;
             }
         }
+        // the public pool: this node's workers are shown with their part of the whole network's shares
+        let live = self.bank.as_ref().map(|b| b.live(chain, &self.net, now));
+        let network_pct = |a: &str| live.as_ref().and_then(|l| l["list"].as_array()?.iter().find(|r| r["address"] == a)?["share_pct"].as_f64());
         let workers: Vec<Value> = self
             .workers
             .iter()
             .filter(|(_, w)| w.shares > 0 || w.rejected > 0)
             .map(|((a, n), w)| {
-                let pct = if total_w > 0 { *wsum.get(a.as_str()).unwrap_or(&0) as f64 * 100.0 / total_w as f64 } else { 0.0 };
-                json!({"address": a, "worker_name": n, "shares": w.shares, "rejected": w.rejected, "blocks": w.blocks, "share_pct": (pct * 100.0).round() / 100.0,
+                let pct = if live.is_some() { network_pct(a).unwrap_or(0.0) } else if total_w > 0 { *wsum.get(a.as_str()).unwrap_or(&0) as f64 * 100.0 / total_w as f64 } else { 0.0 };
+                // in the public pool a machine's name is the miner's private label: it is not listed
+                let shown = if live.is_some() { "" } else { n.as_str() };
+                json!({"address": a, "worker_name": shown, "shares": w.shares, "rejected": w.rejected, "blocks": w.blocks, "share_pct": (pct * 100.0).round() / 100.0,
                     "estimated_hashrate": w.hashrate(now).map(|h| (h * 10.0).round() / 10.0).unwrap_or(0.0), "share_difficulty": self.share_difficulty(&(a.clone(), n.clone()), net, now),
                     "last_seen_ms": w.last_ms, "last_seen_s_ago": if w.last_ms > 0 { now.saturating_sub(w.last_ms) / 1000 } else { 0 }, "active": w.last_ms + RATE_SPAN_MS >= now})
             })
             .collect();
         let active = workers.iter().filter(|w| w["active"].as_bool() == Some(true)).count();
-        let blocks: Vec<Value> = self.found.iter().rev().take(50).map(|f| json!({"height": f.height, "hash": f.hash, "address": f.address, "worker": f.worker, "ts_ms": f.ts_ms, "on_chain": on_chain(f),
+        let blocks: Vec<Value> = self.found.iter().rev().take(50).map(|f| json!({"height": f.height, "hash": f.hash, "address": f.address, "worker": if live.is_some() { "" } else { f.worker.as_str() }, "ts_ms": f.ts_ms, "on_chain": on_chain(f),
             "payouts": f.payouts.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>()})).collect();
         json!({
             "enabled": true, "mode": "worker-server", "pool_id": self.pool_id, "name": self.cfg.name, "invite": invite,
@@ -940,7 +946,16 @@ impl PoolServer {
             "rate_limited": self.rate_limited, "jobs_refused": self.jobs_refused, "connections_seen": self.clients.len(),
             "started_ms": self.started_ms, "payout_scheme": if self.ledger.is_some() { "share bank: strictly proportional to work, no share expires unpaid, small balances wait in a payout queue, paid directly in the block coinbase (non-custodial)" } else { "PPLNS over the last window shares weighted by share difficulty, paid directly in the block coinbase (non-custodial)" },
             "network_pool": self.bank.is_some(), "ledger": self.ledger_view(None), "members_only": self.cfg.members_only, "members": self.members.len(),
+            "network": live, "payout_queue": self.payout_queue(),
         })
+    }
+
+    /// Who is waiting to be paid, the biggest balances first.
+    fn payout_queue(&self) -> Vec<Value> {
+        let Some(l) = &self.ledger else { return vec![] };
+        let mut q: Vec<(&String, i64)> = l.balances.iter().filter(|(_, b)| b.owed > 0).map(|(a, b)| (a, b.owed)).collect();
+        q.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        q.into_iter().take(50).map(|(a, x)| json!({"address": a, "owed": x.to_string()})).collect()
     }
 
     /// Public view of the share bank (everything in it is derived from shares and blocks anyone can replay).

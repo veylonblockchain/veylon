@@ -1,6 +1,7 @@
 //! Veylon Miner: standalone QV-RAM miner for rigs. Talks to a Veylon node over its HTTP API
 //! (`/api/mining/template`, `/api/mining/state`, `/api/mining/submit`) — solo mining to your own
 //! node. XMRig-style JSON config (veylon-miner.json) with CLI overrides.
+//! Public pool with nothing to type: --pool auto (this computer's node, else a public one).
 //! Pool mining: --pool <node-url> connects to a node that runs the built-in pool server
 //! (veylon-node start --pool-enable): jobs from /pool/work, shares to /pool/submit, payouts directly in
 //! the block coinbase (PPLNS). --light (cache only, no dataset) + --cpu-percent suit weak PCs,
@@ -29,11 +30,11 @@ struct Cli {
     /// payout address (vey1...)
     #[arg(long, short)]
     address: Option<String>,
-    /// pool mode: URL of a node running the built-in pool server, e.g. http://127.0.0.1:8545 or https://pool.example.org
+    /// pool mode: `auto` = the public pool of the network (no address needed), or the URL of a node
     #[arg(long)]
     pool: Option<String>,
-    /// worker name shown on the pool dashboard (letters, digits, - _ .)
-    #[arg(long, short)]
+    /// your name for this machine, e.g. "laptop": your wallet history shows which machine mined each reward
+    #[arg(long, short, alias = "name")]
     worker: Option<String>,
     /// access key of a private pool (the operator gives it to you; or set VEYLON_POOL_KEY)
     #[arg(long)]
@@ -81,7 +82,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Config { url: "http://127.0.0.1:8545".into(), pool: String::new(), worker: String::new(), pool_key: String::new(), pool_trust: false, address: String::new(), threads: (n / 2).max(1), cpu_percent: 100, light: false, print_time: 30 }
+        Config { url: DEFAULT_URL.into(), pool: String::new(), worker: String::new(), pool_key: String::new(), pool_trust: false, address: String::new(), threads: (n / 2).max(1), cpu_percent: 100, light: false, print_time: 30 }
     }
 }
 
@@ -110,13 +111,101 @@ fn split(url: &str) -> Result<(String, String), String> {
 }
 
 fn get(host: &str, path: &str) -> Result<Value, String> {
-    let (st, body) = veylon_net::request(host, "GET", path, None, Duration::from_secs(30))?;
+    get_within(host, path, Duration::from_secs(30))
+}
+
+fn get_within(host: &str, path: &str, timeout: Duration) -> Result<Value, String> {
+    let (st, body) = veylon_net::request(host, "GET", path, None, timeout)?;
     let v: Value = serde_json::from_slice(&body).map_err(|e| format!("{path}: {e}"))?;
     if st != 200 {
         // the pool's own words first (for example "the pool owner must approve your address first"), without the long address in the path
         return Err(format!("{} (HTTP {st}, {})", v["error"].as_str().unwrap_or("no reason given"), path.split('?').next().unwrap_or(path)));
     }
     Ok(v)
+}
+
+const DEFAULT_URL: &str = "http://127.0.0.1:8545";
+/// Where the main network node of this computer usually listens.
+const LOCAL_NODE: &str = "127.0.0.1:9545";
+/// `--pool auto`: the published lists of public nodes of the main network.
+const SEED_LISTS: &[&str] = &[
+    "https://aegisai-sol.github.io/veylon-site/seeds-mainnet.json",
+    "https://raw.githubusercontent.com/aegisai-sol/veylon-site/main/seeds-mainnet.json",
+];
+/// A node this many blocks behind another one is not working on the newest block.
+const BEHIND: u64 = 6;
+const LOOK_AGAIN: Duration = Duration::from_secs(120);
+
+/// The nodes of this computer: the one given with --url, then the usual main network port.
+fn own_nodes(url: &str) -> Vec<String> {
+    let mut v = vec![];
+    if url != DEFAULT_URL {
+        if let Ok((h, _)) = split(url) {
+            v.push(h);
+        }
+    }
+    if !v.iter().any(|h| h == LOCAL_NODE) {
+        v.push(LOCAL_NODE.to_string());
+    }
+    v
+}
+
+/// The public nodes named in the published list (HTTPS only).
+fn doors_in(list: &Value) -> Vec<String> {
+    list["endpoints"].as_array().map(|a| a.iter().filter_map(Value::as_str).filter(|x| x.starts_with("https://")).take(32).map(str::to_string).collect()).unwrap_or_default()
+}
+
+fn public_doors() -> Vec<String> {
+    for list in SEED_LISTS {
+        let found = get_within(list, "", Duration::from_secs(20)).map(|v| doors_in(&v)).unwrap_or_default();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    vec![]
+}
+
+/// Height of the public pool at `host`; None when it does not answer or serves no public pool.
+fn public_pool_height(host: &str) -> Option<u64> {
+    let v = get_within(host, "/api/pool", Duration::from_secs(8)).ok()?;
+    (v["enabled"] == true && v["network_pool"] == true).then(|| v["height"].as_u64().unwrap_or(0))
+}
+
+/// Which of the nodes that answer is asked for jobs: the first one (this computer's node comes first)
+/// that is not behind the newest. `failed` is taken only when nothing else answers.
+fn choose(up: &[(String, u64)], failed: Option<&str>) -> Option<String> {
+    let usable = |x: &&(String, u64)| Some(x.0.as_str()) != failed;
+    match up.iter().filter(usable).map(|x| x.1).max() {
+        Some(best) => up.iter().filter(usable).find(|x| x.1 + BEHIND >= best),
+        None => up.first(),
+    }
+    .map(|x| x.0.clone())
+}
+
+fn find_public_pool(own: &[String], doors: &mut Vec<String>, failed: Option<&str>) -> Option<String> {
+    if doors.is_empty() || failed.is_some() {
+        let listed = public_doors();
+        if !listed.is_empty() {
+            *doors = listed;
+        }
+    }
+    let n = doors.len();
+    // different miners start at different doors, so they do not all load the same one
+    let start = std::process::id() as usize % n.max(1);
+    let order = own.iter().chain((0..n).map(|i| &doors[(start + i) % n]));
+    let up: Vec<(String, u64)> = order.filter_map(|h| public_pool_height(h).map(|x| (h.clone(), x))).collect();
+    choose(&up, failed)
+}
+
+/// What the miner says about where its jobs come from (never an address of somebody's node).
+fn via(own: &[String], host: &str) -> &'static str {
+    if own.iter().any(|h| h == host) { "this computer's node" } else { "a public node" }
+}
+
+fn without_address(e: &str, host: &str) -> String {
+    let bare = host.trim_start_matches("https://").trim_start_matches("http://");
+    let name = bare.rsplit_once(':').map(|x| x.0).unwrap_or(bare);
+    e.replace(host, "the node").replace(bare, "the node").replace(name, "the node")
 }
 
 fn log(m: &str) {
@@ -189,7 +278,7 @@ fn run(cfg: Config) -> Result<(), String> {
     let mut last_h = 0u64;
     let mut last_tip = String::new();
     loop {
-        match get(&host, &format!("/api/mining/template?address={}", cfg.address)) {
+        match get(&host, &format!("/api/mining/template?address={}&name={}", cfg.address, enc(&cfg.worker))) {
             Ok(t) => {
                 let rp: RamParams = serde_json::from_value(t["pow"]["ram"].clone()).map_err(|_| "node is not a QV-RAM chain")?;
                 let s = hex32(t["ram_seed"].as_str().ok_or("template without ram_seed (node too old?)")?)?;
@@ -410,6 +499,8 @@ static P_REJ: AtomicU64 = AtomicU64::new(0);
 static P_BLK: AtomicU64 = AtomicU64::new(0);
 
 struct PoolJob {
+    /// the node that made this job: its shares go back there
+    host: String,
     gen: u64,
     job_id: String,
     pre: [u8; 32],
@@ -424,22 +515,39 @@ fn enc(s: &str) -> String {
 }
 
 fn run_pool(cfg: Config) -> Result<(), String> {
-    let (host, _) = split(&cfg.pool)?;
     if cfg.address.is_empty() {
         return Err("no payout address: pass --address vey1...".into());
     }
+    let auto = cfg.pool.eq_ignore_ascii_case("auto");
+    let own = own_nodes(&cfg.url);
+    let mut doors: Vec<String> = vec![];
+    let mut host = if auto {
+        loop {
+            if let Some(h) = find_public_pool(&own, &mut doors, None) {
+                break h;
+            }
+            log("the public pool does not answer yet: looking again in 10 s");
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    } else {
+        split(&cfg.pool)?.0
+    };
     let worker = if cfg.worker.is_empty() { "default".to_string() } else { cfg.worker.clone() };
     let st = get(&host, "/api/pool")?;
     if st["enabled"].as_bool() != Some(true) {
         return Err(format!("{}: pool server disabled on this node (the operator starts it with: veylon-node start --pool-enable)", cfg.pool));
     }
-    log(&format!("Veylon Miner v{} -> pool {} at {}", env!("CARGO_PKG_VERSION"), st["pool_id"].as_str().unwrap_or("?"), cfg.pool));
+    if auto {
+        log(&format!("Veylon Miner v{} -> public pool through {}", env!("CARGO_PKG_VERSION"), via(&own, &host)));
+    } else {
+        log(&format!("Veylon Miner v{} -> pool {} at {}", env!("CARGO_PKG_VERSION"), st["pool_id"].as_str().unwrap_or("?"), cfg.pool));
+    }
     log(&format!("worker {}  threads {}  cpu {}%  mode {}  payout {}", worker, cfg.threads, cfg.cpu_percent, if cfg.light { "light (cache only, low RAM)" } else { "fast (dataset)" }, &cfg.address[..cfg.address.len().min(24)]));
     let job: Arc<RwLock<Option<Arc<PoolJob>>>> = Arc::new(RwLock::new(None));
     let hashes = Arc::new(AtomicU64::new(0));
     for i in 0..cfg.threads {
-        let (job, hashes, host, pct, addr, w, key) = (job.clone(), hashes.clone(), host.clone(), cfg.cpu_percent, cfg.address.clone(), worker.clone(), cfg.pool_key.clone());
-        std::thread::spawn(move || pool_worker(i as u64, job, hashes, host, pct, addr, w, key));
+        let (job, hashes, pct, addr, w, key) = (job.clone(), hashes.clone(), cfg.cpu_percent, cfg.address.clone(), worker.clone(), cfg.pool_key.clone());
+        std::thread::spawn(move || pool_worker(i as u64, job, hashes, pct, addr, w, key));
     }
     let mut gen = 0u64;
     let mut seed = [0u8; 32];
@@ -453,78 +561,99 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     let mut last_height = 0u64;
     let mut last_pct = -1.0f64;
     let mut last_pct_log: Option<Instant> = None;
+    let mut fails = 0u32;
+    let mut last_look = Instant::now();
     loop {
-        let q = format!("/pool/work?address={}&worker={}{}{}", enc(&cfg.address), enc(&worker), if rate > 0.0 { format!("&hashrate={rate:.2}") } else { String::new() }, if cfg.pool_key.is_empty() { String::new() } else { format!("&key={}", enc(&cfg.pool_key)) });
-        match get(&host, &q) {
-            Ok(t) => {
-                if !cfg.pool_trust {
-                    match verify_pool_job(&t, &cfg.address) {
-                        Ok(pct) => {
-                            // A share-bank pool pays the others from its ledger, so this number changes with every block:
-                            // say it at most once a minute, and say what it means.
-                            if last_pct_log.map_or(true, |t| t.elapsed() >= Duration::from_secs(60)) && (last_pct_log.is_none() || (pct - last_pct).abs() > 0.005) {
-                                log(&format!("pool job checked: if you find this block, it pays your address {pct:.2}% of the reward and the rest goes to other pool members; the pool never holds the coins"));
-                                last_pct = pct;
-                                last_pct_log = Some(Instant::now());
-                            }
-                        }
-                        Err(e) => {
-                            let hint = if e.contains("cannot be checked") || e.contains("hidden (shielded)") { " (--pool-trust skips this check: use it only with a pool you fully trust)" } else { "" };
-                            log(&format!("REFUSED pool job: {e}{hint}"));
-                            *job.write().unwrap() = None;
-                            std::thread::sleep(Duration::from_secs(10));
-                            continue;
-                        }
-                    }
-                }
-                let rp: RamParams = serde_json::from_value(t["ram"].clone()).map_err(|_| "pool node is not a QV-RAM chain")?;
-                let s = hex32(t["ram_seed"].as_str().ok_or("job without ram_seed")?)?;
-                if source.is_none() || s != seed {
+        // the public pool is on every node: when this one stops answering or falls behind, take another
+        if auto && (fails >= 2 || (!own.contains(&host) && last_look.elapsed() >= LOOK_AGAIN)) {
+            last_look = Instant::now();
+            if let Some(h) = find_public_pool(&own, &mut doors, (fails >= 2).then_some(host.as_str())) {
+                if h != host {
+                    log(&format!("switched to {}", if own.contains(&h) { "this computer's node" } else { "another public node" }));
+                    host = h;
                     *job.write().unwrap() = None;
-                    drop(source.take());
-                    let tt = Instant::now();
-                    let c = Cache::new(&s, &rp);
-                    let src = if cfg.light {
-                        Source::Light(Arc::new(c))
-                    } else {
-                        log(&format!("building {} MiB dataset for epoch {}...", rp.dataset_mib, hex::encode(&s[..4])));
-                        Source::Full(Arc::new(Dataset::new(&c, &rp, cfg.threads.max(2))))
-                    };
-                    log(&format!("epoch {} ready in {:.1?} ({} MiB {})", hex::encode(&s[..4]), tt.elapsed(), if cfg.light { rp.cache_mib } else { rp.dataset_mib }, if cfg.light { "light cache" } else { "dataset" }));
-                    source = Some(Arc::new(src));
-                    seed = s;
                 }
-                let sid = t["state_id"].as_str().unwrap_or("").to_string();
-                if sid != state_id {
-                    let v = get(&host, "/api/mining/state")?;
-                    if v["state_id"].as_str() == Some(&sid) {
-                        state = Arc::new(v["state"].as_array().ok_or("bad state")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?);
-                        state_id = sid;
-                    } else {
-                        std::thread::sleep(Duration::from_millis(300));
-                        continue;
+            }
+            fails = 0;
+        }
+        let q = format!("/pool/work?address={}&worker={}{}{}", enc(&cfg.address), enc(&worker), if rate > 0.0 { format!("&hashrate={rate:.2}") } else { String::new() }, if cfg.pool_key.is_empty() { String::new() } else { format!("&key={}", enc(&cfg.pool_key)) });
+        let mut round = || -> Result<(), String> {
+            let t = get(&host, &q)?;
+            if auto && t["header"]["chain_id"] != "veylon-mainnet" {
+                return Err("this node is not on the main network".into());
+            }
+            if !cfg.pool_trust {
+                match verify_pool_job(&t, &cfg.address) {
+                    Ok(pct) => {
+                        // A share-bank pool pays the others from its ledger, so this number changes with every block:
+                        // say it at most once a minute, and say what it means.
+                        if last_pct_log.map_or(true, |t| t.elapsed() >= Duration::from_secs(60)) && (last_pct_log.is_none() || (pct - last_pct).abs() > 0.005) {
+                            log(&format!("pool job checked: if you find this block, it pays your address {pct:.2}% of the reward and the rest goes to other pool members; the pool never holds the coins"));
+                            last_pct = pct;
+                            last_pct_log = Some(Instant::now());
+                        }
+                    }
+                    Err(e) => {
+                        let hint = if e.contains("cannot be checked") || e.contains("hidden (shielded)") { " (--pool-trust skips this check: use it only with a pool you fully trust)" } else { "" };
+                        return Err(format!("REFUSED pool job: {e}{hint}"));
                     }
                 }
-                let height = t["height"].as_u64().unwrap_or(0);
-                if height != last_height {
-                    log(&format!("new job: height {height}  network difficulty {}  share difficulty {}", t["network_difficulty"], t["share_difficulty"]));
-                    last_height = height;
-                }
-                gen += 1;
-                let j = PoolJob {
-                    gen,
-                    job_id: t["job_id"].as_str().unwrap_or("").to_string(),
-                    pre: hex32(t["header_pre_hex"].as_str().unwrap_or(""))?,
-                    share_diff: t["share_difficulty"].as_u64().unwrap_or(u64::MAX),
-                    height,
-                    input: Arc::new(RamInput { src: source.clone().unwrap(), state: state.clone() }),
-                    params: rp,
-                };
-                *job.write().unwrap() = Some(Arc::new(j));
             }
-            Err(e) => {
-                log(&format!("pool not reachable / no job: {e} (retrying)"));
+            let rp: RamParams = serde_json::from_value(t["ram"].clone()).map_err(|_| "pool node is not a QV-RAM chain")?;
+            let s = hex32(t["ram_seed"].as_str().ok_or("job without ram_seed")?)?;
+            if source.is_none() || s != seed {
                 *job.write().unwrap() = None;
+                drop(source.take());
+                let tt = Instant::now();
+                let c = Cache::new(&s, &rp);
+                let src = if cfg.light {
+                    Source::Light(Arc::new(c))
+                } else {
+                    log(&format!("building {} MiB dataset for epoch {}...", rp.dataset_mib, hex::encode(&s[..4])));
+                    Source::Full(Arc::new(Dataset::new(&c, &rp, cfg.threads.max(2))))
+                };
+                log(&format!("epoch {} ready in {:.1?} ({} MiB {})", hex::encode(&s[..4]), tt.elapsed(), if cfg.light { rp.cache_mib } else { rp.dataset_mib }, if cfg.light { "light cache" } else { "dataset" }));
+                source = Some(Arc::new(src));
+                seed = s;
+            }
+            let sid = t["state_id"].as_str().unwrap_or("").to_string();
+            if sid != state_id {
+                let v = get(&host, "/api/mining/state")?;
+                if v["state_id"].as_str() != Some(&sid) {
+                    return Ok(()); // the tip moved between the two calls: ask again
+                }
+                state = Arc::new(v["state"].as_array().ok_or("bad state")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?);
+                state_id = sid;
+            }
+            let height = t["height"].as_u64().unwrap_or(0);
+            if height != last_height {
+                log(&format!("new job: height {height}  network difficulty {}  share difficulty {}", t["network_difficulty"], t["share_difficulty"]));
+                last_height = height;
+            }
+            gen += 1;
+            let j = PoolJob {
+                host: host.clone(),
+                gen,
+                job_id: t["job_id"].as_str().unwrap_or("").to_string(),
+                pre: hex32(t["header_pre_hex"].as_str().unwrap_or(""))?,
+                share_diff: t["share_difficulty"].as_u64().unwrap_or(u64::MAX),
+                height,
+                input: Arc::new(RamInput { src: source.clone().unwrap(), state: state.clone() }),
+                params: rp,
+            };
+            *job.write().unwrap() = Some(Arc::new(j));
+            Ok(())
+        };
+        match round() {
+            Ok(()) => fails = 0,
+            Err(e) => {
+                fails += 1;
+                *job.write().unwrap() = None;
+                let e = if auto { without_address(&e, &host) } else { e };
+                log(&format!("pool not reachable / no job: {e} (retrying)"));
+                if e.starts_with("REFUSED") {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
             }
         }
         let el = last_print.elapsed().as_secs_f64();
@@ -542,7 +671,7 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     }
 }
 
-fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<AtomicU64>, host: String, pct: u64, address: String, worker: String, key: String) {
+fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<AtomicU64>, pct: u64, address: String, worker: String, key: String) {
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let mut nonce: u64 = (idx << 56) ^ ((std::process::id() as u64) << 36) ^ (seed & 0xf_ffff_ffff);
     loop {
@@ -560,7 +689,7 @@ fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<Ato
                     sub["key"] = json!(key);
                 }
                 let body = serde_json::to_vec(&sub).unwrap();
-                match veylon_net::request(&host, "POST", "/pool/submit", Some(&body), Duration::from_secs(30)) {
+                match veylon_net::request(&j.host, "POST", "/pool/submit", Some(&body), Duration::from_secs(30)) {
                     Ok((200, r)) => {
                         let v: Value = serde_json::from_slice(&r).unwrap_or(json!({}));
                         if v["accepted"].as_bool() == Some(true) {
@@ -588,7 +717,7 @@ fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<Ato
                         P_REJ.fetch_add(1, Ordering::Relaxed);
                         log(&format!("submit HTTP {st}: {}", String::from_utf8_lossy(&r)));
                     }
-                    Err(e) => log(&format!("submit failed: {e}")),
+                    Err(e) => log(&format!("submit failed: {}", without_address(&e, &j.host))),
                 }
             }
         }
@@ -618,6 +747,22 @@ mod tests {
         json!({"header": header, "header_pre_hex": veylon_crypto::hash::to_hex(&header.pre_hash()), "height": 5,
             "tx_hashes": txs.iter().map(|t| veylon_crypto::hash::to_hex(&t.hash())).collect::<Vec<_>>(), "coinbase": cb,
             "payouts": shown.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn the_public_pool_is_found_without_typing_an_address() {
+        let n = |h: &str, x: u64| (h.to_string(), x);
+        // this computer's node first, unless it is clearly behind
+        assert_eq!(choose(&[n("own", 100), n("a", 103)], None).as_deref(), Some("own"));
+        assert_eq!(choose(&[n("own", 50), n("a", 103), n("b", 104)], None).as_deref(), Some("a"));
+        // a node that just failed is taken only when it is the only one
+        assert_eq!(choose(&[n("a", 103), n("b", 101)], Some("a")).as_deref(), Some("b"));
+        assert_eq!(choose(&[n("a", 103)], Some("a")).as_deref(), Some("a"));
+        assert_eq!(choose(&[], None), None);
+        assert_eq!(doors_in(&json!({"endpoints": ["https://x.example", "ws://y.example", 5]})), vec!["https://x.example".to_string()]);
+        assert_eq!(own_nodes(DEFAULT_URL), vec![LOCAL_NODE.to_string()]);
+        assert_eq!(own_nodes("http://127.0.0.1:9999"), vec!["127.0.0.1:9999".to_string(), LOCAL_NODE.to_string()]);
+        assert_eq!(without_address("tls name x.example: refused", "https://x.example"), "tls name the node: refused");
     }
 
     #[test]

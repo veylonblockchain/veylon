@@ -284,6 +284,7 @@ pub fn init(network: &str, dir: Option<PathBuf>, name: Option<String>, genesis: 
         mining: MiningConfig::default(),
         guard: Default::default(),
         pool_server: None,
+        no_public_pool: false,
         pool: None,
         checkpoints: vec![],
         update_check: true,

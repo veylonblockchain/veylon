@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 pub struct MiningConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// the owner's name for this machine ("laptop"), shown in his wallet history
+    #[serde(default)]
+    pub machine: String,
     /// payout address (vey1...)
     #[serde(default)]
     pub address: String,
@@ -71,7 +74,7 @@ pub fn unchosen_own_key(chain_id: &str, mining: &MiningConfig, node_dir: &std::p
 
 impl Default for MiningConfig {
     fn default() -> Self {
-        MiningConfig { enabled: false, address: String::new(), address_chosen: false, threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![] }
+        MiningConfig { enabled: false, machine: String::new(), address: String::new(), address_chosen: false, threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![] }
     }
 }
 
@@ -140,6 +143,10 @@ pub struct PowConfig {
     /// optional built-in pool server for external workers (absent = disabled, the default)
     #[serde(default)]
     pub pool_server: Option<crate::poolsrv::PoolServerConfig>,
+    /// every full node serves the public pool without any setting; true = the operator turned it off
+    /// (`--no-pool`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_public_pool: bool,
     #[serde(default)]
     pub checkpoints: Vec<Checkpoint>,
     /// check the signed release manifest once a day and LOG if an update exists (never installs)
@@ -332,6 +339,20 @@ pub fn log(name: &str, msg: &str) {
     let s = ms / 1000;
     println!("{:02}:{:02}:{:02}Z [{name}] {msg}", (s / 3600) % 24, (s / 60) % 60, s % 60);
     let _ = std::io::stdout().flush();
+}
+
+/// The pool a node serves to a caller: its own pool server when it runs one, else the network's
+/// public pool, from the books every full node keeps (so every node serves it with no setup).
+/// `public_only` (the public peer port) never reaches a private or hand-configured pool.
+/// `--no-pool` turns the public pool off. (The node's fields come one by one, so the caller can read
+/// the chain while it holds the pool.)
+fn pick_pool<'a>(own: &'a mut Option<crate::poolsrv::PoolServer>, book: &'a mut Option<crate::poolsrv::PoolServer>, no_public_pool: bool, public_only: bool) -> Option<&'a mut crate::poolsrv::PoolServer> {
+    let public_own = own.as_ref().is_some_and(|p| p.bank.is_some());
+    match own.as_mut() {
+        Some(p) if public_own || !public_only => Some(p),
+        _ if no_public_pool => None,
+        _ => book.as_mut().filter(|p| p.bank.is_some()),
+    }
 }
 
 impl PowNode {
@@ -867,7 +888,7 @@ fn miner_thread(idx: u64, algo: Algo, node: Shared, net: Arc<Net>, stats: Arc<Mi
                     (s.block.clone(), Some(s), sd)
                 }),
                 None => Address::decode(&cfg.address)
-                    .and_then(|a| n.chain.template(&[(a, 1)], algo, &n.mempool, now, cfg.signal_bits))
+                    .and_then(|a| n.chain.template_named(&[(a.clone(), 1)], algo, &n.mempool, now, cfg.signal_bits, n.chain.public_payout, Some((&a, &cfg.machine))))
                     .map(|b| {
                         let d = b.header.difficulty;
                         (b, None, d)
@@ -1030,6 +1051,31 @@ const POOL_SHARES_PER_WINDOW: u32 = 300;
 /// Missed shares are asked for in parts of this size.
 const POOL_SHARES_PER_REQUEST: usize = 200;
 const POOL_FETCHES_PER_WINDOW: u32 = 600;
+/// Pool jobs and shares other computers may send per 10 s: one source (a few rigs behind one router)
+/// and everybody together.
+const POOL_JOBS_PER_SOURCE: u32 = 60;
+const POOL_JOBS_PER_WINDOW: u32 = 600;
+const POOL_SUBMITS_PER_SOURCE: u32 = 60;
+const POOL_SUBMITS_PER_WINDOW: u32 = 300;
+/// Shares of other computers checked at the same time (each check is one RAM-heavy hash).
+const POOL_VERIFY_MAX: usize = 4;
+static POOL_VERIFYING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Verifying;
+impl Verifying {
+    fn enter() -> Option<Verifying> {
+        if POOL_VERIFYING.fetch_add(1, Ordering::SeqCst) >= POOL_VERIFY_MAX {
+            POOL_VERIFYING.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Verifying)
+    }
+}
+impl Drop for Verifying {
+    fn drop(&mut self) {
+        POOL_VERIFYING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// A public-pool share from another node: cheap checks under the lock, the PoW hash outside it.
 /// True = valid and new here (pass it on).
@@ -1860,6 +1906,7 @@ fn discovery_status(net: &Arc<Net>) -> Value {
         "node_address": seeds::node_link(&me, None),
         "public": public(&me_url),
         "advertisements": directory.len(),
+        "public_dht": crate::rendezvous::status(),
         "tesseract": {
             "corner": crate::mesh::vertex(&me),
             "edges_covered": crate::mesh::vertex(&me).map(|v| crate::mesh::edges_covered(v, book.values().filter(|p| p.up && (p.outbound || p.inbound)).filter_map(|p| crate::mesh::vertex(&p.node_address)))),
@@ -2523,6 +2570,7 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             let n = node.lock().unwrap();
             let mut s = mining_status(&n, stats);
             if is_local(req) {
+                s["name"] = json!(n.cfg.mining.machine);
                 if let Some(dir) = n.cfg_path.as_ref().and_then(|p| p.parent()) {
                     s["own_key"] = json!(own_key_address(dir));
                     s["needs_choice"] = json!(Address::decode(&n.cfg.mining.address).is_err() || unchosen_own_key(&n.chain.genesis.chain_id, &n.cfg.mining, dir));
@@ -2549,6 +2597,9 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
                 let ids: Vec<u32> = list.iter().filter_map(|x| x.as_u64().and_then(|x| u32::try_from(x).ok())).take(4).collect();
                 n.cfg.mining.treasury_yes = ids.clone();
                 n.chain.treasury_yes = ids;
+            }
+            if let Some(name) = v["name"].as_str() {
+                n.cfg.mining.machine = veylon_types::cbtag::clean_name(name);
             }
             if let Some(t) = v["threads"].as_u64() {
                 n.cfg.mining.threads = (t as usize).clamp(1, 256);
@@ -2608,7 +2659,8 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             if let Err(e) = n.mining_gate() {
                 return Response::error(503, &e);
             }
-            let r = Address::decode(a).and_then(|ad| n.chain.template(&[(ad, 1)], algo, &n.mempool, now_ms(), 0));
+            let name = req.q("name").unwrap_or("");
+            let r = Address::decode(a).and_then(|ad| n.chain.template_named(&[(ad.clone(), 1)], algo, &n.mempool, now_ms(), 0, n.chain.public_payout, Some((&ad, name))));
             match r {
                 Ok(b) => {
                     let mut v = json!({"block": b, "pre_hash": to_hex(&b.header.pre_hash()), "difficulty": b.header.difficulty, "height": b.header.height, "pow": n.chain.pp});
@@ -2656,23 +2708,23 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
         ("GET", ["pool"]) => {
             let mut g = node.lock().unwrap();
             let n = &mut *g;
-            if let Some(ps) = n.pool_server.as_mut() {
-                ps.refresh(&n.chain);
-            }
             let share_chain = n.pool.as_ref().map(|p| {
                 let eps: Vec<String> = p.members().into_iter().map(|m| m.0).filter(|e| e.starts_with("ws") || e.starts_with("http")).collect();
                 json!({"pool_id": p.params.pool_id, "share_height": p.height(), "shares_known": p.len(), "ratio": p.params.ratio, "window": p.params.window, "fee_bps": 0,
                     "members": p.members(), "miners": p.miners().into_iter().map(|(a, w)| json!({"address": a, "weight": w.to_string()})).collect::<Vec<_>>(), "invite": p.params.invite(&eps)})
             });
             let invite = share_chain.as_ref().and_then(|s| s["invite"].as_str().map(|x| x.to_string()));
-            let mut v = match &n.pool_server {
+            // a node with no pool server of its own serves the public pool
+            let off = json!({"enabled": false, "mode": null, "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "invite": invite,
+                "network_difficulty": n.chain.next_difficulty(&n.chain.tip(), Algo::Cpu), "height": n.chain.height(), "active_workers": 0, "blocks_found": 0, "total_shares": 0, "window_shares": 0, "workers": [],
+                "note": "No pool is served by this node"});
+            let mut v = match pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, false) {
                 Some(ps) => {
+                    ps.refresh(&n.chain);
                     ps.flush();
                     ps.status(&n.chain, invite, now_ms())
                 }
-                None => json!({"enabled": false, "mode": null, "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "invite": invite,
-                    "network_difficulty": n.chain.next_difficulty(&n.chain.tip(), Algo::Cpu), "height": n.chain.height(), "active_workers": 0, "blocks_found": 0, "total_shares": 0, "window_shares": 0, "workers": [],
-                    "note": "Pool server disabled on this node. The operator can enable it with: veylon-node start --pool-enable"}),
+                None => off,
             };
             v["share_chain"] = share_chain.unwrap_or(Value::Null);
             Response::json(&v)
@@ -3197,6 +3249,7 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
         add_entry(&net, entry);
     }
     crate::punch::init(&net, cfg.public_door);
+    crate::rendezvous::start(net.clone(), &chain_id, cfg.name.clone());
     let stats = Arc::new(MinerStats::default());
     let (n2, net2, st2) = (shared.clone(), net.clone(), stats.clone());
     let p2p: veylon_net::Handler = Arc::new(move |req: Request| p2p_handler(&n2, &net2, &st2, &req));
@@ -3210,7 +3263,13 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
         });
     }
     let peers_only = p2p.clone();
-    let peers: veylon_net::Handler = Arc::new(move |req: Request| if req.path.starts_with("/p2p/") || req.path.starts_with("/g/") { peers_only(req) } else { Response::error(404, "peer protocol only") });
+    let (pn, pnet, pstats) = (shared.clone(), net.clone(), stats.clone());
+    let peers: veylon_net::Handler = Arc::new(move |req: Request| {
+        if req.path.starts_with("/p2p/") || req.path.starts_with("/g/") {
+            return peers_only(req);
+        }
+        public_pool_port(&pn, &pnet, &pstats, &req).unwrap_or_else(|| Response::error(404, "peer protocol and public pool only"))
+    });
     if let Some(listen) = cfg.p2p_listen.clone().filter(|x| !x.is_empty()) {
         crate::door::serve_peers(&listen, peers.clone(), &cfg.name)?;
         log(&cfg.name, &format!("public peer port {listen} (peer protocol only, advertised as {})", cfg.external()));
@@ -3252,7 +3311,7 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
         } else if req.path.starts_with("/api/") {
             api(&n3, &net3, &st3, &req)
         } else if req.path == "/pool/work" || req.path == "/pool/submit" {
-            pool_api(&n3, &net3, &st3, &req)
+            pool_api(&n3, &net3, &st3, &req, false)
         } else if req.path == "/rpc" && req.method == "POST" {
             jsonrpc(&n3, &net3, &st3, &req)
         } else if let Some(root) = &web {
@@ -3269,15 +3328,47 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
     }
 }
 
-/// Built-in pool server endpoints (only when the operator enabled it with --pool-enable).
-fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+const NO_POOL: &str = "this node serves no pool (it was started with --no-pool, or this chain has no public pool)";
+
+/// What the public peer port answers about the public pool, and nothing else: a job, a share, the
+/// pool's numbers and the mining state a job refers to. A private pool is never reachable here.
+fn public_pool_port(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Option<Response> {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/pool/work") | ("POST", "/pool/submit") => Some(pool_api(node, net, stats, req, true)),
+        ("GET", "/api/mining/state") => Some(api(node, net, stats, req)),
+        ("GET", "/api/pool") | ("GET", "/api/pool/ledger") => {
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            let Some(p) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, true) else { return Some(Response::error(404, NO_POOL)) };
+            p.refresh(&n.chain);
+            p.flush();
+            Some(if req.path == "/api/pool" { Response::json(&p.status(&n.chain, None, now_ms())) } else { Response::json(&p.ledger_view(req.q("address"))) })
+        }
+        _ => None,
+    }
+}
+
+/// Pool jobs and shares. Every full node serves the public pool; `public_only` is the peer port.
+fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request, public_only: bool) -> Response {
     if req.body.len() > 4096 {
         return Response::error(413, "request too large");
+    }
+    let other = !is_local(req);
+    if other {
+        let (kind, one, all) = if req.method == "GET" { ("pooljob", POOL_JOBS_PER_SOURCE, POOL_JOBS_PER_WINDOW) } else { ("poolsub", POOL_SUBMITS_PER_SOURCE, POOL_SUBMITS_PER_WINDOW) };
+        let mut g = net.guard.lock().unwrap();
+        if !g.allow_up_to(&format!("{kind}:{}", requester(req)), now_ms(), one) || !g.allow_up_to(&format!("{kind}:*"), now_ms(), all) {
+            return Response::error(429, "too many pool requests; slow down");
+        }
     }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/pool/work") => {
             let Some(a) = req.q("address") else { return Response::error(400, "need ?address=vey1...&worker=<name>") };
-            if !node.lock().unwrap().pool_server.as_ref().map(|p| p.cfg.key_ok(req.q("key"))).unwrap_or(true) {
+            if !{
+                let mut g = node.lock().unwrap();
+                let n = &mut *g;
+                pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only).map(|p| p.cfg.key_ok(req.q("key"))).unwrap_or(true)
+            } {
                 return Response::error(403, "this is a private pool: a valid key is needed (--pool-key)");
             }
             let hint = req.q("hashrate").and_then(|h| h.parse::<f64>().ok());
@@ -3286,7 +3377,7 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
             if let Err(e) = n.mining_gate() {
                 return Response::error(503, &e);
             }
-            let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node (operator: veylon-node start --pool-enable)") };
+            let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
             match ps.new_job_from(&n.chain, &n.mempool, &req.client_ip(), a, req.q("worker"), hint, now_ms()) {
                 Ok((_, v)) => Response::json(&v),
                 Err(e) => Response::error(400, &e),
@@ -3294,11 +3385,15 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
         }
         ("POST", "/pool/submit") => {
             let Ok(sub) = serde_json::from_slice::<crate::poolsrv::Submit>(&req.body) else { return Response::error(400, "need {\"job_id\", \"address\", \"worker\", \"nonce\"}") };
+            let _slot = match other.then(Verifying::enter) {
+                Some(None) => return Response::error(429, "busy checking shares; send it again"),
+                s => s.flatten(),
+            };
             // 1) cheap checks + light-mode PoW inputs under the lock
             let (pending, ram) = {
                 let mut g = node.lock().unwrap();
                 let n = &mut *g;
-                let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node") };
+                let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
                 if !ps.cfg.key_ok(sub.key.as_deref()) {
                     return Response::error(403, "this is a private pool: a valid key is needed (--pool-key)");
                 }
@@ -3325,7 +3420,7 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
             let (address, worker) = (sub.address.clone(), crate::poolsrv::clean_worker(sub.worker.as_deref()).unwrap_or_default());
             let mut g = node.lock().unwrap();
             let n = &mut *g;
-            let Some(ps) = n.pool_server.as_mut() else { return Response::error(404, "pool server disabled on this node") };
+            let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
             let acc = match ps.finish(pending, &pow, now_ms()) {
                 Ok(a) => a,
                 Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
@@ -3339,7 +3434,7 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
                 let name = n.cfg.name.clone();
                 match n.add_block(b.clone(), true) {
                     Ok(Added::Tip) | Ok(Added::Reorg { .. }) => {
-                        if let Some(ps) = n.pool_server.as_mut() {
+                        if let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) {
                             ps.record_block(&b, &address, &worker, acc.payouts.clone(), now_ms());
                         }
                         drop(g);

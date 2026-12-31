@@ -6,7 +6,7 @@
 <meta property="og:title" content="Veylon Blockchain Whitepaper">
 <meta property="og:description" content="A post-quantum proof-of-work Layer 1: what is live, what is test only, what is a design.">
 <meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.42"><link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.43"><link rel="manifest" href="./manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon">
 <style>
 .wp-toc{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:12px}
@@ -103,6 +103,10 @@
     </div>
   </div>
   <div class="card" style="margin-top:14px">
+    <h3>Finding the network (from 3.0.43)</h3>
+    <p>A new node asks the doors it already knows. It also looks in the public BitTorrent DHT, so it can still find the network if none of them answers: nodes with an open door list their address there under an id made from the Veylon genesis block. An address found this way is not trusted by itself; the node behind it is checked like any other. To stay out of the DHT, set the environment variable <code>QV_NO_DHT=1</code>.</p>
+  </div>
+  <div class="card" style="margin-top:14px">
     <h3>Size on the network (from 3.0.42)</h3>
     <p>Computers on 3.0.42 or newer talk to each other in a binary form. A sender key the other side already knows travels as its 32-byte id. Older computers keep JSON. The chain rules and the signatures do not change.</p>
     <div class="tbl"><table>
@@ -122,11 +126,11 @@
   <div class="card">
     <ul>
       <li><strong>Alone:</strong> the finder of a block gets its reward.</li>
-      <li><strong>Public pool:</strong> built into the node. Payouts are strictly proportional to proven work, with no hash-rate cap, and unpaid work does not expire. Full nodes keep the same books, so another node can carry on if one stops.</li>
+      <li><strong>Public pool:</strong> built into every full node from 3.0.43, with nothing to set up. A miner can find one by itself. Payouts are strictly proportional to proven work, with no hash-rate cap, and unpaid work does not expire. Full nodes keep the same books, so another node can carry on if one stops.</li>
       <li><strong>Private pool:</strong> anyone can run one; only invited miners get in.</li>
       <li><strong>Phone or browser:</strong> the light miner can join a pool. It is slow, and what it earns is small.</li>
     </ul>
-    <p class="small muted">Pool payouts are outputs of the mined block, and the miner checks that the block pays them. A node serves the pool only if its operator turns it on.</p>
+    <p class="small muted">Pool payouts are outputs of the mined block, and the miner checks that the block pays them. An operator can turn the pool off with <code>--no-pool</code>.</p>
   </div>
 </section>
 
@@ -184,6 +188,6 @@
 </section>
 
 </main>
-<script src="./assets/site.js?v=3.0.42" data-root="./" data-net="mainnet"></script>
+<script src="./assets/site.js?v=3.0.43" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('whitepaper.html'); veyFooter();</script>
 </body></html>
