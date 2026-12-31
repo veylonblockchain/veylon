@@ -33,6 +33,8 @@ pub struct Snapshot {
     pub node_ours: bool,
     pub miner_on: bool,
     pub miner: MinerStats,
+    /// Blocks found in earlier runs (kept across updates and restarts).
+    pub mined_before: Mined,
     pub data_bytes: u64,
     pub free_disk: Option<u64>,
     pub free_ram: u64,
@@ -72,6 +74,7 @@ fn monitor(env: Env, shared: Arc<Mutex<Snapshot>>, ctx: egui::Context, done: Arc
             snap.miner_on = running_pid(&env, "miner").is_some();
             snap.miner_log = tail(&env.log_file("miner"), 16_000);
             snap.miner = miner_stats(&snap.miner_log);
+            snap.mined_before = veylon_desktop::mined_before(&env);
             snap.node_log = tail(&env.log_file("node"), 8_000);
             snap.free_disk = free_disk(&env.data);
             snap.free_ram = free_ram();
@@ -217,6 +220,11 @@ impl App {
                     self.want_mine = false;
                 }
             }
+        }
+        // The miner keeps the address it was started with: a new choice needs a new start.
+        if snap.miner_on && miner_outdated(&self.env, &self.s) {
+            stop(&self.env, "miner");
+            self.want_mine = true;
         }
         if !self.want_mine {
             return;
@@ -435,6 +443,7 @@ impl eframe::App for App {
         self.follow_update(&snap);
         self.drive(&snap);
         self.poll_wallet();
+        self.adopt_wallet();
         self.background_merge();
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing && (snap.node_ours || snap.miner_on) {

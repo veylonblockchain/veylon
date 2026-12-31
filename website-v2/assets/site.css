@@ -272,4 +272,7 @@ html[data-dev="on"] .mainnet-only { display: none !important; }
 .cmdbox{position:relative;margin:0 0 .85em}.cmdbox pre{margin:0;padding-right:92px;user-select:all}.cmdbox .cmdcopy{position:absolute;top:8px;right:8px;padding:4px 12px;font-size:.8rem}
 a.tglink{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;color:var(--mut);border:1px solid var(--line)}
 a.tglink:hover,a.tglink:focus-visible{color:#fff;background:#229ed9;border-color:#229ed9}
+.socials{display:flex;gap:6px;flex:none}
+a.xlink img{display:block;width:auto;height:15px}
+footer a.xfoot img{width:auto;height:12px;vertical-align:-1px}
 @media(max-width:1020px){nav.main a.tglink{align-self:flex-start;margin:8px 0 0;padding:0;box-sizing:border-box}}

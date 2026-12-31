@@ -1,6 +1,7 @@
 //! Dashboard, miner, node and settings pages.
 
 use crate::ui::*;
+use crate::wallet::WalletPanel;
 use crate::{net_rate, App, NetworkSection, Snapshot, Tab};
 use eframe::egui::{self, RichText};
 use std::sync::mpsc::{channel, Receiver};
@@ -208,7 +209,8 @@ impl App {
 
     pub fn miner_buttons(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal_wrapped(|ui| {
-            if button(ui, self.t("Start mining", "Пусни копаене"), true, !snap.miner_on && !self.want_mine) {
+            let ready = self.payout_ready();
+            if button(ui, self.t("Start mining", "Пусни копаене"), true, ready && !snap.miner_on && !self.want_mine) {
                 self.start_mining();
             }
             if button(ui, self.t("Stop mining", "Спри копаене"), false, snap.miner_on || self.want_mine) {
@@ -227,20 +229,110 @@ impl App {
         });
     }
 
+    /// A full address to pay the rewards to has been chosen.
+    pub fn payout_ready(&self) -> bool {
+        payout_address(&self.env, &self.s).is_some_and(|a| full_address(&self.env, &a))
+    }
+
+    /// Where the mining rewards go, and the choice while there is none. The program never
+    /// creates a wallet by itself.
+    pub fn rewards_card(&mut self, ui: &mut egui::Ui, in_wizard: bool) {
+        let cut = |a: &str| format!("{}…{}", a.get(..12).unwrap_or(a), a.get(a.len().saturating_sub(6)..).unwrap_or(""));
+        let payout = payout_address(&self.env, &self.s);
+        let auto = self.env.node_address();
+        card(ui, |ui| {
+            title(ui, self.t("Where the rewards go", "Къде отиват наградите"));
+            match payout.as_deref() {
+                Some(a) if full_address(&self.env, a) => {
+                    let is_auto = auto.as_deref() == Some(a);
+                    let whose = if is_auto {
+                        self.t("automatic key of this computer", "автоматичен ключ на този компютър")
+                    } else if a == self.s.own_address || a == self.wallet.address {
+                        self.t("your wallet", "твоят портфейл")
+                    } else {
+                        self.t("an address you gave", "адрес, който си задал")
+                    };
+                    ui.label(RichText::new(format!("{}  ({whose})", cut(a))).strong());
+                    if is_auto {
+                        ui.add(egui::Label::new(RichText::new(self.t("An older version made this key by itself. It has no password. Keep its file: it may hold coins. Create or restore your own wallet and the rewards move to it.", "Този ключ е направен автоматично от по-стара версия и е без парола. Пази файла му, в него може да има монети. Създай или възстанови свой портфейл и наградите минават към него.")).color(warn())).wrap());
+                        ui.add(egui::Label::new(RichText::new(self.env.data.join("wallet.key").display().to_string()).small().monospace()).wrap());
+                    }
+                    if pays_elsewhere(Some(a), &self.wallet.address) {
+                        let (p, w) = (cut(a), cut(&self.wallet.address));
+                        let m = if self.s.bulgarian {
+                            format!("Наградите отиват на друг адрес ({p}), не в отворения портфейл ({w}). Тук няма да се виждат.")
+                        } else {
+                            format!("Rewards go to another address ({p}), not to the open wallet ({w}). They will not show here.")
+                        };
+                        ui.add(egui::Label::new(RichText::new(m).color(warn())).wrap());
+                        if button(ui, self.t("Mine to the open wallet", "Копай към отворения портфейл"), true, true) {
+                            self.s.address = self.wallet.address.clone();
+                        }
+                    }
+                }
+                Some(_) => {
+                    ui.label(RichText::new(self.t("This is not a full address yet. Paste the whole address.", "Това още не е цял адрес. Постави целия.")).color(warn()));
+                }
+                None => {
+                    ui.add(egui::Label::new(RichText::new(self.t("Nothing is chosen. Veylon does not create a wallet by itself, and mining waits for your choice.", "Нищо не е избрано. Veylon не създава портфейл сам и копаенето чака твоя избор.")).color(warn())).wrap());
+                    let file = std::path::Path::new(self.wallet.file.trim());
+                    if file.is_file() && !is_node_key(&self.wallet.file) && self.wallet.address.is_empty() {
+                        hint(ui, self.t("You have a wallet here: open it on the Wallet page with its password and the rewards go to it.", "Тук има портфейл: отвори го в „Портфейл“ с паролата и наградите отиват в него."));
+                    }
+                    if self.edition == Edition::Suite && !in_wizard {
+                        ui.horizontal_wrapped(|ui| {
+                            if button(ui, self.t("Create a wallet", "Създай портфейл"), true, true) {
+                                self.tab = Tab::Wallet;
+                                self.wallet.panel = WalletPanel::Create;
+                            }
+                            if button(ui, self.t("Restore my wallet", "Възстанови моя портфейл"), true, true) {
+                                self.tab = Tab::Wallet;
+                                self.wallet.panel = WalletPanel::Restore;
+                            }
+                        });
+                    } else if self.edition == Edition::Suite {
+                        hint(ui, self.t("Go Back to the wallet step to create or restore one, or paste your address.", "Върни се на стъпката за портфейл, за да създадеш или възстановиш, или постави адреса си."));
+                    } else {
+                        hint(ui, self.t("Paste the address of your own wallet (from Veylon Wallet on your phone or computer).", "Постави адреса на своя портфейл (от Veylon Wallet на телефона или компютъра)."));
+                    }
+                    if auto.is_some() {
+                        hint(ui, self.t("An older version made a key on this computer by itself. It is not used unless you say so.", "По-стара версия е направила автоматичен ключ на този компютър. Не се ползва без твое съгласие."));
+                        if button(ui, self.t("Use the automatic key", "Ползвай автоматичния ключ"), false, true) {
+                            self.s.node_key_ok = true;
+                        }
+                    }
+                }
+            }
+            if in_wizard && payout.as_deref().is_none_or(|a| a != self.s.own_address) {
+                let prefix = format!("{}...", self.env.address_prefix());
+                input(ui, &mut self.s.address, &prefix, f32::INFINITY);
+            }
+        });
+    }
+
     pub fn miner_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let on = snap.miner_on;
+        let before = snap.mined_before;
+        let total = Mined { blocks: before.blocks + snap.miner.accepted, lost: before.lost + snap.miner.lost, earned: before.earned + snap.miner.earned };
         ui.columns(3, |c| {
             stat(&mut c[0], self.t("Your speed", "Твоята скорост"), &if on { format!("{:.0} H/s", snap.miner.hashrate) } else { "-".into() }, cyan());
-            stat(&mut c[1], self.t("Blocks found", "Намерени блокове"), &if on { snap.miner.found.to_string() } else { "-".into() }, good());
+            stat(&mut c[1], self.t("Your blocks in the chain", "Твои блокове в мрежата"), &total.blocks.to_string(), good());
             stat(&mut c[2], self.t("Free memory", "Свободна памет"), &human(snap.free_ram), if snap.free_ram < FULL_MINE_BYTES { warn() } else { text() });
         });
+        if total.earned > 0.0 {
+            hint(ui, &format!("{}: {:.2} VEY", self.t("Earned by mining on this computer", "Спечелени от копаене на този компютър"), total.earned));
+        }
+        if total.lost > 0 {
+            hint(ui, &format!("{}: {}", self.t("Found but beaten by another block (no reward)", "Намерени, но изпреварени от друг блок (без награда)"), total.lost));
+        }
         card(ui, |ui| {
             title(ui, self.t("Your mining speed", "Скорост на копаене"));
             chart(ui, &snap.my_rates, "H/s", self.t("Start mining to see the chart", "Пусни копаене, за да видиш графиката"));
         });
         self.miner_buttons(ui, snap);
+        self.rewards_card(ui, false);
         card(ui, |ui| {
-            ui.label(self.t("Payout address or short name vey1@... (empty = the wallet of this computer's node)", "Адрес или кратко име vey1@... за наградите (празно = портфейлът на този нод)"));
+            ui.label(self.t("Payout address or short name vey1@...", "Адрес или кратко име vey1@... за наградите"));
             let prefix = format!("{}... / vey1@name", self.env.address_prefix());
             ui.add_enabled_ui(!on, |ui| input(ui, &mut self.s.address, &prefix, f32::INFINITY));
             let typed = self.s.address.trim().to_string();

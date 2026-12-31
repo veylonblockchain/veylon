@@ -421,7 +421,7 @@
         const data = await apiFetch("/api/market/orders" + (qs.toString() ? "?" + qs.toString() : ""));
         const orders = data.orders || [];
         if (!orders.length) {
-          ordList.innerHTML = '<div class="mk-empty">No open orders on ' + esc(data.network || activeNet()) + ' yet. Post the first real P2P order using the form on the left.</div>';
+          ordList.innerHTML = '<div class="mk-empty">No open orders on ' + esc(data.network || activeNet()) + '. Orders are coming soon.</div>';
           return;
         }
         ordList.innerHTML = "";
@@ -445,7 +445,7 @@
             </div>
             ${o.note ? '<div class="mk-note">' + esc(o.note) + '</div>' : ""}
             <div class="mk-actions">
-              <button type="button" class="mk-btn-sm primary" data-match-order="${esc(o.id)}">Start Atomic Swap</button>
+              <button type="button" class="mk-btn-sm primary" data-match-order="${esc(o.id)}" disabled>Swap coming soon</button>
               ${isMine ? '<button type="button" class="mk-btn-sm danger" data-del-order="' + esc(o.id) + '">Cancel Order</button>' : ""}
             </div>
           `;
@@ -809,7 +809,7 @@
         const data = await apiFetch("/api/market/swaps");
         const swaps = data.swaps || [];
         if (!swaps.length) {
-          swpList.innerHTML = '<div class="mk-empty">No atomic swaps on ' + esc(data.network || activeNet()) + ' yet. Lock one above or via OmniPay Checkout.</div>';
+          swpList.innerHTML = '<div class="mk-empty">No atomic swaps on ' + esc(data.network || activeNet()) + '. Swaps with other chains are coming soon.</div>';
           return;
         }
         swpList.innerHTML = "";

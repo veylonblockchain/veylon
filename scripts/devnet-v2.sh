@@ -16,7 +16,7 @@ mk() { # name port public(yes/no) bootnode...
   local n=$1 p=$2 pub=$3; shift 3
   local extra=(); for b in "$@"; do extra+=(--bootnode "$b"); done
   local pubarg=(); [ "$pub" = yes ] && pubarg=(--public-url "ws://127.0.0.1:$p/p2p/ws")
-  "$BIN/veylon-node" init --network devnet --dir "$RUN/$n" --name "$n" --genesis "$RUN/genesis.json" --rpc "127.0.0.1:$p" "${pubarg[@]}" "${extra[@]}" > /dev/null
+  "$BIN/veylon-node" init --make-wallet --network devnet --dir "$RUN/$n" --name "$n" --genesis "$RUN/genesis.json" --rpc "127.0.0.1:$p" "${pubarg[@]}" "${extra[@]}" > /dev/null
 }
 run() { local n=$1; shift; (QV_NO_UPDATE_CHECK=1 setsid nohup "$BIN/veylon-node" "$@" --dir "$RUN/$n" >> "$RUN/$n.log" 2>&1 < /dev/null & echo $! > "$RUN/$n.pid"); }
 mk m1 9901 yes

@@ -78,8 +78,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TxCmd,
     },
-    /// Create a node folder (config, genesis, wallet key for mining payouts).
+    /// Create a node folder (config and genesis). No wallet is made unless you ask with --make-wallet.
     Init {
+        /// also make a new, unencrypted wallet key in the node folder (off: use your own wallet)
+        #[arg(long)]
+        make_wallet: bool,
         /// mainnet | testnet-v3 (coins have no value) | testnet-v2 (old) | devnet (local, fast)
         #[arg(long, default_value = "testnet-v3")]
         network: String,
@@ -796,7 +799,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let r: serde_json::Value = veylon_net::post_json(&rpc, "/api/submit", &tx)?;
             println!("submitted {} tx {}", tx.kind(), r["tx_hash"].as_str().unwrap_or(""));
         }
-        Cmd::Init { network, dir, name, identity_work, genesis, genesis_url, bootnode, seed_url, rpc, public_url, web_root, force, yes, no_storage } => {
+        Cmd::Init { make_wallet, network, dir, name, identity_work, genesis, genesis_url, bootnode, seed_url, rpc, public_url, web_root, force, yes, no_storage } => {
             let network = if network == "testnet" { "testnet-v3".to_string() } else { network };
             pow_cli::confirm_network(&network, yes)?;
             let rpc = rpc.unwrap_or_else(|| pow_cli::default_rpc(&network).to_string());
@@ -804,7 +807,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let d = dir.clone().unwrap_or_else(|| pow_cli::default_dir(&network));
                 mesh::grind_identity(&d.join("data"), identity_work)?;
             }
-            pow_cli::init(&network, dir.clone(), name, genesis, genesis_url, bootnode, seed_url, rpc, public_url, web_root, force)?;
+            pow_cli::init(&network, dir.clone(), name, genesis, genesis_url, bootnode, seed_url, rpc, public_url, web_root, force, make_wallet)?;
             if no_storage {
                 holo_config(dir.or_else(|| Some(pow_cli::default_dir(&network))), false, None, None)?;
             }
@@ -896,9 +899,25 @@ fn run(cli: Cli) -> Result<(), String> {
             let (mut cfg, path) = pow_cli::load(dir)?;
             pool_server.apply(&mut cfg)?;
             net.apply(&mut cfg)?;
+            let node_dir = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
             let addr = match address {
-                Some(a) => a,
-                None => std::fs::read_to_string(path.parent().unwrap_or(std::path::Path::new(".")).join("wallet.addr")).map_err(|_| "no --address and no wallet.addr in the node folder".to_string())?.trim().to_string(),
+                Some(a) => {
+                    cfg.mining.address_chosen = true;
+                    a
+                }
+                None => {
+                    let chain = dual::chain_id_of(&cfg).unwrap_or_default();
+                    let saved = cfg.mining.address.clone();
+                    let own = pownode::own_key_address(&node_dir);
+                    if veylon_crypto::keys::Address::decode(&saved).is_ok() && !pownode::unchosen_own_key(&chain, &cfg.mining, &node_dir) {
+                        saved
+                    } else if let (false, Some(a)) = (chain.contains("mainnet"), own.clone()) {
+                        a
+                    } else {
+                        let hint = if own.is_some() { "\n(this folder holds a key that an older version made by itself; to keep mining to it, give the address written in wallet.addr)" } else { "" };
+                        return Err(format!("choose where the rewards go: veylon-node mine --address vey1...{hint}"));
+                    }
+                }
             };
             veylon_crypto::keys::Address::decode(&addr)?;
             if !["cpu", "gpu", "both"].contains(&algo.as_str()) {

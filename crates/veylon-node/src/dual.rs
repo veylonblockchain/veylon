@@ -88,7 +88,7 @@ pub fn bump_rpc_port(rpc: &str, delta: u16) -> String {
     rpc.to_string()
 }
 
-fn chain_id_of(cfg: &PowConfig) -> Option<String> {
+pub fn chain_id_of(cfg: &PowConfig) -> Option<String> {
     let b = std::fs::read(&cfg.genesis).ok()?;
     serde_json::from_slice::<veylon_types::Genesis>(&b).ok().map(|g| g.chain_id)
 }
@@ -151,6 +151,7 @@ fn spawn_companion(cfg: &PowConfig, node_dir: &Path) -> Result<Option<Child>, St
         None,
         None,
         false,
+        false,
     )?;
     let toml_path = dir.join("node.toml");
     let mut other = PowConfig::load(&toml_path)?;
@@ -160,7 +161,8 @@ fn spawn_companion(cfg: &PowConfig, node_dir: &Path) -> Result<Option<Child>, St
     other.mining.enabled = false;
     // a test chain lives only if nodes make its blocks: one thread, only while there is work
     if test && cfg.storage_mode.as_deref() != Some("light") && std::env::var("QV_TEST_MINE").map(|v| v != "0").unwrap_or(true) {
-        other.mining.address = std::fs::read_to_string(dir.join("wallet.addr")).map_err(|e| format!("companion wallet: {e}"))?.trim().to_string();
+        let seed = crate::config::read_seed(&crate::pow_cli::test_chain_key(&dir)?)?;
+        other.mining.address = veylon_crypto::keys::WalletKeys::from_seed(seed).address().encode_for(veylon_crypto::keys::AddrNet::Testnet);
         other.mining.threads = 1;
         other.mining.algo = "cpu".into();
         other.mining.cpu_percent = 50;

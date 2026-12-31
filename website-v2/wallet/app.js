@@ -12,6 +12,7 @@ import {initLaunch, launchEnter, launchAfterSync} from './launch.js';
 import {receivedCard} from './received.js';
 import {initFiles, filesEnter, filesAfterSync} from './files.js';
 import {initPurse, purseEnter, purseAfterSync} from './purse.js';
+import {isLost, fillLost} from './chain-fix.js';
 import './testunit.js'; // the test wallet writes tVEY, never VEY
 const $ = id => document.getElementById(id);
 const DEV = document.body.dataset.dev === '1'; // the Developer Mode test wallet (dev/wallet.html): testnet only, its own keys
@@ -311,10 +312,11 @@ async function syncNode() {
         const ep = await veyEndpoint(), t0 = performance.now();
         const r = await fetch(ep + `/api/scan?from=${from}&limit=1000`, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
         if (!r.ok) throw new Error('scan failed: HTTP ' + r.status);
-        const txt = await r.text(), j = JSON.parse(txt);
+        let txt = await r.text();
+        const j = JSON.parse(txt), main = GEN.chain_id === 'veylon-mainnet';
         // A node without old blocks answers a scan with the blocks it has and skips the rest: the wallet would build a wrong coin
         // tree (no payment could then be accepted). So every page from such a node is checked, and the first page from any node.
-        if ((i === 0 || VEY.pruned.has(ep)) && j.tip >= from) {
+        if ((i === 0 || VEY.pruned.has(ep)) && j.tip >= from && !(main && isLost(from))) {
           const b = await fetch(ep + '/api/block/' + from, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
           if (b.status === 404) { VEY.pruned.add(ep); const e = new Error('This node does not keep old blocks (it needs Full storage).'); e.pruned = true; throw e; }
         }
@@ -323,6 +325,7 @@ async function syncNode() {
           const arch = (await veyEndpoints()).filter(x => !VEY.pruned.has(x) && !VEY.bad.has(x));
           if (arch.length > 1) { VEY.bad.add(ep); VEY.endpoint = null; }
         }
+        if (main) txt = fillLost(j, txt); // a block that this node lost is put back before the page is read
         if (j.to >= j.from || j.blocks.length) {
           const big = j.tip - from >= 3000 && scanPool().ws.length > 0;
           if (big && !lazyOn) { lazyOn = true; W.tree_lazy(true); }
@@ -367,9 +370,16 @@ async function verifyTree() {
   if (treeChecked || !W || !W.tree_root || VEY.testchain) return;
   await treeSample();
   const ok = treeJudge();
-  if (ok === true) { treeChecked = true; clearInterval(treeTimer); return; }
+  if (ok === true) { treeChecked = true; clearInterval(treeTimer); localStorage.removeItem(KEY + '.treefix'); return; }
   if (ok === false && ++treeBad >= 2) { // twice, so one odd block cannot cause a repair
     treeChecked = true; clearInterval(treeTimer);
+    // A repair reads the whole chain again. If one was made in the last day and the list still does not match, another one
+    // would not help, so the wallet says so instead of starting over every time it is opened.
+    if (Date.now() - Number(localStorage.getItem(KEY + '.treefix') || 0) < 86400000) {
+      veyFail();
+      return err('m-err', 'Your coin list does not match this node. Choose another node in Settings, or try again later.');
+    }
+    localStorage.setItem(KEY + '.treefix', String(Date.now()));
     $('m-sync').textContent = 'Repairing your coin list (one time)...';
     W.clear_pending(); W.reset_state(); await persist(); VEY.endpoint = null;
     return syncNode();

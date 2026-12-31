@@ -190,6 +190,14 @@ impl App {
         });
     }
 
+    /// The user's wallet that is open now is remembered for the next start, and the mining
+    /// rewards follow it unless another address was typed.
+    pub fn adopt_wallet(&mut self) {
+        if core::adopt_wallet(&self.env, &mut self.s, &self.wallet.file, &self.wallet.address) {
+            self.wallet.message = Some((true, self.t("Mining rewards now go to this wallet.", "Наградите от копаене вече отиват в този портфейл.").to_string()));
+        }
+    }
+
     pub fn poll_wallet(&mut self) {
         let Some(rx) = &self.wallet.busy else { return };
         let Ok(msg) = rx.try_recv() else { return };
@@ -219,13 +227,7 @@ impl App {
             }
             Msg::Created(Ok((t, addr))) => {
                 self.wallet.bal.unlock(self.wallet.file.clone(), self.wallet.password.clone());
-                // Mining and wallet belong together: a new wallet receives the rewards
-                // unless the user already chose another address.
                 if let Some(a) = addr {
-                    if self.s.address.trim().is_empty() {
-                        self.s.address = a.clone();
-                        self.wallet.message = Some((true, self.t("Mining rewards will go to this wallet.", "Наградите от копаене ще отиват в този портфейл.").to_string()));
-                    }
                     self.wallet.address = a;
                     self.wallet.qr = None;
                 }
@@ -627,10 +629,17 @@ impl App {
             });
             if self.wallet.show_advanced_path {
                 hint(ui, self.t("Wallet file path (encrypted)", "Път до файла на портфейла (криптиран)"));
+                let before = self.wallet.file.clone();
                 input(ui, &mut self.wallet.file, "wallet.json", f32::INFINITY);
+                if before != self.wallet.file {
+                    // the address on screen belongs to the file that was open before
+                    self.wallet.address.clear();
+                    self.wallet.qr = None;
+                    self.wallet.bal = crate::balance::Balance::default();
+                }
             }
             if self.wallet.file.ends_with("wallet.key") {
-                ui.label(RichText::new(self.t("This is the node's mining wallet and it has no password. Keep the file private and back it up.", "Това е портфейлът за копаене на нода и е без парола. Пази файла и му направи копие.")).color(warn()));
+                ui.label(RichText::new(self.t("An older version made this key by itself. It has no password. Keep the file: it may hold coins. Use + New Wallet or Restore Wallet for your own, and the rewards move to it.", "Този ключ е направен автоматично от по-стара версия и е без парола. Пази файла, в него може да има монети. С „+ Нов портфейл“ или „Възстанови портфейл“ правиш свой и наградите минават към него.")).color(warn()));
             } else if ask_password {
                 let l = self.t("Password (at least 8 characters)", "Парола (поне 8 знака)");
                 password(ui, &mut self.wallet.password, l, 320.0);
@@ -696,6 +705,7 @@ impl App {
             return;
         }
         let mut use_it = false;
+        let paid_here = core::payout_address(&self.env, &self.s).as_deref() == Some(self.wallet.address.as_str());
         card(ui, |ui| {
             title(ui, self.t("Receive", "Получаване"));
             hint(ui, self.t("Your address is very long. Always copy it whole.", "Адресът е много дълъг. Копирай го целия."));
@@ -709,7 +719,7 @@ impl App {
                 if button(ui, label, false, true) {
                     self.wallet.show_qr = !self.wallet.show_qr;
                 }
-                if matches!(self.edition, Edition::Suite | Edition::Miner) && self.s.address != self.wallet.address {
+                if matches!(self.edition, Edition::Suite | Edition::Miner) && !paid_here {
                     use_it = button(ui, self.t("Mine to this wallet", "Копай към този портфейл"), false, true);
                 }
             });
@@ -722,7 +732,7 @@ impl App {
                     hint(ui, self.t("This code is dense because the address is long. Scan it from close up.", "Кодът е гъст, защото адресът е дълъг. Сканирай отблизо."));
                 }
             }
-            if self.s.address == self.wallet.address {
+            if paid_here {
                 ui.label(RichText::new(self.t("Mining rewards go to this wallet.", "Наградите от копаене отиват тук.")).color(good()));
             }
         });

@@ -158,9 +158,11 @@ pub fn tx_summary(tx: &Tx) -> Value {
         Tx::Unjail { validator, .. } => {
             v["validator"] = json!(validator);
         }
-        Tx::Coinbase { height, outputs, extra, .. } => {
+        Tx::Coinbase { height, outputs, extra, payouts } => {
             v["height"] = json!(height);
-            v["public_amount"] = json!(outputs.iter().map(|o| o.amount).sum::<u64>());
+            // the whole reward: hidden notes and public payouts (pool blocks pay public balances)
+            v["public_amount"] = json!(outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>());
+            v["payouts"] = json!(payouts.iter().map(|p| json!({"account": to_hex(&p.account), "amount": p.amount})).collect::<Vec<_>>());
             v["outputs"] = json!(outputs.len());
             // coinbase amounts are public (only the recipients are hidden)
             v["output_amounts"] = json!(outputs.iter().map(|o| o.amount).collect::<Vec<_>>());

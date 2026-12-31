@@ -104,6 +104,12 @@ pub struct Settings {
     pub cpu_percent: u32,
     pub mine_mem: MineMem,
     pub address: String,
+    /// The user's wallet opened last. It is opened again at every start; empty = none yet.
+    pub wallet_file: String,
+    /// Address of that wallet. Rewards that went to it follow when another wallet takes its place.
+    pub own_address: String,
+    /// The user agreed that rewards go to the key the node made by itself.
+    pub node_key_ok: bool,
     /// Empty = solo mining on the local node.
     pub pool: String,
     /// Key of a private pool (from an invite). Empty for the public pool. Passed to the miner by environment, never on the command line.
@@ -145,6 +151,9 @@ impl Default for Settings {
             cpu_percent: 100,
             mine_mem: MineMem::Auto,
             address: String::new(),
+            wallet_file: String::new(),
+            own_address: String::new(),
+            node_key_ok: false,
             pool: String::new(),
             pool_key: String::new(),
             keep_running: true,
@@ -951,13 +960,16 @@ pub fn invite_address(env: &Env) -> Option<(String, bool)> {
     }
 }
 
-/// The address mining pays to: the one typed by the user, else the node wallet.
+/// The address mining pays to: the one the user chose. A key that an older version made by
+/// itself is used only after the user said yes to it.
 pub fn payout_address(env: &Env, s: &Settings) -> Option<String> {
     let a = s.address.trim();
-    if a.is_empty() {
+    if !a.is_empty() {
+        Some(a.to_string())
+    } else if s.node_key_ok {
         env.node_address()
     } else {
-        Some(a.to_string())
+        None
     }
 }
 
@@ -991,11 +1003,11 @@ pub fn start_miner(env: &Env, s: &Settings) -> Result<(), String> {
     if solo && s.storage == Storage::Light {
         return Err("A light node cannot mine. Choose Pruned or Full storage, or join a pool.".into());
     }
-    let address = payout_address(env, s).ok_or("No payout address yet. Start the node once, or type your address.")?;
+    let address = payout_address(env, s).ok_or("Mining waits: choose where the rewards go. Create a wallet, restore yours, or paste your address.")?;
     if is_name(&address) {
         return Err("Check the short name first (\"Use this name\" on the Mine page, or 'address vey1@name' in the console).".into());
     }
-    if !address.starts_with(env.address_prefix()) || address.len() < 100 || !address.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if !full_address(env, &address) {
         return Err(format!("This is not a full {}... address. Copy the whole address from the wallet.", env.address_prefix()));
     }
     let mut c = quiet(env.program("veylon-miner"));
@@ -1018,9 +1030,49 @@ pub fn start_miner(env: &Env, s: &Settings) -> Result<(), String> {
     if use_light_mining(s.mine_mem) {
         c.arg("--light");
     }
-    // A fresh log, so the numbers on screen belong to this run.
+    // A fresh log, so the speed on screen belongs to this run. The blocks of the last run are kept first.
+    keep_mined(env);
     let _ = fs::remove_file(env.log_file("miner"));
     spawn_logged(env, "miner", c)
+}
+
+fn mined_file(env: &Env) -> PathBuf {
+    env.folder().join(format!("mined-{}.txt", env.network))
+}
+
+/// What mining brought on this computer: blocks that are in the chain, blocks that lost to
+/// another one and paid nothing, and the VEY of the first kind.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Mined {
+    pub blocks: u64,
+    pub lost: u64,
+    pub earned: f64,
+}
+
+/// The earlier mining runs. An update or a restart never sets them back to zero.
+pub fn mined_before(env: &Env) -> Mined {
+    let text = fs::read_to_string(mined_file(env)).unwrap_or_default();
+    let mut w = text.split_whitespace();
+    Mined {
+        blocks: w.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        lost: w.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+        earned: w.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+    }
+}
+
+/// Add the finished run to the kept totals. Called once, just before its log is removed.
+pub fn keep_mined(env: &Env) {
+    let run = miner_stats(&tail(&env.log_file("miner"), 16_000));
+    if run.accepted > 0 || run.lost > 0 {
+        let b = mined_before(env);
+        let _ = fs::write(mined_file(env), format!("{} {} {}", b.blocks + run.accepted, b.lost + run.lost, b.earned + run.earned));
+    }
+}
+
+/// True when rewards go to an address that is not the wallet open on screen, so they never show there.
+pub fn pays_elsewhere(payout: Option<&str>, wallet: &str) -> bool {
+    let (p, w) = (payout.unwrap_or("").trim(), wallet.trim());
+    w.len() > 100 && p.len() > 100 && p != w
 }
 
 #[derive(Clone, Default, Debug)]
@@ -1028,6 +1080,8 @@ pub struct MinerStats {
     pub hashrate: f64,
     pub found: u64,
     pub accepted: u64,
+    pub lost: u64,
+    pub earned: f64,
     pub building_dataset: bool,
     pub rejected: Option<String>,
 }
@@ -1048,8 +1102,13 @@ pub fn miner_stats(log: &str) -> MinerStats {
         }
         if let Some(v) = word_after(line, "speed") {
             m.hashrate = v.parse().unwrap_or(m.hashrate);
-            m.found = word_after(line, "found").and_then(|v| v.parse().ok()).unwrap_or(m.found);
-            m.accepted = word_after(line, "accepted").and_then(|v| v.parse().ok()).unwrap_or(m.accepted);
+            // Only the solo line has these. In a pool line "accepted" counts shares, not blocks.
+            if let Some(found) = word_after(line, "found") {
+                m.found = found.parse().unwrap_or(m.found);
+                m.accepted = word_after(line, "accepted").and_then(|v| v.parse().ok()).unwrap_or(m.accepted);
+                m.lost = word_after(line, "lost").and_then(|v| v.parse().ok()).unwrap_or(m.lost);
+                m.earned = word_after(line, "earned").and_then(|v| v.parse().ok()).unwrap_or(m.earned);
+            }
         }
         if line.contains("BLOCK FOUND") {
             m.rejected = None;
@@ -1403,13 +1462,91 @@ pub fn field(text: &str, label: &str) -> Option<String> {
     })
 }
 
+/// The wallet to open: the one the user opened last, else a restored or own wallet, and only
+/// then the key the node made by itself.
 pub fn default_wallet(env: &Env) -> PathBuf {
-    let own = env.folder().join("wallet.json");
-    let node = env.data.join("wallet.key");
+    pick_wallet(&env.load_settings().wallet_file, &env.folder(), &env.data)
+}
+
+fn pick_wallet(chosen: &str, own_dir: &Path, data: &Path) -> PathBuf {
+    let chosen = Path::new(chosen.trim());
+    if chosen.is_file() {
+        return chosen.to_path_buf();
+    }
+    // Up to 3.0.40 a restored wallet was saved beside the others and forgotten at the next start.
+    let restored = [own_dir, data]
+        .iter()
+        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let rest = name.strip_prefix("restored-wallet")?.strip_suffix(".json")?;
+            let n: u32 = if rest.is_empty() { 1 } else { rest.strip_prefix('-')?.parse().ok()? };
+            Some((n, e.path()))
+        })
+        .max();
+    if let Some((_, p)) = restored {
+        return p;
+    }
+    let own = own_dir.join("wallet.json");
+    let node = data.join("wallet.key");
     if !own.exists() && node.exists() {
         node
     } else {
         own
+    }
+}
+
+/// The key the node made by itself. It is never taken for the user's own wallet.
+pub fn is_node_key(file: &str) -> bool {
+    file.trim().ends_with("wallet.key")
+}
+
+/// The new payout address after the user's wallet `new` was opened, if rewards should move to it.
+/// They move unless the user set some other address. `own` is the wallet opened before.
+pub fn follow_payout(payout: &str, own: &str, node: &str, new: &str) -> Option<String> {
+    let p = payout.trim();
+    let free = p.is_empty() || p == node || p == own;
+    (free && !new.is_empty() && new != node && p != new).then(|| new.to_string())
+}
+
+/// Remember the user's own wallet for the next start and let the rewards follow it, unless
+/// another address was typed. True when the rewards moved to it.
+pub fn adopt_wallet(env: &Env, s: &mut Settings, file: &str, addr: &str) -> bool {
+    let file = file.trim();
+    if addr.is_empty() || is_node_key(file) || (s.wallet_file == file && s.own_address == addr) || !Path::new(file).is_file() {
+        return false;
+    }
+    let node = env.node_address().unwrap_or_default();
+    let moved = follow_payout(&s.address, &s.own_address, &node, addr);
+    s.wallet_file = file.to_string();
+    s.own_address = addr.to_string();
+    match moved {
+        Some(a) => {
+            s.address = a;
+            true
+        }
+        None => false,
+    }
+}
+
+/// A complete address of this network, not a short name and not half of a paste.
+pub fn full_address(env: &Env, a: &str) -> bool {
+    a.starts_with(env.address_prefix()) && a.len() >= 100 && a.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Where the started miner really pays: it keeps the address it was started with.
+pub fn miner_pays(env: &Env) -> Option<String> {
+    let v: Value = serde_json::from_str(&fs::read_to_string(env.logs().join("miner.json")).ok()?).ok()?;
+    Some(v.get("address")?.as_str()?.to_string())
+}
+
+/// True when the running miner should be started again: it keeps the address it was started
+/// with. Also true for a miner left running to an automatic key that nobody chose.
+pub fn miner_outdated(env: &Env, s: &Settings) -> bool {
+    let Some(now) = miner_pays(env) else { return false };
+    match payout_address(env, s) {
+        Some(a) => full_address(env, &a) && a != now,
+        None => env.node_address().as_deref() == Some(now.as_str()),
     }
 }
 
@@ -1601,6 +1738,114 @@ mod tests {
                 assert!(!e.app_file().eq_ignore_ascii_case(core));
             }
         }
+    }
+
+    #[test]
+    fn mined_blocks_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("veylon-mined-{}", std::process::id()));
+        let env = Env { data: dir.join("mainnet"), rpc: String::new(), network: "mainnet".into(), bin: dir.clone() };
+        fs::create_dir_all(env.logs()).unwrap();
+        let _ = fs::remove_file(mined_file(&env));
+        assert_eq!(mined_before(&env), Mined::default());
+        fs::write(env.log_file("miner"), "[x] speed 195 H/s   found 9   accepted 8   lost 1   earned 26.5 VEY\n").unwrap();
+        keep_mined(&env);
+        assert_eq!(mined_before(&env), Mined { blocks: 8, lost: 1, earned: 26.5 });
+        fs::write(env.log_file("miner"), "[x] speed 195 H/s   found 0   accepted 0   lost 0   earned 0 VEY\n").unwrap();
+        keep_mined(&env);
+        assert_eq!(mined_before(&env).blocks, 8, "a run without a block changes nothing");
+        fs::write(env.log_file("miner"), "[x] speed 195 H/s   found 2   accepted 2   lost 0   earned 6.5 VEY\n").unwrap();
+        keep_mined(&env);
+        assert_eq!(mined_before(&env), Mined { blocks: 10, lost: 1, earned: 33.0 });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warns_only_when_rewards_go_to_another_wallet() {
+        let (a, b) = (format!("vey1{}", "a".repeat(200)), format!("vey1{}", "b".repeat(200)));
+        assert!(pays_elsewhere(Some(&a), &b));
+        assert!(!pays_elsewhere(Some(&a), &a));
+        assert!(!pays_elsewhere(Some(&a), ""), "no wallet open yet: nothing to compare");
+        assert!(!pays_elsewhere(None, &b));
+    }
+
+    #[test]
+    fn a_restored_wallet_is_opened_again_and_never_replaced_by_the_node_key() {
+        let dir = std::env::temp_dir().join(format!("veylon-pick-{}", std::process::id()));
+        let (own, data) = (dir.join("mainnet"), dir.join("mainnet").join("data"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&data).unwrap();
+        assert_eq!(pick_wallet("", &own, &data), own.join("wallet.json"), "nothing there: the create or restore card");
+        fs::write(data.join("wallet.key"), "k").unwrap();
+        assert_eq!(pick_wallet("", &own, &data), data.join("wallet.key"), "an old automatic key stays reachable");
+        fs::write(data.join("restored-wallet.json"), "r").unwrap();
+        assert_eq!(pick_wallet("", &own, &data), data.join("restored-wallet.json"), "restored up to 3.0.40");
+        fs::write(data.join("restored-wallet-2.json"), "r").unwrap();
+        assert_eq!(pick_wallet("", &own, &data), data.join("restored-wallet-2.json"), "the newest restore");
+        fs::write(own.join("wallet.json"), "w").unwrap();
+        let chosen = own.join("wallet.json").display().to_string();
+        assert_eq!(pick_wallet(&chosen, &own, &data), own.join("wallet.json"), "the one opened last wins");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewards_follow_the_users_wallet_but_not_over_an_address_they_typed() {
+        let (node, a, b, typed) = ("node", "a", "b", "typed");
+        assert_eq!(follow_payout("", "", node, a).as_deref(), Some(a), "first wallet");
+        assert_eq!(follow_payout(node, "", node, a).as_deref(), Some(a), "was on the automatic key");
+        assert_eq!(follow_payout(a, a, node, b).as_deref(), Some(b), "was on the wallet used before");
+        assert_eq!(follow_payout(typed, a, node, b), None, "the user's own choice stays");
+        assert_eq!(follow_payout(a, a, node, node), None, "never moves to the automatic key");
+        assert_eq!(follow_payout(a, a, node, a), None);
+    }
+
+    #[test]
+    fn an_automatic_key_is_not_mined_to_without_a_yes() {
+        let dir = std::env::temp_dir().join(format!("veylon-consent-{}", std::process::id()));
+        let env = Env { data: dir.join("mainnet"), rpc: String::new(), network: "mainnet".into(), bin: dir.clone() };
+        fs::create_dir_all(&env.data).unwrap();
+        fs::write(env.data.join("wallet.addr"), "vey1node").unwrap();
+        let mut s = Settings::default();
+        assert_eq!(payout_address(&env, &s), None);
+        s.node_key_ok = true;
+        assert_eq!(payout_address(&env, &s).as_deref(), Some("vey1node"));
+        s.address = "vey1mine".into();
+        assert_eq!(payout_address(&env, &s).as_deref(), Some("vey1mine"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pool_shares_are_not_counted_as_blocks() {
+        let m = miner_stats("[x] speed 12.5 H/s   shares accepted 40  rejected 0   blocks 1\n");
+        assert_eq!((m.hashrate, m.found, m.accepted, m.lost), (12.5, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_running_miner_is_started_again_after_the_user_chooses() {
+        let dir = std::env::temp_dir().join(format!("veylon-outdated-{}", std::process::id()));
+        let env = Env { data: dir.join("mainnet"), rpc: String::new(), network: "mainnet".into(), bin: dir.clone() };
+        fs::create_dir_all(env.logs()).unwrap();
+        let (auto, mine) = (format!("vey1{}", "a".repeat(100)), format!("vey1{}", "b".repeat(100)));
+        fs::write(env.data.join("wallet.addr"), &auto).unwrap();
+        let mut s = Settings::default();
+        // nothing running
+        assert!(!miner_outdated(&env, &s));
+        // a miner left running to the automatic key that nobody chose
+        fs::write(env.logs().join("miner.json"), format!("{{\"address\":\"{auto}\"}}")).unwrap();
+        assert!(miner_outdated(&env, &s));
+        s.node_key_ok = true;
+        assert!(!miner_outdated(&env, &s));
+        // the user's wallet is opened: the rewards move and the miner must follow
+        let file = dir.join("wallet.json");
+        fs::write(&file, "{}").unwrap();
+        assert!(adopt_wallet(&env, &mut s, &file.to_string_lossy(), &mine));
+        assert_eq!((s.address.as_str(), s.own_address.as_str()), (mine.as_str(), mine.as_str()));
+        assert!(miner_outdated(&env, &s));
+        // the automatic key is never taken for the user's own wallet
+        assert!(!adopt_wallet(&env, &mut s, &env.data.join("wallet.key").to_string_lossy(), &auto));
+        // half of a typed address does not restart anything
+        s.address = "vey1ab".into();
+        assert!(!miner_outdated(&env, &s));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

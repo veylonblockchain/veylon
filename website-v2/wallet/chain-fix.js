@@ -1,0 +1,19 @@
+// Blocks that are part of the chain but that some nodes lost from disk. Such a node leaves the block out of /api/scan
+// without saying so, the wallet's coin list comes out one coin short, its root never matches the network's and no payment
+// can be accepted. The missing block is public chain data, so the wallet puts it back itself. The root check against the
+// network still has the last word: wrong data here could only fail that check.
+const LOST = [
+{"height":111684,"nullifiers":[],"outputs":[{"cm":"9e5d6eac28dea335560025313956c4213212dd8f9e1130ca5059a151b029d316","enc":{"ciphertext":"102be3dc4d5c326dd83041783e9e45e1e9757982c117cc723233b739f263a9b2c9d1649abe3a1db9491fe54054dfdc13b077138be81459b6d431c1bc5efb31f842b346334dadc4b8127a9cc0b0bb8711d6b8d048f7b961b5562e582efc52bba3375e714b9f0e92c02a8a87347a2480fa034e39df0a821b40dabfe86c66954c03b56bed7aded9be2977809f413a5ba1d95ba5da3b4a230ac7","kem_ct":"604226424da4a19266665560b46538512db3b197facd3794d09870502dc156f59fc771f4d6b22fe00ad7eb9c46e9c5dfd58582d1314551664673a8f31c41a9f9eda4320723684092887ebd3eec21046ff355eae77c0cfa13dab54abd160532620be53424f1ad1f1fe1c767cb03148d3421af1f0c4f67e26ac3e622c9af7d2ad848279d0c75b462fa9f0adde6a25634174856b535a27efd504ab40a524c862ad5027ca537eded61430303dffd14eedb6a1916d0756a2c08a5804bdaf1e04ad5f8eea2f1457d419619a30da1f7cb2bb69972d1f36275930c455d5d4f236c3af9605ed9f68a7d3f74ad3493827c53522ad84bc66f8f5b5a18d529f6ad104c9f99db676af8fdf09c066dd666a7b2aa0554c1cd116fda2960eaef4baf6ce327f09ef8df6f1891748c806fcb37446037f6534763182c99d36aa9002a9b6748ea5d02cfb5efb33ccf5e5c6abb0c78d6a4e7bf6a65127c6531c3ac70233ea5c34af5c6953bf3becf395d8f1b16ab70d74229b085a1985932dd5729a8812538ac7c4b369703a5a49989cdd7d11e110cf375b48d7ef154f4e5174a15247e0cb7c90b00fcf0991b484a151b7cbeadf4f2c0864a65809224f8d574685f9ca9a97fe66d9278e4a9a2fa8675d6e8d30761217a49db478a770d05efb02622371f5bedefd4d67f261716f848d6ced549ca3a19c4bb931a0c1fcaf6c3ed1816d660f4f6f612d9ec5f854538ee2715f438bb81f99409645b61f4967ed44de6d73c8b8360b9bc5da7f8648a1c1d8a8953ad1c8d25fda091085dbf0a83cf906ad21c76ae82717fb01078e03d1e57c6ee5a111e09e395af6aa3483e3340bcc9ac3230b1eabe3bbd688afdabc6aba39290ed93463b4ffe14478cf89649ae2b6f081cb5fc1b1bb53bbf1080dbba70b0d7f27c5b2498290dd8ab4a867e7b3b8e304add1d0e54d380d45ab14fbeee3816aa589f8a64d2782474629971f5cf0c764721f3e0652a0d4a2370f269d95f175d9a1ba56f0347fbc83d515504ef1991c318949542d37ae9dd0040cbdb355c087ea849387cb6c557ce78a3e9fc4aad81ef1c7f0461fd83e7198f42a564c71582c9c690bae3a1c1fe742f320c358300aa1d5c63a6f7dafba87396b1957c9b43ffc4ce30ea3be5b303db2b1c46d910df39067185bd3a16675980637c884eac7facd0dc37e2bdbd321b0d4f9058b2b47a1de39c46f060ec0f509d1dbf1ca7467bd717f4211d1068aa2b6806e19397f3c10dcb7bd1724ea0f46c73d98a97b3bb77f25011a3937cf2c42ca8af38491642f25035b05eb6f8c33213950aea934066fcecd8b91a556680454757271cb4714d592189db7b2b986b97fe223fec8004f02837f96a243cc233c39f0e4d2ad35effb486ad96acd1a652d2d4bca89ef8f0e1985bad7597ff1929935b48e298bf5da8061b5da84916c8bc3abce4b62852f9ffd4a37d9aa72ca6634140ba049c289d6c20a0c6902775ca125c6dbb9bc75d83cbc28bb383b1080709fdbb25ad8fbf90a2e19f94e394fc9ca5bfa3cbb450d0c1"}}]},
+];
+export const isLost = height => LOST.some(b => b.height === height);
+// `j` is a parsed scan page of mainnet and `txt` its text; returns the text to read, with any lost block put back in order.
+export function fillLost(j, txt) {
+  let added = false;
+  for (const b of LOST) {
+    if (b.height < j.from || b.height > j.to || j.blocks.some(x => x.height === b.height)) continue;
+    const i = j.blocks.findIndex(x => x.height > b.height);
+    j.blocks.splice(i < 0 ? j.blocks.length : i, 0, b);
+    added = true;
+  }
+  return added ? JSON.stringify(j) : txt;
+}

@@ -365,7 +365,7 @@
       const d = await r.json();
       const orders = (d && d.orders) || [];
       if (!orders.length) {
-        box.textContent = "0 open P2P orders on " + (d.network || net) + " yet. Open Full Market Hub to post or start an atomic swap across 12 chains.";
+        box.textContent = "0 open orders on " + (d.network || net) + ". Trading with other chains is coming soon.";
         return;
       }
       box.innerHTML = orders.slice(0, 6).map((o) =>

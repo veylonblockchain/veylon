@@ -12,8 +12,9 @@ use veylon_pow::ram::{Cache, Dataset, RamInput, RamParams, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use veylon_types::pooljob::verify_pool_job;
+use veylon_types::{PowBlock, Tx};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
@@ -130,6 +131,7 @@ fn main() {
     if let Some(v) = cli.address { cfg.address = v }
     if let Some(v) = cli.pool { cfg.pool = v }
     if let Some(v) = cli.worker { cfg.worker = v }
+    let key_from_env = cli.pool_key.is_none() && std::env::var("VEYLON_POOL_KEY").is_ok();
     if let Some(v) = cli.pool_key.or_else(|| std::env::var("VEYLON_POOL_KEY").ok()) { cfg.pool_key = v }
     cfg.pool_trust |= cli.pool_trust;
     if let Some(v) = cli.threads { cfg.threads = v.max(1) }
@@ -137,7 +139,10 @@ fn main() {
     if let Some(v) = cli.print_time { cfg.print_time = v.max(1) }
     cfg.light |= cli.light;
     if cli.save_config || !std::path::Path::new(&cli.config).exists() {
-        let _ = std::fs::write(&cli.config, serde_json::to_string_pretty(&cfg).unwrap());
+        // a pool key that arrived in the environment is used, never written to disk
+        let mut saved = cfg.clone();
+        if key_from_env { saved.pool_key = String::new(); }
+        let _ = std::fs::write(&cli.config, serde_json::to_string_pretty(&saved).unwrap());
         if cli.save_config {
             println!("wrote {}", cli.config);
             return;
@@ -172,8 +177,8 @@ fn run(cfg: Config) -> Result<(), String> {
     let accepted = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     for i in 0..cfg.threads {
-        let (job, hashes, found, accepted, host, pct) = (job.clone(), hashes.clone(), found.clone(), accepted.clone(), host.clone(), cfg.cpu_percent);
-        std::thread::spawn(move || worker(i as u64, job, hashes, found, accepted, host, pct));
+        let (job, hashes, found, accepted, host, pct, address) = (job.clone(), hashes.clone(), found.clone(), accepted.clone(), host.clone(), cfg.cpu_percent, cfg.address.clone());
+        std::thread::spawn(move || worker(i as u64, job, hashes, found, accepted, host, pct, address));
     }
     let mut gen = 0u64;
     let mut seed = [0u8; 32];
@@ -237,9 +242,12 @@ fn run(cfg: Config) -> Result<(), String> {
                 *job.write().unwrap() = None;
             }
         }
+        if let Some(next) = job.read().unwrap().as_ref().map(|j| j.height) {
+            recheck(&host, next, &accepted);
+        }
         if last_print.elapsed().as_secs() >= cfg.print_time {
             let h = hashes.load(Ordering::Relaxed);
-            log(&format!("speed {:.0} H/s   found {}   accepted {}", (h - last_h) as f64 / last_print.elapsed().as_secs_f64(), found.load(Ordering::Relaxed), accepted.load(Ordering::Relaxed)));
+            log(&format!("speed {:.0} H/s   found {}   accepted {}   lost {}   earned {} VEY", (h - last_h) as f64 / last_print.elapsed().as_secs_f64(), found.load(Ordering::Relaxed), accepted.load(Ordering::Relaxed), LOST.load(Ordering::Relaxed), vey(EARNED.load(Ordering::Relaxed))));
             last_h = h;
             last_print = Instant::now();
         }
@@ -252,7 +260,88 @@ fn run(cfg: Config) -> Result<(), String> {
 
 static SOLVED: AtomicU64 = AtomicU64::new(0);
 
-fn worker(idx: u64, job: Arc<RwLock<Option<Arc<Job>>>>, hashes: Arc<AtomicU64>, found: Arc<AtomicU64>, accepted: Arc<AtomicU64>, host: String, pct: u64) {
+/// A solved block pays only while it is part of the chain: two miners can solve the same height at
+/// nearly the same moment and only one of the two blocks stays. `accepted` counts the blocks that are
+/// in the chain, LOST the ones that are not, EARNED the reward of the accepted ones (base units).
+static LOST: AtomicU64 = AtomicU64::new(0);
+static EARNED: AtomicU64 = AtomicU64::new(0);
+static SENT: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
+/// Look a sent block up again when this many blocks were built after its height.
+const SETTLE: u64 = 6;
+
+struct Sent {
+    height: u64,
+    id: String,
+    reward: u64,
+    counted: bool,
+}
+
+/// The node's answer to a submitted block: is it on the chain now?
+fn on_chain(result: &str) -> bool {
+    result == "Tip" || result.starts_with("Reorg")
+}
+
+/// Block id and the whole coinbase (reward and fees) of a solved block.
+fn id_and_reward(block: &Value) -> (String, u64) {
+    let Ok(b) = serde_json::from_value::<PowBlock>(block.clone()) else { return (String::new(), 0) };
+    let reward = match b.txs.last() {
+        Some(Tx::Coinbase { outputs, payouts, .. }) => outputs.iter().map(|o| o.amount).sum::<u64>() + payouts.iter().map(|p| p.amount).sum::<u64>(),
+        _ => 0,
+    };
+    (veylon_crypto::hash::to_hex(&b.header.hash()), reward)
+}
+
+fn vey(base: u64) -> String {
+    let s = format!("{}.{:09}", base / 1_000_000_000, base % 1_000_000_000);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn short(a: &str) -> String {
+    format!("{}…{}", a.get(..12).unwrap_or(a), a.get(a.len().saturating_sub(6)..).unwrap_or(""))
+}
+
+/// Count one submitted block and remember it for the later look.
+fn settle(sent: Sent, accepted: &AtomicU64) {
+    if sent.counted {
+        accepted.fetch_add(1, Ordering::Relaxed);
+        EARNED.fetch_add(sent.reward, Ordering::Relaxed);
+    } else {
+        LOST.fetch_add(1, Ordering::Relaxed);
+    }
+    if !sent.id.is_empty() {
+        SENT.lock().unwrap().push(sent);
+    }
+}
+
+/// The chain has moved on: ask which block stayed at the heights we sent a block for, and correct the counts.
+fn recheck(host: &str, next_height: u64, accepted: &AtomicU64) {
+    let due: Vec<Sent> = {
+        let mut all = SENT.lock().unwrap();
+        let (due, keep) = std::mem::take(&mut *all).into_iter().partition(|s| next_height > s.height + SETTLE);
+        *all = keep;
+        due
+    };
+    for s in due {
+        let Ok(b) = get(host, &format!("/api/block/{}", s.height)) else {
+            SENT.lock().unwrap().push(s); // ask again at the next round
+            continue;
+        };
+        let stayed = b["hash"].as_str() == Some(s.id.as_str());
+        if s.counted && !stayed {
+            accepted.fetch_sub(1, Ordering::Relaxed);
+            EARNED.fetch_sub(s.reward, Ordering::Relaxed);
+            LOST.fetch_add(1, Ordering::Relaxed);
+            log(&format!("block at height {} was replaced by another one: it pays nothing", s.height));
+        } else if !s.counted && stayed {
+            accepted.fetch_add(1, Ordering::Relaxed);
+            EARNED.fetch_add(s.reward, Ordering::Relaxed);
+            LOST.fetch_sub(1, Ordering::Relaxed);
+            log(&format!("BLOCK FOUND at height {}: it stayed in the chain after all, {} VEY", s.height, vey(s.reward)));
+        }
+    }
+}
+
+fn worker(idx: u64, job: Arc<RwLock<Option<Arc<Job>>>>, hashes: Arc<AtomicU64>, found: Arc<AtomicU64>, accepted: Arc<AtomicU64>, host: String, pct: u64, address: String) {
     let mut nonce: u64 = (idx << 48) ^ ((std::process::id() as u64) << 32) ^ Instant::now().elapsed().subsec_nanos() as u64;
     let mut done_gen = 0u64;
     loop {
@@ -273,14 +362,27 @@ fn worker(idx: u64, job: Arc<RwLock<Option<Arc<Job>>>>, hashes: Arc<AtomicU64>, 
                     found.fetch_add(1, Ordering::Relaxed);
                     let mut b = j.block.clone();
                     b["header"]["nonce"] = json!(nonce);
+                    let (id, reward) = id_and_reward(&b);
                     let body = serde_json::to_vec(&json!({"block": b})).unwrap();
                     match veylon_net::request(&host, "POST", "/api/mining/submit", Some(&body), Duration::from_secs(30)) {
                         Ok((200, r)) => {
-                            accepted.fetch_add(1, Ordering::Relaxed);
-                            log(&format!("BLOCK FOUND at height {} -> {}", j.height, String::from_utf8_lossy(&r)));
+                            let result = serde_json::from_slice::<Value>(&r).ok().and_then(|v| v["result"].as_str().map(str::to_string)).unwrap_or_default();
+                            let counted = on_chain(&result);
+                            if counted {
+                                log(&format!("BLOCK FOUND at height {}: {} VEY to {}", j.height, vey(reward), short(&address)));
+                            } else {
+                                log(&format!("block at height {} lost: another block was there first, this one pays nothing ({result})", j.height));
+                            }
+                            settle(Sent { height: j.height, id, reward, counted }, &accepted);
                         }
-                        Ok((_, r)) => log(&format!("block at height {} rejected: {}", j.height, String::from_utf8_lossy(&r))),
-                        Err(e) => log(&format!("submit failed: {e}")),
+                        Ok((_, r)) => {
+                            LOST.fetch_add(1, Ordering::Relaxed);
+                            log(&format!("block at height {} rejected: {}", j.height, String::from_utf8_lossy(&r)));
+                        }
+                        Err(e) => {
+                            LOST.fetch_add(1, Ordering::Relaxed);
+                            log(&format!("submit failed: {e}"));
+                        }
                     }
                     done_gen = j.gen; // wait for the next template
                     break;
@@ -501,7 +603,7 @@ fn pool_worker(idx: u64, job: Arc<RwLock<Option<Arc<PoolJob>>>>, hashes: Arc<Ato
 mod tests {
     use super::*;
     use veylon_crypto::keys::{set_addr_net, AddrNet, Address};
-    use veylon_types::{tx_root, Payout, PowHeader, Tx};
+    use veylon_types::{tx_root, Payout, PowHeader};
     use veylon_wallet_core::Wallet;
 
     fn job(pay: &[(&str, u64)], shown: &[(&str, u64)], other_tx: bool) -> Value {
@@ -516,6 +618,23 @@ mod tests {
         json!({"header": header, "header_pre_hex": veylon_crypto::hash::to_hex(&header.pre_hash()), "height": 5,
             "tx_hashes": txs.iter().map(|t| veylon_crypto::hash::to_hex(&t.hash())).collect::<Vec<_>>(), "coinbase": cb,
             "payouts": shown.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn only_a_block_on_the_chain_counts_as_paid() {
+        assert!(on_chain("Tip"));
+        assert!(on_chain("Reorg { depth: 1 }"));
+        for lost in ["Side", "Duplicate", "Orphan", ""] {
+            assert!(!on_chain(lost), "{lost}");
+        }
+        let accepted = AtomicU64::new(0);
+        settle(Sent { height: 1, id: String::new(), reward: 3_360_000_000, counted: true }, &accepted);
+        settle(Sent { height: 2, id: String::new(), reward: 3_360_000_000, counted: false }, &accepted);
+        assert_eq!((accepted.load(Ordering::Relaxed), LOST.load(Ordering::Relaxed), EARNED.load(Ordering::Relaxed)), (1, 1, 3_360_000_000));
+        assert_eq!(vey(3_360_000_000), "3.36");
+        assert_eq!(vey(84_350_000_001), "84.350000001");
+        assert_eq!(vey(7_000_000_000), "7");
+        assert_eq!(vey(0), "0");
     }
 
     #[test]

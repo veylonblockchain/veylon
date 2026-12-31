@@ -27,6 +27,9 @@ pub struct MiningConfig {
     /// payout address (vey1...)
     #[serde(default)]
     pub address: String,
+    /// a person gave that address (--address, or typed on the web page); the program did not fill it in
+    #[serde(default)]
+    pub address_chosen: bool,
     #[serde(default = "one")]
     pub threads: usize,
     /// "cpu" | "gpu" | "both"  (the GPU algorithm is mined by the CPU reference code in this build)
@@ -56,9 +59,19 @@ pub struct MiningConfig {
     pub treasury_yes: Vec<u32>,
 }
 
+/// The address of the key that older versions made by themselves in the node folder, if it is there.
+pub fn own_key_address(node_dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(node_dir.join("wallet.addr")).ok().map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
+}
+
+/// Mainnet rewards never go to that key unless somebody asked for exactly that address.
+pub fn unchosen_own_key(chain_id: &str, mining: &MiningConfig, node_dir: &std::path::Path) -> bool {
+    chain_id.contains("mainnet") && !mining.address_chosen && own_key_address(node_dir).is_some_and(|a| a == mining.address)
+}
+
 impl Default for MiningConfig {
     fn default() -> Self {
-        MiningConfig { enabled: false, address: String::new(), threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![] }
+        MiningConfig { enabled: false, address: String::new(), address_chosen: false, threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![] }
     }
 }
 
@@ -487,9 +500,7 @@ impl PowNode {
         let line = serde_json::to_string(&b).unwrap_or_default();
         let h = b.header.height;
         let bc = if self.disk.is_some() { Some(b.clone()) } else { None };
-        let tip_before = self.chain.tip();
         let r = self.chain.add_block(b, now_ms(), verify_pow)?;
-        let connected = self.chain.height();
         if matches!(r, Added::Tip | Added::Side | Added::Reorg { .. }) {
             if let (Some(d), Some(bc)) = (self.disk.as_mut(), bc.as_ref()) {
                 if let Err(e) = d.append(&mut self.chain, bc) {
@@ -499,17 +510,16 @@ impl PowNode {
                 let _ = writeln!(f, "{line}");
             }
         }
-        // buffered children that this block connected must reach the log too, or a restart loses them
-        if self.chain.tip() != tip_before && connected > h {
-            for x in h + 1..=connected {
-                let Some(child) = self.chain.block_at(x).cloned() else { break };
-                if let Some(d) = self.disk.as_mut() {
-                    if let Err(e) = d.append(&mut self.chain, &child) {
-                        log(&self.cfg.name, &format!("storage: {e}"));
-                    }
-                } else if let Some(f) = self.store.as_mut() {
-                    let _ = writeln!(f, "{}", serde_json::to_string(&child).unwrap_or_default());
+        // Buffered children that this block connected must reach the log too, or a restart loses
+        // them. Also the ones that went to a side branch: a later block can put them on the best
+        // chain, and by then they are only in memory.
+        for child in self.chain.take_adopted() {
+            if let Some(d) = self.disk.as_mut() {
+                if let Err(e) = d.append(&mut self.chain, &child) {
+                    log(&self.cfg.name, &format!("storage: {e}"));
                 }
+            } else if let Some(f) = self.store.as_mut() {
+                let _ = writeln!(f, "{}", serde_json::to_string(&child).unwrap_or_default());
             }
         }
         if let Added::Reorg { depth } = r {
@@ -523,6 +533,34 @@ impl PowNode {
             }
         }
         Ok(r)
+    }
+
+    /// Best-chain blocks an archive node knows by header only: their body never reached its log, so
+    /// a start from the checkpoint cannot give it back. Empty on pruned and light nodes, where old
+    /// bodies are absent by design.
+    pub fn lost_bodies(&self, limit: usize) -> Vec<u64> {
+        if self.disk.is_some() {
+            return vec![];
+        }
+        self.chain.missing_bodies(limit)
+    }
+
+    /// Give such a block its body back and store it. The body is checked against the header this
+    /// node already verified (same hash, same tx_root), so whoever sends it is not trusted.
+    pub fn restore_body(&mut self, b: PowBlock) -> bool {
+        if self.disk.is_some() {
+            return false;
+        }
+        let line = serde_json::to_string(&b).unwrap_or_default();
+        let h = b.header.height;
+        if !self.chain.attach_body(b) {
+            return false;
+        }
+        if let Some(f) = self.store.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+        log(&self.cfg.name, &format!("block {h} was missing from the block log and is restored"));
+        true
     }
 
     pub fn add_share(&mut self, s: Share, verify: bool) -> Result<ShareAdded, String> {
@@ -1037,7 +1075,7 @@ fn pool_sync(node: Shared, net: Arc<Net>) {
             let Some(p) = book else { return };
             p.refresh(chain);
             p.flush();
-            let b = p.bank.as_ref().expect("public book");
+            let Some(b) = p.bank.as_ref() else { return }; // a chain without public pool payouts keeps no shared books
             (b.base_height, b.since)
         };
         let mut older: Vec<String> = vec![];
@@ -1433,6 +1471,31 @@ pub(crate) fn pull(node: &Shared, stats: &Arc<MinerStats>, p: &str, low: u64) ->
     Pulled::Done
 }
 
+/// Fetch the bodies this node lost (see `PowNode::lost_bodies`) from the first peer that has each.
+/// Returns how many are back.
+pub(crate) fn restore_lost(node: &Shared, peers: &[String]) -> usize {
+    let mut lost = node.lock().unwrap().lost_bodies(16);
+    let mut back = 0;
+    for p in peers {
+        // a peer that does not answer is asked only once a round, so it cannot stall the sync loop
+        let mut answering = true;
+        lost.retain(|h| {
+            if !answering {
+                return true;
+            }
+            let Ok((200, body)) = veylon_net::request(p, "GET", &format!("/p2p/pow/blocks?from={h}&limit=1"), None, Duration::from_secs(20)) else {
+                answering = false;
+                return true;
+            };
+            let got = serde_json::from_slice::<Vec<PowBlock>>(&body).ok().and_then(|v| v.into_iter().next());
+            let restored = got.is_some_and(|b| node.lock().unwrap().restore_body(b));
+            back += usize::from(restored);
+            !restored
+        });
+    }
+    back
+}
+
 /// Ask all peers for their status at the same time, so that one slow peer delays nobody.
 fn peer_statuses(peers: &[String]) -> Vec<(String, Value)> {
     std::thread::scope(|s| {
@@ -1442,6 +1505,8 @@ fn peer_statuses(peers: &[String]) -> Vec<(String, Value)> {
 }
 
 fn sync_loop(node: Shared, net: Arc<Net>, stats: Arc<MinerStats>) {
+    // when to ask again for lost bodies that no peer could give
+    let mut ask_lost_at = Instant::now();
     std::thread::spawn(move || loop {
         let peers = net.peer_addrs();
         let (gh, name) = {
@@ -1460,6 +1525,12 @@ fn sync_loop(node: Shared, net: Arc<Net>, stats: Arc<MinerStats>) {
         }
         // heaviest chain first
         answers.sort_by(|a, b| b.0.cmp(&a.0));
+        if Instant::now() >= ask_lost_at {
+            let with_chain: Vec<String> = answers.iter().map(|a| a.2.clone()).collect();
+            if !with_chain.is_empty() && !node.lock().unwrap().lost_bodies(1).is_empty() && restore_lost(&node, &with_chain) == 0 {
+                ask_lost_at = Instant::now() + Duration::from_secs(60);
+            }
+        }
         {
             let n = node.lock().unwrap();
             let h = n.health();
@@ -1836,7 +1907,7 @@ fn metrics(n: &PowNode, stats: &MinerStats, peers: usize) -> String {
     )
 }
 
-fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
     if let Some(r) = t6_api(node, net, req) {
         return r;
     }
@@ -1995,7 +2066,17 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
             let mut blocks = vec![];
             let mut to = tip;
             for h in from..=tip {
-                if let Some(c) = n.chain.block_at(h).and_then(|b| b.compact()) {
+                let Some(b) = n.chain.block_at(h) else {
+                    // pruned and light nodes: wallets already recognise them and move on
+                    if n.disk.is_some() || h == 0 {
+                        continue;
+                    }
+                    // An archive node must never answer with a silent gap: a wallet that misses one
+                    // block builds a wrong coin tree and syncs again for ever. An error sends it to
+                    // another node.
+                    return Response::error(503, &format!("this node is missing block {h}; ask another node"));
+                };
+                if let Some(c) = b.compact() {
                     blocks.push(c);
                     if blocks.len() >= limit {
                         to = h;
@@ -2420,7 +2501,17 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
             Response::json(&json!({"self": net.me(), "node_id": net.node_id, "outbound": o, "inbound": i, "known_addresses": k,
                 "limits": {"outbound": crate::p2p::MAX_OUTBOUND, "inbound": crate::p2p::MAX_INBOUND, "outbound_per_group": crate::p2p::MAX_OUT_PER_GROUP}, "pq_transport": veylon_net::pq::stats(), "peers": peers, "discovery": discovery_status(net), "trust": net.trust.lock().unwrap().view(None), "overload": {"open_connections": veylon_net::limits::stats().0, "refused_connections": veylon_net::limits::stats().1, "rate_limited_requests": veylon_net::limits::stats().2, "waiting_blocks": waiting.0, "waiting_block_bytes": waiting.1}}))
         }
-        ("GET", ["mining"]) => Response::json(&mining_status(&node.lock().unwrap(), stats)),
+        ("GET", ["mining"]) => {
+            let n = node.lock().unwrap();
+            let mut s = mining_status(&n, stats);
+            if is_local(req) {
+                if let Some(dir) = n.cfg_path.as_ref().and_then(|p| p.parent()) {
+                    s["own_key"] = json!(own_key_address(dir));
+                    s["needs_choice"] = json!(Address::decode(&n.cfg.mining.address).is_err() || unchosen_own_key(&n.chain.genesis.chain_id, &n.cfg.mining, dir));
+                }
+            }
+            Response::json(&s)
+        }
         ("POST", ["mining"]) => {
             if !is_local(req) {
                 return Response::error(403, "mining control is only allowed from this computer");
@@ -2433,6 +2524,7 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
                     return Response::error(400, "bad payout address");
                 }
                 n.cfg.mining.address = a.to_string();
+                n.cfg.mining.address_chosen = true;
             }
             // QIP-0029: which treasury proposals the blocks mined here approve
             if let Some(list) = v["treasury_yes"].as_array() {
@@ -2462,17 +2554,9 @@ fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) ->
                 }
             }
             if let Some(e) = v["enabled"].as_bool() {
-                // default payout: the wallet created by `veylon-node init` in this node folder
-                if e && Address::decode(&n.cfg.mining.address).is_err() {
-                    if let Some(dir) = n.cfg_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-                        if let Ok(a) = std::fs::read_to_string(dir.join("wallet.addr")) {
-                            if Address::decode(a.trim()).is_ok() {
-                                n.cfg.mining.address = a.trim().to_string();
-                            }
-                        }
-                    }
-                }
-                if e && Address::decode(&n.cfg.mining.address).is_err() {
+                // the payout is always the user's own choice: nothing is filled in for them
+                let unchosen = n.cfg_path.as_ref().and_then(|p| p.parent()).is_some_and(|dir| unchosen_own_key(&n.chain.genesis.chain_id, &n.cfg.mining, dir));
+                if e && (Address::decode(&n.cfg.mining.address).is_err() || unchosen) {
                     return Response::error(400, "set a payout address first");
                 }
                 n.cfg.mining.enabled = e;
@@ -2970,7 +3054,15 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
         cfg.scan_confirmations = 1;
     }
     if crate::faucet::faucet_enabled(&chain_id) || crate::l2seq::enabled(&chain_id) {
-        crate::faucet::set_key_file(cfg.genesis.parent().unwrap_or(std::path::Path::new(".")).join("wallet.key"));
+        match crate::pow_cli::test_chain_key(cfg.genesis.parent().unwrap_or(std::path::Path::new("."))) {
+            Ok(key) => crate::faucet::set_key_file(key),
+            Err(e) => log(&cfg.name, &format!("test faucet key: {e}")),
+        }
+    }
+    // a key made by an older version never receives real coins until the user asks for it
+    if cfg.mining.enabled && unchosen_own_key(&chain_id, &cfg.mining, cfg.genesis.parent().unwrap_or(std::path::Path::new("."))) {
+        cfg.mining.enabled = false;
+        log(&cfg.name, "mining is OFF until you choose where the rewards go: veylon-node mine --address <your address>. This folder holds a key that an older version made by itself; to keep mining to it, give the address written in wallet.addr.");
     }
     let consent = crate::door::prepare(&mut cfg, cfg_path.as_deref());
     let door_path = cfg_path.clone();

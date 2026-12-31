@@ -172,6 +172,25 @@ pub fn default_dir(network: &str) -> PathBuf {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The key a test chain uses to mine and to pay its faucet (test coins have no value). A folder made
+/// by an older version keeps its wallet.key; otherwise faucet.key is made here.
+pub fn test_chain_key(dir: &std::path::Path) -> Result<PathBuf, String> {
+    let old = dir.join("wallet.key");
+    if old.exists() {
+        return Ok(old);
+    }
+    let path = dir.join("faucet.key");
+    if !path.exists() {
+        std::fs::write(&path, to_hex(&random32())).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(path)
+}
+
 /// The node's permanent address; its identity key is created on first use and never changes.
 pub fn permanent_address(data_dir: &std::path::Path) -> Result<String, String> {
     let path = data_dir.join("node_identity.key");
@@ -185,7 +204,7 @@ pub fn permanent_address(data_dir: &std::path::Path) -> Result<String, String> {
     Ok(crate::seeds::node_link(&crate::seeds::node_address_id(&pk), None))
 }
 
-pub fn init(network: &str, dir: Option<PathBuf>, name: Option<String>, genesis: Option<PathBuf>, genesis_url: Option<String>, bootnodes: Vec<String>, seed_urls: Vec<String>, rpc: String, public_url: Option<String>, web_root: Option<PathBuf>, force: bool) -> Result<(), String> {
+pub fn init(network: &str, dir: Option<PathBuf>, name: Option<String>, genesis: Option<PathBuf>, genesis_url: Option<String>, bootnodes: Vec<String>, seed_urls: Vec<String>, rpc: String, public_url: Option<String>, web_root: Option<PathBuf>, force: bool, make_wallet: bool) -> Result<(), String> {
     let dir = dir.unwrap_or_else(|| default_dir(network));
     let cfg_path = dir.join("node.toml");
     if cfg_path.exists() && !force {
@@ -216,9 +235,9 @@ pub fn init(network: &str, dir: Option<PathBuf>, name: Option<String>, genesis: 
     let g: veylon_types::Genesis = serde_json::from_slice(&gbytes).map_err(|e| format!("genesis: {e}"))?;
     veylon_chain::PowChain::new(g.clone())?;
     std::fs::write(dir.join("genesis.json"), &gbytes).map_err(|e| e.to_string())?;
-    // wallet key for mining payouts (never leaves this computer)
+    // A wallet is made only when somebody asks for one (--make-wallet). An existing key is never touched.
     let key = dir.join("wallet.key");
-    if !key.exists() {
+    if make_wallet && !key.exists() {
         let seed = random32();
         std::fs::write(&key, to_hex(&seed)).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -290,9 +309,14 @@ pub fn init(network: &str, dir: Option<PathBuf>, name: Option<String>, genesis: 
     println!("Veylon node folder ready: {}", dir.display());
     println!("  node address  : {} (permanent, safe to share)", permanent_address(&dir.join("data"))?);
     println!("  network       : {} (genesis {})", g.chain_id, &to_hex(&g.hash())[..16]);
-    println!("  your address  : {}", std::fs::read_to_string(dir.join("wallet.addr")).unwrap_or_default().trim());
-    println!("  wallet key    : {} (KEEP SECRET, back it up)", key.display());
-    println!("next: veylon-node start --dir {0}    (full node)\n      veylon-node mine --dir {0}     (full node + mining to your address)", dir.display());
+    match std::fs::read_to_string(dir.join("wallet.addr")) {
+        Ok(a) => {
+            println!("  your address  : {}", a.trim());
+            println!("  wallet key    : {} (KEEP SECRET, back it up)", key.display());
+        }
+        Err(_) => println!("  wallet        : none. Nothing creates one for you: make or restore yours with veylon-wallet."),
+    }
+    println!("next: veylon-node start --dir {0}    (full node)\n      veylon-node mine --dir {0} --address vey1...     (full node + mining to your address)", dir.display());
     Ok(())
 }
 
@@ -452,5 +476,46 @@ mod mainnet_safety_tests {
         assert!(!launch_time_allowed(0));
         assert!(!launch_time_allowed(1_796_799_600_000), "obsolete 2026-12-09 genesis must be refused");
         assert!(launch_time_allowed(MAINNET_MIN_LAUNCH_MS));
+    }
+}
+
+#[cfg(test)]
+mod own_wallet_tests {
+    use super::*;
+    use crate::pownode::{own_key_address, unchosen_own_key};
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vey-own-{tag}-{}", to_hex(&random32())[..8].to_string()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn mainnet_never_pays_a_key_nobody_chose() {
+        let d = tmp("auto");
+        std::fs::write(d.join("wallet.addr"), "vey1auto\n").unwrap();
+        let mut m = MiningConfig { address: "vey1auto".into(), ..Default::default() };
+        assert!(unchosen_own_key("veylon-mainnet", &m, &d), "filled in by an older version");
+        assert!(!unchosen_own_key("veylon-testnet-v3", &m, &d), "test coins have no value");
+        m.address_chosen = true;
+        assert!(!unchosen_own_key("veylon-mainnet", &m, &d), "the user asked for it");
+        m.address_chosen = false;
+        m.address = "vey1mine".into();
+        assert!(!unchosen_own_key("veylon-mainnet", &m, &d), "the user's own address");
+        std::fs::remove_file(d.join("wallet.addr")).unwrap();
+        assert_eq!(own_key_address(&d), None);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_test_chain_keeps_its_old_key_or_makes_a_faucet_key() {
+        let d = tmp("faucet");
+        let new = test_chain_key(&d).unwrap();
+        assert!(new.ends_with("faucet.key"));
+        assert_eq!(test_chain_key(&d).unwrap(), new, "made once");
+        assert!(!d.join("wallet.key").exists(), "no wallet appears by itself");
+        std::fs::write(d.join("wallet.key"), "11".repeat(32)).unwrap();
+        assert!(test_chain_key(&d).unwrap().ends_with("wallet.key"), "an older folder keeps paying from its key");
+        std::fs::remove_dir_all(&d).ok();
     }
 }

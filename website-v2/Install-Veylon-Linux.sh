@@ -110,7 +110,6 @@ if [ ! -f "\$DATA/node.toml" ]; then
   echo "[veylon] First run: preparing the mainnet node folder \$DATA"
   mkdir -p "\$(dirname "\$DATA")"
   "\$NODE" init --network mainnet --yes --dir "\$DATA" --web-root "\$APP/web" || exit 1
-  chmod 600 "\$DATA/wallet.key" 2>/dev/null || true
 fi
 up() { "\$NODE" status --rpc "\$RPC" >/dev/null 2>&1; }
 case "\$CMD" in
@@ -182,8 +181,7 @@ if [ ! -f "$DATA/node.toml" ]; then
   mkdir -p "$(dirname "$DATA")"
   "$APP/bin/veylon-node" init --network mainnet --yes --dir "$DATA" --web-root "$APP/web" > "$APP/init.log" 2>&1 \
     || { cat "$APP/init.log" >&2; die "mainnet node setup failed"; }
-  chmod 600 "$DATA/wallet.key" 2>/dev/null || true
-  say "Mainnet node folder ready: $DATA (wallet.key there is SECRET: back it up)"
+  say "Mainnet node folder ready: $DATA (no wallet is made for you; create or restore yours in Veylon Wallet)"
 else
   say "Existing mainnet node folder kept: $DATA"
 fi

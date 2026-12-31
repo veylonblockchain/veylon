@@ -240,7 +240,7 @@ pub fn spawn(node: Shared, net: Arc<Net>, peer: String, their_height: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pownode::{p2p_handler, pull, MinerStats, PowConfig, PowNode, Pulled};
+    use crate::pownode::{api, p2p_handler, pull, restore_lost, MinerStats, PowConfig, PowNode, Pulled};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use veylon_chain::{pow_genesis, solve};
@@ -515,5 +515,107 @@ mod tests {
                 post_json::<Value>(&url, "/p2p/pow/block", &serde_json::json!({"from": "", "block": block})).unwrap();
             }
         }
+    }
+
+    // ------------------------------------------------------------ a block lost from the log
+
+    /// `/api/scan` of `node`, called the way a wallet calls it.
+    fn scan(node: &Shared, from: u64) -> veylon_net::Response {
+        let genesis = to_hex(&node.lock().unwrap().chain.genesis_hash);
+        let net = Net::new("http://127.0.0.1:1".into(), "t".into(), genesis, vec![], [7; 32]);
+        let query = [("from".to_string(), from.to_string()), ("limit".to_string(), "1000".to_string())].into_iter().collect();
+        let req = veylon_net::Request { method: "GET".into(), path: "/api/scan".into(), query, headers: Default::default(), body: vec![], peer: "127.0.0.1:1".parse().unwrap(), conn_id: None };
+        api(node, &net, &Arc::new(MinerStats::default()), &req)
+    }
+
+    /// The first sync of a new wallet from `node`: Ok(true) if its coin tree ends equal to the
+    /// chain's, Ok(false) if not (such a wallet starts over, again and again), Err(HTTP status).
+    fn wallet_sync(node: &Shared) -> Result<bool, u16> {
+        #[derive(serde::Deserialize)]
+        struct Page {
+            to: u64,
+            tip: u64,
+            blocks: Vec<veylon_types::CompactBlock>,
+        }
+        let mut w = Wallet::generate();
+        w.ingest_genesis(&node.lock().unwrap().chain.genesis).unwrap();
+        loop {
+            let r = scan(node, w.data.synced_height + 1);
+            if r.status != 200 {
+                return Err(r.status);
+            }
+            let p: Page = serde_json::from_slice(&r.body).unwrap();
+            w.ingest_compact(p.to, &p.blocks).unwrap();
+            if p.to >= p.tip {
+                break;
+            }
+        }
+        Ok(node.lock().unwrap().chain.state.anchors.back() == Some(&w.data.tree.root()))
+    }
+
+    /// Start the node in `name` again; its wallets see the newest block at once.
+    fn restart(w: &World, name: &str) -> Shared {
+        let n = w.node(name);
+        n.lock().unwrap().cfg.scan_confirmations = 0;
+        n
+    }
+
+    /// The fault seen live: a block that arrived before its parent joined a side branch, the side
+    /// branch then became the chain, and that one block never reached the block log. A start from
+    /// the checkpoint then knew only its header, and wallets of that node synced for ever.
+    #[test]
+    fn a_side_block_that_arrived_before_its_parent_is_still_there_after_a_restart() {
+        let w = World::new("lost");
+        let (main, fork, n) = (w.node("main"), w.node("fork"), w.node("n"));
+        let shared = mine(&main, 298);
+        give(&fork, &shared);
+        give(&n, &shared);
+        let x = mine(&main, 2); // 299x, 300x
+        let f = mine(&fork, 3); // 299f, 300f, 301f
+        give(&n, &x);
+        give(&n, &f[1..2]); // 300f before its parent: kept aside
+        give(&n, &f[..1]); // 299f: both join beside the chain
+        give(&n, &f[2..]); // 301f: that branch wins
+        assert_eq!(head(&n), head(&fork));
+        let more = mine(&fork, 340); // far enough for the checkpoint to cover block 300
+        give(&n, &more);
+        let before = head(&n);
+        drop(n);
+        let n = restart(&w, "n");
+        assert_eq!(head(&n), before);
+        let missing: Vec<u64> = {
+            let g = n.lock().unwrap();
+            (1..=g.chain.height()).filter(|&h| g.chain.block_at(h).is_none()).collect()
+        };
+        let wrong = (0..5).filter(|_| wallet_sync(&n) != Ok(true)).count();
+        println!("LOST-BLOCK height {} | blocks missing after restart: {} {:?} | wallet syncs that end wrong: {wrong} of 5", before.0, missing.len(), missing);
+        assert!(missing.is_empty() && wrong == 0);
+    }
+
+    /// The hole an earlier version already left in a log: the node answers with an error instead of
+    /// a gap, takes the block back from a peer and keeps it.
+    #[test]
+    fn a_block_missing_from_the_log_is_fetched_from_a_peer() {
+        let w = World::new("heal");
+        let (n, peer) = (w.node("n"), w.node("peer"));
+        let chain = mine(&n, 640);
+        give(&peer, &chain);
+        drop(n);
+        let path = w.dir.join("n").join("pow-blocks.jsonl");
+        let kept: String = std::fs::read_to_string(&path).unwrap().lines().filter(|l| serde_json::from_str::<PowBlock>(l).unwrap().header.height != 300).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, kept).unwrap();
+        let n = restart(&w, "n");
+        assert_eq!(n.lock().unwrap().lost_bodies(16), vec![300]);
+        assert_eq!(wallet_sync(&n), Err(503)); // an error, never a quiet gap
+        let url = listen(&peer, false);
+        let t = Instant::now();
+        assert_eq!(restore_lost(&n, &[url]), 1);
+        println!("HEAL block 300 back from a peer in {:.2?}", t.elapsed());
+        assert!(n.lock().unwrap().lost_bodies(16).is_empty());
+        let right = (0..5).filter(|_| wallet_sync(&n) == Ok(true)).count();
+        println!("HEAL wallet syncs that end right afterwards: {right} of 5");
+        assert_eq!(right, 5);
+        drop(n);
+        assert!(restart(&w, "n").lock().unwrap().lost_bodies(16).is_empty(), "the restored block is in the log");
     }
 }

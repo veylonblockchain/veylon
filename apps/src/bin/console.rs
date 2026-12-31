@@ -127,7 +127,10 @@ fn status_line(env: &Env) {
         if m.building_dataset {
             warn(format!("{time}  [MINER]    preparing mining memory..."));
         } else {
-            say(Color::Magenta, format!("{time}  [MINER]    {:.0} H/s  ·  blocks found {}", m.hashrate, m.found));
+            say(Color::Magenta, format!("{time}  [MINER]    {:.0} H/s  ·  blocks in the chain {}  ·  lost {}  ·  earned {:.2} VEY", m.hashrate, m.accepted, m.lost, m.earned));
+        }
+        if let Some(a) = miner_pays(env) {
+            println!("          rewards go to {}...{}", a.get(..16).unwrap_or(&a), a.get(a.len().saturating_sub(6)..).unwrap_or(""));
         }
         if let Some(r) = m.rejected {
             bad(format!("          {r}"));
@@ -135,8 +138,44 @@ fn status_line(env: &Env) {
     }
 }
 
+const CHOOSE: &str = "Mining waits: choose where the rewards go. Use 'wallet new', 'wallet restore' or 'address vey1...'.";
+
+/// The miner keeps the address it was started with: start it again after a change.
+fn repay(env: &Env) {
+    let s = env.load_settings();
+    if running_pid(env, "miner").is_some() && miner_outdated(env, &s) {
+        stop(env, "miner");
+        match start_miner(env, &s) {
+            Ok(()) => ok("miner restarted with the new address"),
+            Err(e) => bad(e),
+        }
+    }
+}
+
+/// The wallet made or restored here is opened from now on, and mining pays to it unless
+/// another address was typed.
+fn use_wallet(env: &Env, file: &std::path::Path, password: &str) {
+    let Ok(address) = wallet_address(env, file, password) else { return };
+    let mut s = env.load_settings();
+    let moved = adopt_wallet(env, &mut s, &file.to_string_lossy(), &address);
+    env.save_settings(&s);
+    if moved {
+        info("Mining rewards now go to this wallet.");
+    } else if payout_address(env, &s).as_deref() != Some(address.as_str()) {
+        warn("Mining rewards still go to the address you gave before. To change it: address <your address>");
+    }
+    repay(env);
+}
+
 /// Start the miner after the node has caught up.
 fn mine_when_synced(env: &Env, s: &Settings) -> Result<(), String> {
+    // Nothing chosen: the node still runs, the miner does not.
+    if payout_address(env, s).is_none() {
+        if s.pool.trim().is_empty() && s.storage != Storage::Light {
+            start_node_with(env, s)?;
+        }
+        return Err(CHOOSE.into());
+    }
     if s.pool.trim().is_empty() {
         if s.storage == Storage::Light {
             return Err("A light node cannot mine. Use 'storage pruned' or a pool.".into());
@@ -159,9 +198,14 @@ fn mine_when_synced(env: &Env, s: &Settings) -> Result<(), String> {
     start_miner(env, s)
 }
 
-fn run_forever(env: &Env, s: &Settings, mine: bool) {
+fn run_forever(env: &Env, mine: bool) {
     info("Running. Press Ctrl+C to leave; the node and miner keep running. Use 'stop' to end them.");
     loop {
+        // read again every time: the address may be chosen while this runs
+        let s = &env.load_settings();
+        if mine && running_pid(env, "miner").is_some() && miner_outdated(env, s) {
+            stop(env, "miner");
+        }
         if veylon_desktop::update_running() {
             std::thread::sleep(Duration::from_secs(5));
             continue;
@@ -210,13 +254,36 @@ fn wallet_cmd(env: &Env, args: &[String]) {
             }
             warn("Write down the recovery key shown below. It is shown only once.");
             let made = wallet(env, &file, &p, &["new", "--show-seed"]);
-            let mut s = env.load_settings();
-            if made.is_ok() && s.address.trim().is_empty() {
-                if let Ok(a) = wallet_address(env, &file, &p) {
-                    s.address = a;
-                    env.save_settings(&s);
-                    info("Mining rewards now go to this wallet (restart mining if it is running).");
-                }
+            if made.is_ok() {
+                use_wallet(env, &file, &p);
+            }
+            made
+        }
+        "restore" => {
+            let dir = env.folder();
+            let _ = std::fs::create_dir_all(&dir);
+            // never write over a wallet that is already there
+            let file = ["wallet.json".to_string(), "restored-wallet.json".to_string()]
+                .into_iter()
+                .chain((2..).map(|n| format!("restored-wallet-{n}.json")))
+                .map(|n| dir.join(n))
+                .find(|p| !p.exists())
+                .expect("a free file name");
+            let seed = ask_secret("Recovery key (64 characters): ").trim().to_string();
+            if seed.len() < 64 {
+                return bad("That is not a whole recovery key.");
+            }
+            let p = ask_secret("New password (at least 8 characters): ");
+            if p != ask_secret("Repeat password: ") || p.len() < 8 {
+                return bad("Passwords differ or are too short.");
+            }
+            let tmp = secret_file(env, "seed");
+            let _ = std::fs::write(&tmp, &seed);
+            let made = wallet(env, &file, &p, &["import", "--seed-file", &tmp.to_string_lossy()]);
+            let _ = std::fs::remove_file(&tmp);
+            if made.is_ok() {
+                info(format!("Restored to {}", file.display()));
+                use_wallet(env, &file, &p);
             }
             made
         }
@@ -257,7 +324,7 @@ fn wallet_cmd(env: &Env, args: &[String]) {
             let p = if what == "help" || what == "status" { String::new() } else { wallet_password(&file) };
             wallet(env, &file, &p, &a)
         }
-        _ => Err("wallet commands: new, address, balance, send, handle, handle-claim, handle-show (more on the test network)".into()),
+        _ => Err("wallet commands: new, restore, address, balance, send, handle, handle-claim, handle-show (more on the test network)".into()),
     };
     match r {
         Ok(t) => ok(t),
@@ -410,10 +477,10 @@ fn help() {
     println!("  peer list                 public nodes that answer right now");
     println!("  peer invite               show a link others can use to join");
     println!("  storage pruned|light|full how much blockchain to keep");
-    println!("  address <vey1...|vey1@name>  payout address for mining");
+    println!("  address [vey1...|vey1@name|old-key]  where mining rewards go");
     println!("  threads <n>               mining threads");
     println!("  pool status               is the pool live, workers, blocks, what you are owed\n  pool <url|off> [key]      pool mining (key only for a private pool; weak machines: also set memory light)");
-    println!("  wallet new|address|balance|send <to> <amount>|handle|handle-claim");
+    println!("  wallet new|restore|address|balance|send <to> <amount>|handle|handle-claim");
     println!("  network mainnet|testnet   change network (stops node and miner first)");
     println!("  --testnet <command>       run one command on the test network");
     println!("  wallet <any command>      test network only: tokens, names, HTLC, EVM... ('wallet help')");
@@ -494,14 +561,14 @@ fn command(env: &Env, args: &[String]) -> bool {
             show_whats_new(env, &mut s);
             ask_gate_if_needed(&mut s, env);
             veylon_desktop::spawn_watch(env);
-            run_forever(env, &s, false)
+            run_forever(env, false)
         }
         ["run", "--mine"] => {
             auto_update(env, &s);
             show_whats_new(env, &mut s);
             ask_gate_if_needed(&mut s, env);
             veylon_desktop::spawn_watch(env);
-            run_forever(env, &s, true)
+            run_forever(env, true)
         }
         ["background"] => {
             auto_update(env, &s);
@@ -534,6 +601,20 @@ fn command(env: &Env, args: &[String]) -> bool {
             env.save_settings(&s);
             ok(format!("storage: {v} (restart the node to apply)"));
         }
+        ["address"] => match payout_address(env, &s) {
+            Some(a) => info(format!("Mining rewards go to {a}")),
+            None => warn(CHOOSE),
+        },
+        ["address", "old-key"] => match env.node_address() {
+            Some(_) => {
+                s.address.clear();
+                s.node_key_ok = true;
+                env.save_settings(&s);
+                warn("Rewards go to the key an older version made by itself (no password). Keep its file.");
+                repay(env);
+            }
+            None => bad("there is no such key on this computer"),
+        },
         ["address", v] => {
             if veylon_desktop::is_name(v) {
                 // a short name is checked on the chain and stored as the full address it pays now
@@ -552,6 +633,7 @@ fn command(env: &Env, args: &[String]) -> bool {
             }
             env.save_settings(&s);
             ok("payout address saved");
+            repay(env);
         }
         ["threads", v] => match v.parse::<u32>() {
             Ok(n) if n >= 1 => {
@@ -638,6 +720,7 @@ fn menu(mut env: Env) {
         info("  1) start node      2) stop node      3) start mining    4) stop mining");
         info("  5) wallet balance  6) my address     7) send VEY        8) new wallet");
         info("  9) settings help   i) install        r) refresh         0) exit");
+        info("  a) restore wallet");
         info(if env.mainnet() { "  t) switch to TEST network" } else { "  t) switch to MAIN network   w) test wallet command" });
         let Some(c) = ask("> ") else { return };
         let cmd: Vec<String> = match c.as_str() {
@@ -649,6 +732,7 @@ fn menu(mut env: Env) {
             "6" => vec!["wallet".into(), "address".into()],
             "7" => vec!["wallet".into(), "send".into(), ask("Recipient (or @file): ").unwrap_or_default(), ask("Amount: ").unwrap_or_default()],
             "8" => vec!["wallet".into(), "new".into()],
+            "a" => vec!["wallet".into(), "restore".into()],
             "9" => vec!["help".into()],
             "i" => vec!["install".into()],
             "t" => {

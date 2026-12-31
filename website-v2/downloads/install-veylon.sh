@@ -69,6 +69,9 @@ if [ "$MINE" = 1 ]; then "$DIR/veylon-console" service --mine; else "$DIR/veylon
 sleep 5
 if systemctl is-active --quiet veylon 2>/dev/null; then
   say "the service 'veylon' is running. Logs: journalctl -u veylon -f   Stop: systemctl disable --now veylon"
+  if [ "$MINE" = 1 ] && ! "$DIR/veylon-console" address 2>/dev/null | grep -q vey1; then
+    say "mining WAITS: no wallet is made for you. Set your wallet address: sudo veylon-console address vey1...  then: sudo systemctl restart veylon"
+  fi
 else
   die "the service did not start. See: journalctl -u veylon -n 50"
 fi

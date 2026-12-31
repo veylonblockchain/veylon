@@ -88,7 +88,8 @@ if [ "$MINE" = 1 ]; then "$DIR/veylon-console" service --mine; else "$DIR/veylon
 sleep 5
 if systemctl is-active --quiet veylon 2>/dev/null; then
   say "the service 'veylon' is running and starts after every reboot. Check: veylon-console status   Logs: journalctl -u veylon -f"
-  say "mining: $([ "$MINE" = 1 ] && echo ON || echo OFF)   (change: sudo veylon-console service [--mine] and sudo systemctl restart veylon)"
+  M=OFF; if [ "$MINE" = 1 ]; then M=ON; [ -n "$ADDR" ] || "$DIR/veylon-console" address 2>/dev/null | grep -q vey1 || M="WAITS for your wallet: sudo veylon-console address vey1... (no wallet is made for you)"; fi
+  say "mining: $M   (change: sudo veylon-console service [--mine] and sudo systemctl restart veylon)"
 else
   die "the service did not start. See: journalctl -u veylon -n 50"
 fi
@@ -140,7 +141,7 @@ try {
   $con = Join-Path $Dst 'veylon-console.exe'
   if ($Addr) { & $con address $Addr; if ($LASTEXITCODE -ne 0) { throw "the mining address was refused: $Addr" } }
   if ($Mine) { & $con service --mine } else { & $con autostart on }
-  Say "installed in $Dst. Shortcuts with the Veylon icon are on the Desktop and in the Start menu. It starts when you sign in. Mining: $(if ($Mine) { 'ON' } else { 'OFF' })"
+  Say "installed in $Dst. Shortcuts with the Veylon icon are on the Desktop and in the Start menu. It starts when you sign in. Mining: $(if (-not $Mine) { 'OFF' } elseif ((& $con address 2>$null | Out-String) -match 'vey1[0-9a-z]{40}') { 'ON' } else { 'WAITS until you create or restore your wallet in the app (no wallet is made for you)' })"
   if (-not $NoStart) {
     if ($Mine) { schtasks.exe /Run /TN Veylon 2>$null | Out-Null } else { Start-Process -WindowStyle Hidden $con -ArgumentList 'background' }
     $app = Join-Path $Dst 'veylon-app.exe'

@@ -134,6 +134,9 @@ pub struct PowChain {
     /// state AFTER each of the last `max_reorg_depth` best-chain blocks
     snaps: VecDeque<(H256, State)>,
     orphans: VecDeque<Orphan>,
+    /// Blocks the last `add_block` connected out of the orphan buffer, parents before children.
+    /// Whoever stores blocks has to store these too (`take_adopted`).
+    adopted: Vec<PowBlock>,
     invalid: HashSet<H256>,
     pub checkpoints: Vec<Checkpoint>,
     pub reorgs: u64,
@@ -186,6 +189,7 @@ impl PowChain {
             state,
             snaps: VecDeque::new(),
             orphans: VecDeque::new(),
+            adopted: vec![],
             invalid: HashSet::new(),
             checkpoints: vec![],
             reorgs: 0,
@@ -221,6 +225,14 @@ impl PowChain {
     }
     pub fn block_at(&self, height: u64) -> Option<&PowBlock> {
         self.best.get(height as usize).filter(|h| !self.bodyless.contains(*h)).and_then(|h| self.entries.get(h)).map(|e| &e.block)
+    }
+    /// Up to `limit` best-chain heights known by header only (no body held), lowest first. On a
+    /// pruned node that is by design; on an archive node it is a hole in its block log.
+    pub fn missing_bodies(&self, limit: usize) -> Vec<u64> {
+        if self.bodyless.is_empty() {
+            return vec![];
+        }
+        (1..=self.height()).filter(|&h| self.bodyless.contains(&self.best[h as usize])).take(limit).collect()
     }
     /// Stored blocks that are not on the best chain (a heavier chain replaced them): the total
     /// count and the newest `limit` of them. Their rewards do not exist on the best chain.
@@ -507,7 +519,20 @@ impl PowChain {
     }
 
     /// Add a block (from a peer, the miner, or local storage with `verify_pow = false`).
+    /// Adding it can also connect blocks that were waiting for it: see `take_adopted`.
     pub fn add_block(&mut self, b: PowBlock, now_ms: u64, verify_pow: bool) -> Result<Added, String> {
+        self.adopted.clear();
+        self.connect(b, now_ms, verify_pow)
+    }
+
+    /// The blocks the last `add_block` took out of the orphan buffer and connected, parents before
+    /// children, on the best chain or beside it. A side block can join the best chain later, so a
+    /// caller that keeps a block log must store every one of them, not only the best-chain ones.
+    pub fn take_adopted(&mut self) -> Vec<PowBlock> {
+        std::mem::take(&mut self.adopted)
+    }
+
+    fn connect(&mut self, b: PowBlock, now_ms: u64, verify_pow: bool) -> Result<Added, String> {
         let h = b.hash();
         if self.known(&h) {
             return Ok(Added::Duplicate);
@@ -554,7 +579,12 @@ impl PowChain {
         // connect orphans waiting for this block
         if res.is_ok() {
             for c in self.take_orphans(&h) {
-                let _ = self.add_block(c, now_ms, verify_pow);
+                let at = self.adopted.len();
+                self.adopted.push(c.clone());
+                if !matches!(self.connect(c, now_ms, verify_pow), Ok(Added::Tip | Added::Side | Added::Reorg { .. })) {
+                    // refused (or already known): it connected nothing, so nothing came after it
+                    self.adopted.truncate(at);
+                }
             }
         }
         res

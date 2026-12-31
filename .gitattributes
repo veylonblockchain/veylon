@@ -5,3 +5,5 @@ SHA256SUMS*.txt -text
 release-manifest.json -text
 *.sh text eol=lf
 website-v2/downloads/*.cmd -text
+# Official X logo: keep the original bytes
+website-v2/assets/x-logo.svg -text

@@ -87,6 +87,7 @@ impl App {
                     let l = self.t("processor threads", "процесорни нишки");
                     ui.add(egui::Slider::new(&mut self.s.threads, 1..=cores()).text(l));
                 });
+                self.rewards_card(ui, true);
             }
         }
         let last = at + 1 == steps.len();
@@ -96,7 +97,8 @@ impl App {
                 self.wizard = Some(steps[at - 1]);
             }
             if last && step == 3 {
-                if button(ui, self.t("Start mining", "Пусни копаене"), true, self.s.storage != Storage::Light) {
+                let ready = self.s.storage != Storage::Light && self.payout_ready();
+                if button(ui, self.t("Start mining", "Пусни копаене"), true, ready) {
                     finish = Some(true);
                 }
                 if button(ui, self.t("Not now", "Не сега"), false, true) {
