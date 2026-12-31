@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Numbers: Veylon Blockchain</title>
+<meta name="description" content="Measured numbers of the Veylon network, with the method and a script to repeat them.">
+<meta name="theme-color" content="#120A2E">
+<link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.44"><link rel="manifest" href="./manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<main class="wrap">
+
+<div class="hero">
+  <h1>Numbers</h1>
+  <p>Every number here was measured, not estimated. The method is next to it, and one script repeats the measurements.</p>
+</div>
+
+<section id="measured">
+  <h2>Measured</h2>
+  <p class="mut small" id="meta">Loading&hellip;</p>
+  <div class="card tscroll"><table id="rows">
+    <tr><th>What</th><th>Value</th><th>How it was measured</th></tr>
+  </table></div>
+</section>
+
+<section id="device">
+  <h2>Private payment on your own phone or computer</h2>
+  <div class="card">
+    <p>This builds a made-up private payment on this device, proves it and checks it, with the same code as the wallet. No coins, no wallet and no keys are used, and nothing is sent anywhere.</p>
+    <p class="row"><button class="btn" id="run" type="button">Measure on this device</button> <button class="btn sec" id="copy" type="button" hidden>Copy result</button></p>
+    <p class="mut small" id="state" role="status"></p>
+    <div class="tscroll"><table id="mine" hidden>
+      <tr><th>Payment</th><th>Prove</th><th>Check</th><th>Proof size</th></tr>
+    </table></div>
+  </div>
+  <p class="mut small">The private payment of today hides amounts and parties from a casual reader, but it is not zero-knowledge yet and has no external audit.</p>
+</section>
+
+<section id="repeat">
+  <h2>Repeat it</h2>
+  <div class="card">
+    <p>From the source code, with a node running on the same computer:</p>
+    <pre><code>python -I scripts/measure-numbers.py --help</code></pre>
+    <p class="mut small">The same file that fills this page: <a href="numbers.json">numbers.json</a>.</p>
+  </div>
+</section>
+
+</main>
+<script src="./assets/site.js?v=3.0.44" data-root="./" data-net="mainnet"></script>
+<script>veyHeader('numbers.html'); veyFooter();</script>
+<script src="./assets/numbers.js?v=3.0.44"></script>
+</body></html>

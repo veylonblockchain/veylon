@@ -345,3 +345,37 @@ fn a_full_table_goes_to_the_longer_clean_record_not_to_who_came_first() {
     // an equal newcomer never pushes a holder out
     assert!(!s.records[&id(&d)].promoted);
 }
+
+#[test]
+fn strangers_cannot_delay_the_trusted() {
+    let pair = |s: String| (s.clone(), s);
+    let trusted: BTreeSet<String> = (0..19).map(|i| format!("t{i}")).collect();
+    // oldest first: a thousand strangers are all ahead of the trusted ones
+    let due: Vec<_> = (0..1000).map(|i| pair(format!("s{i}"))).chain(trusted.iter().cloned().map(pair)).collect();
+    let picked = pick_due(due.clone(), &trusted, &BTreeSet::new());
+    assert_eq!(picked.len(), PROBES_PER_TICK);
+    assert_eq!(picked.iter().filter(|p| trusted.contains(&p.0)).count(), PROBES_PER_TICK - STRANGERS_PER_TICK);
+    // strangers already fill every place they may hold: none more, and the trusted still go
+    let asking: BTreeSet<String> = (0..STRANGERS_IN_FLIGHT).map(|i| format!("s{i}")).collect();
+    let due: Vec<_> = due.into_iter().filter(|p| !asking.contains(&p.0)).collect();
+    let picked = pick_due(due, &trusted, &asking);
+    assert_eq!(picked.len(), 2 * PROBES_PER_TICK - STRANGERS_IN_FLIGHT);
+    assert!(picked.iter().all(|p| trusted.contains(&p.0)));
+    // nobody trusted yet: strangers use the whole tick
+    let due: Vec<_> = (0..100).map(|i| pair(format!("s{i}"))).collect();
+    assert_eq!(pick_due(due, &BTreeSet::new(), &BTreeSet::new()).len(), PROBES_PER_TICK);
+}
+
+#[test]
+fn a_crowd_cannot_keep_trusted_or_chosen_nodes_out_of_gossip() {
+    let names = |p: &str, n: usize| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
+    for _ in 0..50 {
+        let got = gossip_targets([names("t", 30), names("c", 8), names("a", 500)]);
+        assert_eq!(got.len(), GOSSIP_ROUND);
+        assert!(got.iter().filter(|x| x.starts_with('t')).count() >= GOSSIP_ROUND / 2);
+        assert!(got.iter().filter(|x| x.starts_with('c')).count() >= 4);
+        assert_eq!(got.iter().collect::<BTreeSet<_>>().len(), got.len());
+    }
+    // a small network: everybody is asked, each once
+    assert_eq!(gossip_targets([names("t", 3), names("t", 3), names("c", 2)]).len(), 5);
+}

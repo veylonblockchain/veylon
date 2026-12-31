@@ -48,6 +48,8 @@ for base in ("website-v2", "apps"):
             continue
         edit(rel, lambda t: re.sub(r"(\?v=)" + VER, rf"\g<1>{V}", t))
 
+edit("website-v2/assets/numbers.js", lambda t: re.sub(r"(\?v=)" + VER, rf"\g<1>{V}", t))
+
 for rel in ("apps/browser-extension/popup.js", "website-v2/assets/transparency.js"):
     edit(rel, lambda t: re.sub(r'(node_version \|\| ")' + VER + '"', rf'\g<1>{V}"', t))
 

@@ -32,6 +32,11 @@ const MAX_STRANGERS: usize = 128;
 const MAX_WITNESSES: usize = 16;
 const RECENT_STATEMENTS: usize = 4;
 const PROBES_PER_TICK: usize = 16;
+/// Of the `2 * PROBES_PER_TICK` challenges in flight, strangers may hold this many; the rest is for
+/// nodes already trusted.
+const STRANGERS_IN_FLIGHT: usize = 24;
+const STRANGERS_PER_TICK: usize = 4;
+const GOSSIP_ROUND: usize = 16;
 const CLOCK_SKEW_MS: u64 = 300_000;
 
 /// All timing is public and identical for every node. Test networks may divide it by a factor
@@ -1098,6 +1103,39 @@ fn rand_below(n: u64) -> u64 {
     u64::from_le_bytes(random32()[..8].try_into().unwrap()) % n
 }
 
+/// Which of the due nodes to challenge now (`due` is oldest first). Nodes this one already trusts go
+/// first and keep room in flight that strangers cannot take, so no number of strangers can delay them
+/// past their observation window. Strangers still get a few places on every tick.
+fn pick_due(due: Vec<(String, String)>, trusted: &BTreeSet<String>, asking: &BTreeSet<String>) -> Vec<(String, String)> {
+    let (mut first, mut rest): (Vec<_>, Vec<_>) = due.into_iter().partition(|(id, _)| trusted.contains(id));
+    let free = (2 * PROBES_PER_TICK).saturating_sub(asking.len());
+    let strangers = asking.iter().filter(|id| !trusted.contains(*id)).count();
+    let room = STRANGERS_IN_FLIGHT.saturating_sub(strangers).min(rest.len());
+    first.truncate(free.min(PROBES_PER_TICK - room.min(STRANGERS_PER_TICK)));
+    rest.truncate(room.min(PROBES_PER_TICK - first.len()).min(free - first.len()));
+    first.extend(rest);
+    first
+}
+
+/// Whom to ask for news this round, from three lists: nodes already trusted, nodes this one chose to
+/// dial, and all others. Each is picked at random, so a crowd of strangers cannot keep the trusted or
+/// the chosen ones out of the round.
+fn gossip_targets(mut lists: [Vec<String>; 3]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    // the first pass gives each list its share, the second fills what is left
+    for shares in [[GOSSIP_ROUND / 2, GOSSIP_ROUND - 4, GOSSIP_ROUND], [GOSSIP_ROUND; 3]] {
+        for (list, upto) in lists.iter_mut().zip(shares) {
+            while out.len() < upto && !list.is_empty() {
+                let a = list.swap_remove(rand_below(list.len() as u64) as usize);
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+        }
+    }
+    out
+}
+
 enum Probe {
     Answer(Box<Statement>, bool, u64),
     Silent,
@@ -1238,6 +1276,7 @@ pub fn start(net: Arc<Net>, chain: Arc<dyn ChainView>) {
                     todo.entry(p.node_address.clone()).or_insert_with(|| p.addr.clone());
                 }
             }
+            let trusted: BTreeSet<String>;
             {
                 let t = net.trust.lock().unwrap();
                 for (id, r) in &t.records {
@@ -1246,12 +1285,15 @@ pub fn start(net: Arc<Net>, chain: Arc<dyn ChainView>) {
                     }
                 }
                 todo.retain(|id, _| *id != me && !t.is_banned(id));
+                // trusted now, or trusted before and still answering
+                let at = t.now();
+                trusted = t.records.iter().filter(|(_, r)| r.promoted || (r.was_promoted && at.saturating_sub(r.last_ok_ms) <= t.params.max_gap_ms)).map(|(id, _)| id.clone()).collect();
             }
             let now = Instant::now();
             next.retain(|id, _| todo.contains_key(id));
             let mut due: Vec<(String, String)> = todo.into_iter().filter(|(id, _)| !asking.contains(id) && next.get(id).is_none_or(|t| *t <= now)).collect();
             due.sort_by_key(|(id, _)| next.get(id).copied());
-            due.truncate((2 * PROBES_PER_TICK).saturating_sub(asking.len()).min(PROBES_PER_TICK));
+            let due = pick_due(due, &trusted, &asking);
             let (my_height, _, _, _) = chain.snapshot(0);
             let timeout = Duration::from_millis(params.probe_every_ms.clamp(3_000, 8_000));
             for (id, addr) in due {
@@ -1298,12 +1340,15 @@ pub fn start(net: Arc<Net>, chain: Arc<dyn ChainView>) {
 }
 
 fn pull_gossip(net: &Arc<Net>, chain: &dyn ChainView, told: &mut BTreeSet<String>) -> Vec<Event> {
-    let mut targets: BTreeSet<String> = net.peers.lock().unwrap().values().filter(|p| p.up && (p.outbound || p.inbound)).map(|p| p.addr.clone()).collect();
-    targets.extend(net.trust.lock().unwrap().records.values().filter(|r| r.promoted).map(|r| r.addr.clone()));
+    let promoted: Vec<String> = net.trust.lock().unwrap().records.values().filter(|r| r.promoted).map(|r| r.addr.clone()).collect();
+    let (mut chosen, mut others) = (vec![], vec![]);
+    for p in net.peers.lock().unwrap().values().filter(|p| p.up && (p.outbound || p.inbound)) {
+        if p.outbound { chosen.push(p.addr.clone()) } else { others.push(p.addr.clone()) }
+    }
     let mut events = vec![];
     let mut seen_by = vec![];
     let me = net.my_address();
-    for t in targets.into_iter().take(16) {
+    for t in gossip_targets([promoted, chosen, others]) {
         if seeds::test_blocked(&t) {
             continue;
         }

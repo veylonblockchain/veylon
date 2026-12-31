@@ -1,0 +1,71 @@
+{
+ "measured": "2026-12-31",
+ "version": "3.0.44",
+ "machine": "Computer: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz, 6 threads, Windows.",
+ "rows": [
+  {
+   "id": "transfer_bytes",
+   "what": "Transfer between computers",
+   "value": "3,405 bytes",
+   "how": "Binary form between nodes, real ML-DSA-65 key and signature, sender key already known. wire_bench.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  },
+  {
+   "id": "shielded_bytes",
+   "what": "Private payment between computers",
+   "value": "73,088 bytes",
+   "how": "The private payment in mainnet block 48724, binary form. wire_bench.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  },
+  {
+   "id": "prove_ms",
+   "what": "Proving a private payment (computer)",
+   "value": "515 ms",
+   "how": "Mainnet proof system, 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench. Not zero-knowledge yet.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  },
+  {
+   "id": "verify_ms",
+   "what": "Checking a private payment (computer)",
+   "value": "6.6 ms",
+   "how": "Mainnet proof system, 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench. Not zero-knowledge yet.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  },
+  {
+   "id": "proof_bytes",
+   "what": "Proof size",
+   "value": "65,221 bytes",
+   "how": "Mainnet proof system, 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench. Not zero-knowledge yet.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  },
+  {
+   "id": "tps",
+   "what": "Transfers per second",
+   "value": "37",
+   "how": "Test network of 3 nodes on one computer. 3,000 signed transfers sent to one node, all of them counted in the blocks of another: 9 blocks in 82 s (one every 9.2 s), at most 368 in one block. The figure is that block at the 10 s target. Today the size limit of a block message fills it before the 500 transfer rule does.",
+   "date": "2026-12-31",
+   "version": "3.0.44"
+  },
+  {
+   "id": "sync",
+   "what": "A new node syncs from zero",
+   "value": "31 to 41 minutes",
+   "how": "Two runs on a rented 4 processor test machine, not the computer above. Released node program, mainnet, about 121,500 blocks, every block checked. Every known public node and web list was blocked, so the node had to find the network by itself. To repeat: measure-numbers.py sync.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  },
+  {
+   "id": "nodes",
+   "what": "Nodes",
+   "value": "11 connected, 0 not answering",
+   "how": "Different node identities in the peer list of one full node, itself included (/api/peers). Not a count of the whole network.",
+   "date": "2026-12-31",
+   "version": "3.0.43"
+  }
+ ]
+}

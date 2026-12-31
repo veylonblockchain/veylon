@@ -1,0 +1,14 @@
+[package]
+name = "veylon-bench-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Times the shielded proof on the visitor's own phone or computer (public numbers page). Client only."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+veylon-crypto.workspace = true
+veylon-proof.workspace = true
+wasm-bindgen = "=0.2.130"

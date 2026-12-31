@@ -38,7 +38,7 @@ function veySetMode(m, fromUser) {
 }
 // Primary pages (the same seven are the nodes of the home orb); the rest sit under "More".
 const VEY_NAV = [['wallet/', 'Wallet'], ['wallet/#dex', 'DEX'], ['wallet/#launch', 'Launch'], ['wallet/#domains', 'Domains'], ['explorer.html', 'Explorer'], ['pool.html', 'Mine'], ['veilos/', 'VeilOS'], ['download.html', 'Download']];
-const VEY_MORE = [['home.html', 'Home'], ['market.html', 'Market (coming soon)'], ['launchpad.html', 'L2 Launchpad (test arena)'], ['holographic.html', 'Storage'], ['accept.html', 'Accept VEY'], ['tools.html', 'Tools'], ['veilos-guide.html', 'VeilOS guide'], ['technology.html', 'Technology'], ['compare.html', 'Compare'], ['whitepaper.html', 'Whitepaper'], ['forge.html', 'Forge'], ['operators.html', 'Run a node'], ['roadmap.html', 'Roadmap'], ['rwa.html', 'RWA'], ['docs.html', 'Docs'], ['review.html', 'Security']];
+const VEY_MORE = [['home.html', 'Home'], ['market.html', 'Market (coming soon)'], ['launchpad.html', 'L2 Launchpad (test arena)'], ['holographic.html', 'Storage'], ['accept.html', 'Accept VEY'], ['tools.html', 'Tools'], ['veilos-guide.html', 'VeilOS guide'], ['technology.html', 'Technology'], ['compare.html', 'Compare'], ['numbers.html', 'Numbers'], ['whitepaper.html', 'Whitepaper'], ['forge.html', 'Forge'], ['operators.html', 'Run a node'], ['roadmap.html', 'Roadmap'], ['rwa.html', 'RWA'], ['docs.html', 'Docs'], ['review.html', 'Security']];
 function veyHeader(active) {
   const R = VEY.root;
   const sb = document.createElement('div'); sb.className = 'statusbar';

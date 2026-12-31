@@ -4588,8 +4588,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "veylon-bench-wasm"
+version = "3.0.44"
+dependencies = [
+ "veylon-crypto",
+ "veylon-proof",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "veylon-capsule"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "serde",
@@ -4600,7 +4609,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-capsules"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4615,7 +4624,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-chain"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "serde",
@@ -4633,7 +4642,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-consensus"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "veylon-crypto",
  "veylon-types",
@@ -4641,7 +4650,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-crypto"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4658,14 +4667,14 @@ dependencies = [
 
 [[package]]
 name = "veylon-evm"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "revm",
 ]
 
 [[package]]
 name = "veylon-gpu"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "ocl",
@@ -4674,7 +4683,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-l2rollup"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "serde",
@@ -4685,7 +4694,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-lattice-dag"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "serde",
@@ -4693,7 +4702,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-miner"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "clap",
  "hex",
@@ -4708,7 +4717,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-net"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4725,7 +4734,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-node"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "clap",
@@ -4757,7 +4766,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-parallel-evm"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "serde",
@@ -4765,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pool"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "hex",
@@ -4775,7 +4784,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pow"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "argon2",
  "blake3",
@@ -4784,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pq-fold"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "fips204",
@@ -4795,7 +4804,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pq-mesh"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "argon2",
  "blake3",
@@ -4814,7 +4823,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-proof"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "serde",
  "veylon-crypto",
@@ -4826,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-quantum-vaults"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "fips204",
@@ -4837,7 +4846,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-sentinel"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "serde",
@@ -4845,7 +4854,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-state"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "serde",
@@ -4860,7 +4869,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-state-trie"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "serde",
@@ -4869,7 +4878,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-storage"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "hex",
@@ -4880,7 +4889,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-types"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "hex",
@@ -4894,7 +4903,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-vey"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "instant",
@@ -4908,7 +4917,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wallet"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4931,7 +4940,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wallet-core"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "serde",
@@ -4945,7 +4954,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wasm"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "argon2",
  "hex",
@@ -4961,7 +4970,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wasm-miner"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "hex",
  "serde_json",
@@ -4974,7 +4983,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-zk-shielded"
-version = "3.0.43"
+version = "3.0.44"
 dependencies = [
  "blake3",
  "getrandom 0.2.17",

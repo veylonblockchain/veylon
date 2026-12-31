@@ -1459,3 +1459,104 @@ fn a_block_template_never_outgrows_one_peer_message() {
     assert!(!fits_peer_message(usize::MAX, 1));
     assert!(fits_peer_message(0, 1_000));
 }
+
+/// The queue's view must judge every transaction exactly as replaying everything from the tip does,
+/// and a refused one must leave no trace in it.
+#[test]
+fn pending_view_judges_like_a_full_replay() {
+    use veylon_crypto::keys::WalletKeys;
+    const CHAIN: &str = "veylon-devnet-flex"; // public payouts are valid here from the start
+    let mut t = T { c: PowChain::new(pow_genesis(CHAIN, 1_000_000, pp())).unwrap(), now: 1_000_000 };
+    t.c.public_payout = true;
+    let senders = [WalletKeys::from_seed([1; 32]), WalletKeys::from_seed([2; 32])];
+    for i in 0..8 {
+        t.now += 1_000;
+        let algo = if t.c.height().is_multiple_of(2) { Algo::Cpu } else { Algo::Gpu };
+        let b = t.c.template(&[(senders[i % 2].address(), 1)], algo, &[], t.now, 0).unwrap();
+        let b = solve(&t.c.pp, b, 0, 1_000_000).unwrap();
+        assert_eq!(t.c.add_block(b, t.now, true).unwrap(), Added::Tip);
+    }
+    let min_fee = t.c.genesis.params.min_fee;
+    let balance = t.c.state.accounts[&senders[0].account_id()].available;
+    assert!(balance > 1_000 * min_fee, "the test sender needs coins: {balance}");
+
+    // the old way: a fresh copy of the tip, everything that waits, then the new one
+    let replay = |c: &PowChain, waiting: &[Tx], tx: &Tx| {
+        let mut s = c.state.clone();
+        s.height += 1;
+        for w in waiting {
+            s.apply_tx(w, u32::MAX).unwrap();
+        }
+        let r = s.apply_tx(tx, u32::MAX);
+        (r, s)
+    };
+
+    let mut view = t.c.pending_view();
+    let (mut waiting, mut nonces, mut refused): (Vec<Tx>, [u64; 2], usize) = (vec![], [0, 0], 0);
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..400 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let who = (x % 2) as usize;
+        let key = &senders[who].account;
+        let pk = key.public_key().to_vec();
+        let kind = (x >> 8) % 10;
+        let nonce = match kind {
+            0 => nonces[who] + 1,
+            1 => nonces[who].saturating_sub(1),
+            _ => nonces[who],
+        };
+        let amount = if kind == 2 { balance.saturating_mul(10) } else { 1 + (x >> 16) % 5 };
+        let fee = if kind == 3 { min_fee.saturating_sub(1) } else { min_fee + (x >> 24) % 3 };
+        let to = [7u8; 32];
+        let mut sig = key.sign(&transfer_msg(CHAIN, &pk, &to, amount, fee, nonce));
+        if kind == 4 {
+            sig[100] ^= 1;
+        }
+        let tx = Tx::Transfer { from_pk: pk, to, amount, fee, nonce, sig };
+
+        let (old, _) = replay(&t.c, &waiting, &tx);
+        let new = view.push(&tx);
+        assert_eq!(new, old, "kind {kind}");
+        assert_eq!(t.c.check_tx(&tx, &waiting), old, "kind {kind}");
+        match new {
+            Ok(()) => {
+                nonces[who] += 1;
+                waiting.push(tx);
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(waiting.len() > 100 && refused > 50, "{} accepted, {refused} refused", waiting.len());
+
+    let last = waiting.pop().unwrap();
+    let (_, expected) = replay(&t.c, &waiting, &last);
+    assert_eq!(format!("{:?}", view.state.accounts), format!("{:?}", expected.accounts));
+    assert_eq!(view.state.reward_reserve, expected.reward_reserve);
+    assert_eq!(view.state.total_fees, expected.total_fees);
+    assert_eq!(view.state.tree.len(), expected.tree.len());
+}
+
+/// A remembered signature answers only for exactly the same key, message and signature bytes.
+#[test]
+fn signature_cache_answers_only_for_the_same_bytes() {
+    use veylon_crypto::keys::WalletKeys;
+    let t = T::new(pp());
+    let keys = WalletKeys::from_seed([3; 32]);
+    let key = &keys.account;
+    let pk = key.public_key().to_vec();
+    let msg = [5u8; 32];
+    let sig = key.sign(&msg);
+    assert!(t.c.state.sig_ok(&pk, &msg, &sig));
+    assert!(t.c.state.sig_ok(&pk, &msg, &sig), "the remembered answer");
+    let mut bad = sig.clone();
+    bad[100] ^= 1;
+    assert!(!t.c.state.sig_ok(&pk, &msg, &bad));
+    assert!(!t.c.state.sig_ok(&pk, &[6u8; 32], &sig));
+    let other = WalletKeys::from_seed([4; 32]);
+    let other = other.account.public_key().to_vec();
+    assert!(!t.c.state.sig_ok(&other, &msg, &sig));
+    // bytes moved from one field into the next are a different question
+    assert!(!t.c.state.sig_ok(&pk[..pk.len() - 1], &msg, &sig));
+}

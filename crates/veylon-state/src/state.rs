@@ -7,13 +7,19 @@ use veylon_crypto::note::commitment_from_inner;
 use veylon_proof::{ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, Statement, STARK16_ID, STARK_ID};
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Proofs that already verified once. Verification is a pure function of the statement and the proof bytes, so
 /// remembering a success never changes a result; it only avoids doing the same work again. Without it a node
 /// re-verified every waiting proof on each new submission, again for the block template and again on block import.
 const PROOF_CACHE_MAX: usize = 20_000;
 static PROOF_CACHE: std::sync::OnceLock<std::sync::Mutex<(HashSet<H256>, VecDeque<H256>)>> = std::sync::OnceLock::new();
+
+/// The same for signatures: the key covers public key, message and signature, only successes are kept, and
+/// about 5 MB holds more than a full queue of waiting transactions.
+const SIG_CACHE_MAX: usize = 50_000;
+type SigCache = std::sync::Mutex<(HashMap<H256, veylon_crypto::agility::AlgId>, VecDeque<H256>)>;
+static SIG_CACHE: std::sync::OnceLock<SigCache> = std::sync::OnceLock::new();
 
 fn stark_verified(b: &ShieldedBundle) -> bool {
     let st = Statement::from_bundle(b);
@@ -1929,7 +1935,24 @@ impl State {
 
     /// Verify a tagged or legacy-untagged signature under the current algorithm policy.
     pub fn sig_ok(&self, pk: &[u8], msg: &H256, sig: &[u8]) -> bool {
-        veylon_crypto::agility::verify_any(pk, msg, sig, |a| self.alg_allowed(a)).is_some()
+        let key = veylon_crypto::hash::hash("veylon.sigcache.v1", &[pk, msg, sig]);
+        let cache = SIG_CACHE.get_or_init(Default::default);
+        // whether an algorithm is still allowed depends on the state, so that is asked every time
+        if let Some(alg) = cache.lock().ok().and_then(|g| g.0.get(&key).copied()) {
+            return self.alg_allowed(alg);
+        }
+        let Some(alg) = veylon_crypto::agility::verify_any(pk, msg, sig, |a| self.alg_allowed(a)) else { return false };
+        if let Ok(mut g) = cache.lock() {
+            if g.0.insert(key, alg).is_none() {
+                g.1.push_back(key);
+                if g.1.len() > SIG_CACHE_MAX {
+                    if let Some(old) = g.1.pop_front() {
+                        g.0.remove(&old);
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Current account of a name's owner, after key migration.

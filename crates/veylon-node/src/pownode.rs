@@ -6,7 +6,7 @@ use crate::genesis_builder::now_ms;
 use crate::p2p::{handle_hello, start_discovery, Net};
 use veylon_chain::pool::{PoolParams, Share, ShareAdded, ShareChain};
 use veylon_chain::poolledger::Ledger;
-use veylon_chain::{Added, Checkpoint, PowChain};
+use veylon_chain::{Added, Checkpoint, PendingView, PowChain};
 use veylon_crypto::hash::{from_hex32, to_hex, H256};
 use veylon_crypto::keys::Address;
 use veylon_net::{get_json, post_json, Request, Response};
@@ -14,6 +14,7 @@ use veylon_pow::Algo;
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -281,6 +282,37 @@ pub struct MinerStats {
     pub found: Mutex<Vec<Value>>,
 }
 
+/// The tip state with the mempool applied, and the hashes of what is in it.
+struct Queue {
+    view: PendingView,
+    /// in mempool order, so that a rebuild does not have to hash every transaction again
+    order: Vec<H256>,
+    ids: HashSet<H256>,
+}
+
+impl Queue {
+    /// Applies `waiting` to the tip state in order, leaving out `skip`, and says which of them still
+    /// apply. `known` are their hashes, if the previous view had them.
+    fn collect(chain: &PowChain, waiting: &[Tx], known: Option<&[H256]>, skip: Option<usize>) -> (Queue, Vec<bool>) {
+        let known = known.filter(|k| k.len() == waiting.len());
+        let mut q = Queue { view: chain.pending_view(), order: Vec::with_capacity(waiting.len()), ids: HashSet::with_capacity(waiting.len()) };
+        let keep = waiting.iter().enumerate().map(|(i, t)| Some(i) != skip && q.push(t, known.map_or_else(|| t.hash(), |k| k[i])).is_ok()).collect();
+        (q, keep)
+    }
+
+    fn push(&mut self, tx: &Tx, id: H256) -> Result<(), String> {
+        self.view.push(tx)?;
+        self.order.push(id);
+        self.ids.insert(id);
+        Ok(())
+    }
+}
+
+fn retain_flagged(list: &mut Vec<Tx>, keep: Vec<bool>) {
+    let mut keep = keep.into_iter();
+    list.retain(|_| keep.next().unwrap_or(false));
+}
+
 pub struct PowNode {
     pub cfg: PowConfig,
     pub cfg_path: Option<PathBuf>,
@@ -290,6 +322,8 @@ pub struct PowNode {
     /// the public pool's books, kept here when this node serves no public pool itself
     pub pool_book: Option<crate::poolsrv::PoolServer>,
     pub mempool: Vec<Tx>,
+    /// the mempool already applied to the tip state, so a new transaction is judged on its own
+    queue: Option<Queue>,
     /// transactions pushed out of a full mempool by better-paying ones
     pub evicted: u64,
     /// Transparent txs whose nonce is ahead of the account (an earlier tx is still in flight from another
@@ -412,7 +446,7 @@ impl PowNode {
             b.attach_bank(&cfg.data_dir, None);
             b
         });
-        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, pool_book, mempool: vec![], evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
+        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, pool_book, mempool: vec![], queue: None, evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
         let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
         n.guard.configure(&n.cfg.guard, public_chain, Instant::now());
         n.replay()?;
@@ -597,14 +631,33 @@ impl PowNode {
     }
 
     fn prune_mempool(&mut self) {
-        let mut keep = vec![];
-        for tx in std::mem::take(&mut self.mempool) {
-            if self.chain.check_tx(&tx, &keep).is_ok() {
-                keep.push(tx);
-            }
-        }
-        self.mempool = keep;
+        self.rebuild_queue();
         self.promote_future();
+    }
+
+    /// The mempool applied to the current tip, rebuilt if the tip or the list changed underneath.
+    fn queue(&mut self) -> &mut Queue {
+        let fresh = matches!(&self.queue, Some(q) if q.view.tip() == self.chain.tip() && q.order.len() == self.mempool.len());
+        if !fresh {
+            self.rebuild_queue();
+        }
+        self.queue.as_mut().expect("just built")
+    }
+
+    /// The waiting transaction with this hash. The queue knows the hashes, so nothing is hashed again.
+    fn waiting(&self, h: &H256) -> Option<&Tx> {
+        match &self.queue {
+            Some(q) => self.mempool.get(q.order.iter().position(|x| x == h)?),
+            None => self.mempool.iter().find(|t| t.hash() == *h),
+        }
+    }
+
+    /// Applies the mempool to the tip again and drops what no longer applies.
+    fn rebuild_queue(&mut self) {
+        let known = self.queue.take().map(|q| q.order);
+        let (queue, keep) = Queue::collect(&self.chain, &self.mempool, known.as_deref(), None);
+        retain_flagged(&mut self.mempool, keep);
+        self.queue = Some(queue);
     }
 
     /// "bad nonce N (expected M)" with M < N <= M + 64: the tx is valid-looking but early.
@@ -627,7 +680,8 @@ impl PowNode {
                     keep.push(tx);
                     continue;
                 }
-                match self.chain.check_tx(&tx, &self.mempool) {
+                let h = tx.hash();
+                match self.queue().push(&tx, h) {
                     Ok(()) => {
                         self.mempool.push(tx);
                         progressed = true;
@@ -666,7 +720,7 @@ impl PowNode {
     pub fn submit_tx(&mut self, tx: Tx) -> Result<H256, String> {
         self.chain.pp.launch_gate(now_ms()).map_err(|e| format!("transactions refused: {e}"))?;
         let h = tx.hash();
-        if self.mempool.iter().any(|t| t.hash() == h) {
+        if self.queue().ids.contains(&h) {
             return Ok(h);
         }
         if matches!(tx, Tx::Coinbase { .. }) {
@@ -678,28 +732,44 @@ impl PowNode {
             return Err(format!("network busy: fee at least {floor} needed now (waiting: {}, queue priority follows the fee)", self.mempool.len()));
         }
         if self.mempool.len() >= MEMPOOL_MAX {
-            // full: a better-paying transaction takes the place of the cheapest one
-            let cheapest = self.mempool.iter().enumerate().min_by_key(|(_, t)| t.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1)).map(|(i, t)| (i, t.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1)));
-            match cheapest {
-                Some((i, f)) if fee > f => {
-                    self.mempool.remove(i);
-                    self.evicted += 1;
-                }
+            // full: a better-paying transaction takes the place of the cheapest one, and only a
+            // valid one does; a refused one leaves the queue as it was
+            // among equally cheap ones the newest goes: the older ones may carry the nonces after them
+            let cheapest = self.mempool.iter().enumerate().rev().min_by_key(|(_, t)| t.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1)).map(|(i, t)| (i, t.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1)));
+            let i = match cheapest {
+                Some((i, f)) if fee > f => i,
                 _ => return Err("mempool full: raise the fee to pass the queue".into()),
+            };
+            // judged first on the queue as it is: a forged or unpayable one costs almost nothing
+            if let Err(e) = self.queue().push(&tx, h) {
+                return self.hold_if_early(tx, h, e);
             }
-        }
-        if let Err(e) = self.chain.check_tx(&tx, &self.mempool) {
-            if Self::future_gap(&e) && self.future.len() < 1_000 {
-                if !self.future.iter().any(|t| t.hash() == h) {
-                    self.future.push(tx);
-                }
-                return Ok(h);
+            let order = self.queue.take().map(|q| q.order).unwrap_or_default();
+            let (mut queue, keep) = Queue::collect(&self.chain, &self.mempool, order.get(..self.mempool.len()), Some(i));
+            if queue.push(&tx, h).is_err() {
+                // it only applies together with the one it would replace
+                return Err("mempool full: raise the fee to pass the queue".into());
             }
-            return Err(e);
+            retain_flagged(&mut self.mempool, keep);
+            self.queue = Some(queue);
+            self.evicted += 1;
+        } else if let Err(e) = self.queue().push(&tx, h) {
+            return self.hold_if_early(tx, h, e);
         }
         self.mempool.push(tx);
         self.promote_future();
         Ok(h)
+    }
+
+    /// A refused transaction that is only ahead of its turn waits in `future`.
+    fn hold_if_early(&mut self, tx: Tx, h: H256, e: String) -> Result<H256, String> {
+        if Self::future_gap(&e) && self.future.len() < 1_000 {
+            if !self.future.iter().any(|t| t.hash() == h) {
+                self.future.push(tx);
+            }
+            return Ok(h);
+        }
+        Err(e)
     }
 
     pub fn status(&self) -> Value {
@@ -2206,7 +2276,7 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
                 let n = node.lock().unwrap();
                 let cid = n.chain.state.chain_id.clone();
                 let tip = n.chain.height();
-                if n.mempool.iter().any(|t| t.hash() == h) {
+                if n.waiting(&h).is_some() {
                     (cid, tip, false)
                 } else {
                     let mut found = None;
@@ -2229,7 +2299,7 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
         ("GET", ["tx", h]) => {
             let Ok(h) = from_hex32(h) else { return Response::error(400, "bad hash") };
             let n = node.lock().unwrap();
-            if let Some(t) = n.mempool.iter().find(|t| t.hash() == h) {
+            if let Some(t) = n.waiting(&h) {
                 let mut v = crate::rpc::tx_summary_at(t, &n.chain.state.chain_id, n.chain.height() + 1);
                 v["status"] = json!("pending");
                 return Response::json(&v);
@@ -4049,4 +4119,133 @@ fn dex_info(s: &veylon_state::State) -> Value {
         "vey_in_pools": s.dex_locked, "listed_tokens": rows.len(), "pools": rows.iter().filter(|r| !r["pool"].is_null()).count(),
         "tokens": rows,
     })
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use veylon_chain::{pow_genesis, solve};
+    use veylon_crypto::keys::WalletKeys;
+    use veylon_pow::PowParams;
+
+    const CHAIN: &str = "veylon-devnet-flex"; // public payouts are valid from the first block
+
+    fn node(dir: &Path) -> PowNode {
+        let pp = PowParams {
+            target_block_ms: 1_000,
+            lwma_window: 10,
+            initial_difficulty: [2, 2],
+            cpu_mem_kib: 8,
+            cpu_passes: 1,
+            gpu_mem_kib: 8,
+            gpu_passes: 1,
+            emission_divisor: 1_000_000,
+            slow_start_blocks: 0,
+            signal_window: 4,
+            signal_threshold_pct: 75,
+            max_reorg_depth: 100,
+            max_future_ms: 3_600_000,
+            ..PowParams::mainnet_default()
+        };
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let genesis = dir.join("genesis.json");
+        std::fs::write(&genesis, serde_json::to_string(&pow_genesis(CHAIN, now_ms() - 3_000_000, pp)).unwrap()).unwrap();
+        let cfg: PowConfig = serde_json::from_value(json!({"name": "queue", "data_dir": dir.join("data"), "genesis": genesis,
+            "no_default_bootnodes": true, "remote_seed_list": false, "update_check": false}))
+        .unwrap();
+        PowNode::new(cfg, None).unwrap()
+    }
+
+    fn mine(n: &mut PowNode, to: &Address) {
+        let parent_time = n.chain.block_at(n.chain.height()).map(|b| b.header.timestamp_ms).unwrap_or(now_ms() - 3_000_000);
+        let algo = if n.chain.height().is_multiple_of(2) { Algo::Cpu } else { Algo::Gpu };
+        let t = n.chain.template(&[(to.clone(), 1)], algo, &n.mempool, parent_time + 1_000, 0).unwrap();
+        let b = solve(&n.chain.pp, t, 0, 10_000_000).unwrap();
+        n.add_block(b, true).unwrap();
+    }
+
+    fn transfer(from: &WalletKeys, nonce: u64, fee: u64) -> Tx {
+        let pk = from.account.public_key().to_vec();
+        let sig = from.account.sign(&transfer_msg(CHAIN, &pk, &[7; 32], 1, fee, nonce));
+        Tx::Transfer { from_pk: pk, to: [7; 32], amount: 1, fee, nonce, sig }
+    }
+
+    fn hashes(txs: &[Tx]) -> Vec<H256> {
+        txs.iter().map(|t| t.hash()).collect()
+    }
+
+    /// Order, repeats, forgeries, early arrivals, a full queue and a new block.
+    #[test]
+    fn a_long_queue_stays_fast_and_a_refused_transaction_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("qv-queue-{}", std::process::id()));
+        let mut n = node(&dir);
+        let (a, b) = (WalletKeys::from_seed([1; 32]), WalletKeys::from_seed([2; 32]));
+        n.chain.public_payout = true;
+        for i in 0..8 {
+            mine(&mut n, &if i % 2 == 0 { &a } else { &b }.address());
+        }
+        let min = n.chain.genesis.params.min_fee;
+        assert!(n.chain.state.accounts[&a.account_id()].available > 200_000 * min);
+
+        // in order, a repeat, a forgery, one that came before its turn
+        let first = transfer(&a, 0, 10 * min);
+        n.submit_tx(first.clone()).unwrap();
+        n.submit_tx(first.clone()).unwrap();
+        assert_eq!(n.mempool.len(), 1);
+        let mut forged = transfer(&a, 1, 10 * min);
+        if let Tx::Transfer { sig, .. } = &mut forged {
+            sig[100] ^= 1;
+        }
+        assert!(n.submit_tx(forged).is_err());
+        assert_eq!(n.mempool.len(), 1);
+        n.submit_tx(transfer(&a, 2, 10 * min)).unwrap();
+        assert_eq!((n.mempool.len(), n.future.len()), (1, 1));
+        n.submit_tx(transfer(&a, 1, 10 * min)).unwrap();
+        assert_eq!((n.mempool.len(), n.future.len()), (3, 0));
+
+        // fill the queue to the top
+        let rest: Vec<Tx> = (3..MEMPOOL_MAX as u64).map(|i| transfer(&a, i, 10 * min)).collect();
+        let t = Instant::now();
+        for tx in rest {
+            n.submit_tx(tx).unwrap();
+        }
+        let fill = t.elapsed();
+        assert_eq!(n.mempool.len(), MEMPOOL_MAX);
+
+        // full: no better fee, then a better fee with a forged signature - nothing moves
+        let before = hashes(&n.mempool);
+        assert!(n.submit_tx(transfer(&b, 0, 10 * min)).unwrap_err().starts_with("mempool full"));
+        let mut forged = transfer(&b, 0, 20 * min);
+        if let Tx::Transfer { sig, .. } = &mut forged {
+            sig[100] ^= 1;
+        }
+        let t = Instant::now();
+        assert!(n.submit_tx(forged).is_err());
+        let refused = t.elapsed();
+        assert_eq!((hashes(&n.mempool), n.evicted), (before.clone(), 0));
+
+        // a valid better-paying one takes the place of the newest of the cheapest
+        let better = transfer(&b, 0, 20 * min);
+        n.submit_tx(better.clone()).unwrap();
+        let after = hashes(&n.mempool);
+        assert_eq!((after.len(), n.evicted), (MEMPOOL_MAX, 1));
+        assert_eq!(after[..MEMPOOL_MAX - 1], before[..MEMPOOL_MAX - 1]);
+        assert_eq!(after[MEMPOOL_MAX - 1], better.hash());
+
+        // a new block takes some; all that stays still applies, in the same order
+        let t = Instant::now();
+        mine(&mut n, &b.address());
+        let block = t.elapsed();
+        assert!(n.mempool.len() < MEMPOOL_MAX);
+        let q = n.queue.as_ref().unwrap();
+        assert_eq!((q.order.len(), q.ids.len()), (n.mempool.len(), n.mempool.len()));
+        assert_eq!(q.order, hashes(&n.mempool));
+        let last = n.mempool.last().unwrap().hash();
+        assert_eq!(n.waiting(&last).map(|t| t.hash()), Some(last));
+        assert!(n.waiting(&[0; 32]).is_none());
+        assert!(Queue::collect(&n.chain, &n.mempool, None, None).1.iter().all(|k| *k));
+        println!("queue: filled {MEMPOOL_MAX} in {fill:?}, refusal when full {refused:?}, block with prune {block:?}, left {}", n.mempool.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

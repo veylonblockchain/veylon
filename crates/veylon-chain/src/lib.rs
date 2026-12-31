@@ -122,6 +122,32 @@ struct Orphan {
     at_ms: u64,
 }
 
+/// The tip state with the waiting transactions already applied, in order. It lets the queue judge
+/// a new transaction by applying only that one, instead of replaying everything that waits.
+pub struct PendingView {
+    tip: H256,
+    state: State,
+}
+
+impl PendingView {
+    /// The tip this view was built on.
+    pub fn tip(&self) -> H256 {
+        self.tip
+    }
+
+    /// Applies `tx` after everything applied so far. A refused transaction leaves the view as it was.
+    pub fn push(&mut self, tx: &Tx) -> Result<(), String> {
+        // a transfer changes nothing until all of its checks have passed
+        if matches!(tx, Tx::Transfer { .. }) {
+            return self.state.apply_tx(tx, u32::MAX);
+        }
+        let mut next = self.state.clone();
+        next.apply_tx(tx, u32::MAX)?;
+        self.state = next;
+        Ok(())
+    }
+}
+
 pub struct PowChain {
     pub genesis: Genesis,
     pub genesis_hash: H256,
@@ -865,12 +891,18 @@ impl PowChain {
 
     /// Validate a mempool tx against the tip state.
     pub fn check_tx(&self, tx: &Tx, pending: &[Tx]) -> Result<(), String> {
-        let mut s = self.state.clone();
-        s.height += 1;
+        let mut view = self.pending_view();
         for t in pending {
-            let _ = s.apply_tx(t, u32::MAX);
+            let _ = view.push(t);
         }
-        s.apply_tx(tx, u32::MAX)
+        view.push(tx)
+    }
+
+    /// The state the next block starts from, to collect waiting transactions on.
+    pub fn pending_view(&self) -> PendingView {
+        let mut state = self.state.clone();
+        state.height += 1;
+        PendingView { tip: self.tip(), state }
     }
 
     /// Estimated network hashrate per algorithm (hashes/s) from the last `n` blocks.
