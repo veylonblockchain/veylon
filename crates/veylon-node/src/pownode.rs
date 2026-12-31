@@ -1150,6 +1150,23 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
     if req.body.len() > MAX_MSG {
         return Response::error(413, "message too large");
     }
+    // a message in the binary encoding becomes the JSON it was made from; everything below is unchanged
+    let plain;
+    let req = if veylon_net::wire::is_wire(&req.body) {
+        // real messages grow a few times when unpacked: a small one may not expand into the whole limit
+        let cap = MAX_MSG.min((req.body.len() * 16).max(64 << 10));
+        let decoded = veylon_net::wire::decode(&req.body, cap, Some(&net.wire_keys.lock().unwrap()));
+        match decoded {
+            Ok((json, _)) => {
+                plain = Request { body: json, ..req.clone() };
+                &plain
+            }
+            Err(veylon_net::wire::WireError::NeedKey) => return Response::error(409, "need the full sender key"),
+            Err(e) => return Response::error(400, &e.to_string()),
+        }
+    } else {
+        req
+    };
     if let Some(r) = crate::holo::p2p(req) {
         return r;
     }
@@ -1167,7 +1184,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
         ("GET", "/p2p/dialback") => dialback(net, node, req),
         ("GET", "/p2p/pow/status") => {
             let n = node.lock().unwrap();
-            Response::json(&json!({"height": n.chain.height(), "work": n.chain.tip_work().to_string(), "tip": to_hex(&n.chain.tip()),
+            Response::json(&json!({"height": n.chain.height(), "work": n.chain.tip_work().to_string(), "tip": to_hex(&n.chain.tip()), "wire": veylon_net::wire::VERSION,
                 "genesis_hash": to_hex(&n.chain.genesis_hash), "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "pool_height": n.pool.as_ref().map(|p| p.height()), "peers": net.public_peers()}))
         }
         ("GET", "/p2p/pow/blocks") => {
@@ -1421,7 +1438,7 @@ pub(crate) fn pull(node: &Shared, stats: &Arc<MinerStats>, p: &str, low: u64) ->
     let mut failures = 0;
     for _ in 0..2_000 {
         let asked = Instant::now();
-        let got = veylon_net::request(p, "GET", &format!("/p2p/pow/blocks?from={from}&limit={limit}"), None, wait)
+        let got = veylon_net::get_bytes(p, &format!("/p2p/pow/blocks?from={from}&limit={limit}"), wait)
             .and_then(|(st, body)| if st == 200 { serde_json::from_slice::<Vec<PowBlock>>(&body).map_err(|e| e.to_string()) } else { Err(format!("HTTP {st}")) });
         let blocks = match got {
             Ok(b) => {
@@ -1483,7 +1500,7 @@ pub(crate) fn restore_lost(node: &Shared, peers: &[String]) -> usize {
             if !answering {
                 return true;
             }
-            let Ok((200, body)) = veylon_net::request(p, "GET", &format!("/p2p/pow/blocks?from={h}&limit=1"), None, Duration::from_secs(20)) else {
+            let Ok((200, body)) = veylon_net::get_bytes(p, &format!("/p2p/pow/blocks?from={h}&limit=1"), Duration::from_secs(20)) else {
                 answering = false;
                 return true;
             };
@@ -1515,6 +1532,7 @@ fn sync_loop(node: Shared, net: Arc<Net>, stats: Arc<MinerStats>) {
         };
         let mut answers: Vec<(u128, u64, String, Value)> = vec![];
         for (p, s) in peer_statuses(&peers) {
+            net.set_wire(&p, s["wire"].as_u64() == Some(veylon_net::wire::VERSION));
             if s["genesis_hash"].as_str() != Some(gh.as_str()) {
                 continue;
             }
@@ -3401,7 +3419,8 @@ pub fn light_sync_loop(node: Shared, net: Arc<Net>) {
         for p in net.peer_addrs() {
             loop {
                 let from = node.lock().unwrap().chain.height() + 1;
-                let Ok(hs) = get_json::<Vec<veylon_chain::prune::HeaderRec>>(&p, &format!("/p2p/pow/headers?from={from}&limit=500")) else { break };
+                let Ok((200, body)) = veylon_net::get_bytes(&p, &format!("/p2p/pow/headers?from={from}&limit=500"), Duration::from_secs(10)) else { break };
+                let Ok(hs) = serde_json::from_slice::<Vec<veylon_chain::prune::HeaderRec>>(&body) else { break };
                 if hs.is_empty() {
                     break;
                 }
@@ -3519,6 +3538,7 @@ mod status_tests {
 
 /// Serialize JSON and optionally gzip/deflate-compress when the peer advertises `Accept-Encoding`.
 /// Older v2.8.6 peers omit `Accept-Encoding` and automatically receive plain JSON.
+/// With `?wire=1` the same JSON goes in the binary encoding, gzipped only when that still saves 5 %.
 pub fn json_maybe_compressed<T: serde::Serialize>(req: &Request, v: &T) -> Response {
     let raw = serde_json::to_vec(v).unwrap_or_default();
     let ae = req
@@ -3526,6 +3546,23 @@ pub fn json_maybe_compressed<T: serde::Serialize>(req: &Request, v: &T) -> Respo
         .get("accept-encoding")
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if req.q("wire") == Some("1") {
+        if let Some((wire, _)) = veylon_net::wire::encode(&raw, None) {
+            if ae.contains("gzip") {
+                let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                if std::io::Write::write_all(&mut enc, &wire).is_ok() {
+                    if let Ok(gz) = enc.finish() {
+                        if gz.len() * 100 < wire.len() * 95 {
+                            return Response::bytes(200, "application/x-veylon-wire", gz)
+                                .with_header("Content-Encoding", "gzip")
+                                .with_header("Vary", "Accept-Encoding");
+                        }
+                    }
+                }
+            }
+            return Response::bytes(200, "application/x-veylon-wire", wire);
+        }
+    }
     if ae.contains("gzip") {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         if std::io::Write::write_all(&mut enc, &raw).is_ok() {

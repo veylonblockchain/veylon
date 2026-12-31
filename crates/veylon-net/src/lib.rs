@@ -14,6 +14,7 @@ pub mod proxy;
 pub mod punch;
 pub mod side;
 mod tls;
+pub mod wire;
 pub mod ws;
 
 pub const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -418,6 +419,28 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
         b = &b[(i + 4 + n).min(b.len())..];
     }
     out
+}
+
+/// A relay forwards the body as text, so only plain JSON may pass through one.
+pub fn carries_bytes(host: &str) -> bool {
+    !host.starts_with("relay://")
+}
+
+/// `path?wire=1`: ask for (or announce) the binary encoding.
+pub fn wire_path(path: &str) -> String {
+    format!("{path}{}wire=1", if path.contains('?') { '&' } else { '?' })
+}
+
+/// GET that asks for the binary encoding and returns the JSON text either way: a node that does not know
+/// it ignores the question and answers JSON.
+pub fn get_bytes(host: &str, path: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
+    let ask = if carries_bytes(host) { wire_path(path) } else { path.to_string() };
+    let (st, body) = request(host, "GET", &ask, None, timeout)?;
+    if wire::is_wire(&body) {
+        let (json, _) = wire::decode(&body, MAX_RESPONSE, None).map_err(|e| e.to_string())?;
+        return Ok((st, json));
+    }
+    Ok((st, body))
 }
 
 pub fn get_json<T: serde::de::DeserializeOwned>(host: &str, path: &str) -> Result<T, String> {

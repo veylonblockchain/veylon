@@ -34,13 +34,51 @@ struct Frame {
     b: String,
 }
 
+/// A frame as one WebSocket message: text when the body is text (every node reads that), binary
+/// otherwise: header length (u32 LE), header JSON, body. A binary body is only sent to a node that asked
+/// for it or said it reads it (see `wire`).
+fn message(mut f: Frame, body: &[u8]) -> Message {
+    match std::str::from_utf8(body) {
+        Ok(t) => {
+            f.b = t.to_string();
+            Message::text(serde_json::to_string(&f).unwrap_or_default())
+        }
+        Err(_) => {
+            let head = serde_json::to_vec(&f).unwrap_or_default();
+            let mut out = Vec::with_capacity(4 + head.len() + body.len());
+            out.extend_from_slice(&(head.len() as u32).to_le_bytes());
+            out.extend_from_slice(&head);
+            out.extend_from_slice(body);
+            Message::binary(out)
+        }
+    }
+}
+
+/// The frame and body of a received message.
+fn unpack(m: &Message) -> Option<(Frame, Vec<u8>)> {
+    match m {
+        Message::Text(t) => {
+            let mut f: Frame = serde_json::from_str(t.as_str()).ok()?;
+            let body = std::mem::take(&mut f.b).into_bytes();
+            Some((f, body))
+        }
+        Message::Binary(b) => {
+            let n = u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize;
+            let head = b.get(4..4usize.checked_add(n)?)?;
+            let f: Frame = serde_json::from_slice(head).ok()?;
+            Some((f, b[4 + n..].to_vec()))
+        }
+        _ => None,
+    }
+}
+
 /// Request id -> channel waiting for the (status, body) reply.
 type PendingReplies = HashMap<u64, Sender<(u16, Vec<u8>)>>;
 
 pub struct Conn {
     pub id: u64,
     pub remote: String,
-    out: Mutex<Sender<String>>,
+    out: Mutex<Sender<Message>>,
     pending: Mutex<PendingReplies>,
     next: AtomicU64,
     alive: AtomicBool,
@@ -61,8 +99,8 @@ impl Conn {
         let i = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
         self.pending.lock().unwrap().insert(i, tx);
-        let f = Frame { t: "q".into(), i, m: method.into(), p: path.into(), s: 0, b: String::from_utf8_lossy(body.unwrap_or(&[])).to_string() };
-        if self.out.lock().unwrap().send(serde_json::to_string(&f).unwrap()).is_err() {
+        let f = Frame { t: "q".into(), i, m: method.into(), p: path.into(), s: 0, b: String::new() };
+        if self.out.lock().unwrap().send(message(f, body.unwrap_or(&[]))).is_err() {
             self.pending.lock().unwrap().remove(&i);
             return Err("connection closed".into());
         }
@@ -169,7 +207,7 @@ impl Timeouts for crate::tls::TlsStream {
 const CALLER_HEADERS: [&str; 5] = ["cf-connecting-ip", "x-real-ip", "x-forwarded-for", "origin", "host"];
 
 fn spawn_conn<S: Read + Write + Timeouts + Send + 'static>(mut ws: WebSocket<S>, remote: String, handler: Handler, peer: SocketAddr, caller: HashMap<String, String>, outbound: bool, punched: bool) -> Arc<Conn> {
-    let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+    let (tx, rx): (Sender<Message>, Receiver<Message>) = channel();
     let conn = Arc::new(Conn {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         remote,
@@ -189,7 +227,7 @@ fn spawn_conn<S: Read + Write + Timeouts + Send + 'static>(mut ws: WebSocket<S>,
         'outer: loop {
             let mut wrote = false;
             while let Ok(s) = rx.try_recv() {
-                if ws.write(Message::text(s)).is_err() {
+                if ws.write(s).is_err() {
                     break 'outer;
                 }
                 wrote = true;
@@ -206,12 +244,12 @@ fn spawn_conn<S: Read + Write + Timeouts + Send + 'static>(mut ws: WebSocket<S>,
                 break; // dead peer (no pong / traffic)
             }
             match ws.read() {
-                Ok(Message::Text(t)) => {
+                Ok(m @ (Message::Text(_) | Message::Binary(_))) => {
                     last_rx = Instant::now();
-                    let Ok(f) = serde_json::from_str::<Frame>(t.as_str()) else { continue };
+                    let Some((f, body)) = unpack(&m) else { continue };
                     if f.t == "r" {
                         if let Some(w) = c.pending.lock().unwrap().remove(&f.i) {
-                            let _ = w.send((f.s, f.b.into_bytes()));
+                            let _ = w.send((f.s, body));
                         }
                     } else if f.t == "q" {
                         let (h, c2, headers) = (handler.clone(), c.clone(), caller.clone());
@@ -225,10 +263,10 @@ fn spawn_conn<S: Read + Write + Timeouts + Send + 'static>(mut ws: WebSocket<S>,
                                     (crate::url_decode(k), crate::url_decode(v))
                                 })
                                 .collect();
-                            let req = Request { method: f.m, path: path.to_string(), query, headers, body: f.b.into_bytes(), peer, conn_id: Some(c2.id) };
+                            let req = Request { method: f.m, path: path.to_string(), query, headers, body, peer, conn_id: Some(c2.id) };
                             let resp = h(req);
-                            let r = Frame { t: "r".into(), i: f.i, m: String::new(), p: String::new(), s: resp.status, b: String::from_utf8_lossy(&resp.body).to_string() };
-                            let _ = c2.out.lock().unwrap().send(serde_json::to_string(&r).unwrap());
+                            let r = Frame { t: "r".into(), i: f.i, m: String::new(), p: String::new(), s: resp.status, b: String::new() };
+                            let _ = c2.out.lock().unwrap().send(message(r, &resp.body));
                         });
                     }
                 }

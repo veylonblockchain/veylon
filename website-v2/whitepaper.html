@@ -6,7 +6,7 @@
 <meta property="og:title" content="Veylon Blockchain Whitepaper">
 <meta property="og:description" content="A post-quantum proof-of-work Layer 1: what is live, what is test only, what is a design.">
 <meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.41"><link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.42"><link rel="manifest" href="./manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon">
 <style>
 .wp-toc{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:12px}
@@ -102,6 +102,19 @@
       </ul>
     </div>
   </div>
+  <div class="card" style="margin-top:14px">
+    <h3>Size on the network (from 3.0.42)</h3>
+    <p>Computers on 3.0.42 or newer talk to each other in a binary form. A sender key the other side already knows travels as its 32-byte id. Older computers keep JSON. The chain rules and the signatures do not change.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Bytes sent</th><th>JSON</th><th>JSON + gzip</th><th>Binary</th></tr></thead>
+      <tbody>
+        <tr><td>One transfer, sender key known</td><td>10,676</td><td>5,844</td><td><strong>3,405</strong></td></tr>
+        <tr><td>One shielded payment (block 48,724)</td><td>146,284</td><td>79,712</td><td><strong>73,088</strong></td></tr>
+        <tr><td>1,000 blocks from block 48,700</td><td>9,973,867</td><td>5,349,066</td><td><strong>4,917,738</strong></td></tr>
+      </tbody>
+    </table></div>
+    <p class="small muted">Blocks stored on the chain still carry the full key with every transfer. <a href="https://github.com/veylonblockchain/veylon/blob/main/docs/BENCH-WIRE.md">How it was measured</a></p>
+  </div>
 </section>
 
 <section id="mining">
@@ -171,6 +184,6 @@
 </section>
 
 </main>
-<script src="./assets/site.js?v=3.0.41" data-root="./" data-net="mainnet"></script>
+<script src="./assets/site.js?v=3.0.42" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('whitepaper.html'); veyFooter();</script>
 </body></html>

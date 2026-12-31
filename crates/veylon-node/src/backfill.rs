@@ -75,7 +75,8 @@ fn common_height(node: &Shared, peer: &str, peer_height: u64) -> Option<u64> {
         if h == 0 {
             return Some(0);
         }
-        let theirs: Vec<PowBlock> = get_json(peer, &format!("/p2p/pow/blocks?from={h}&limit=1")).ok()?;
+        let (200, body) = veylon_net::get_bytes(peer, &format!("/p2p/pow/blocks?from={h}&limit=1"), Duration::from_secs(10)).ok()? else { return None };
+        let theirs: Vec<PowBlock> = serde_json::from_slice(&body).ok()?;
         let theirs = theirs.first()?.hash();
         if node.lock().unwrap().chain.best.get(h as usize) == Some(&theirs) {
             return Some(h);
@@ -146,7 +147,7 @@ fn wait_for(peer: &str, height: u64, before: u64) -> Result<(), String> {
 }
 
 /// Send `peer` everything it is missing. Returns how many blocks were sent.
-pub fn push(node: &Shared, me: &str, peer: &str, their_height: u64) -> Result<usize, String> {
+pub fn push(node: &Shared, me: &str, peer: &str, their_height: u64, mut wire: bool) -> Result<usize, String> {
     let common = common_height(node, peer, their_height).ok_or("no shared block within the reorg limit")?;
     let (mut from, mut sent, mut height) = (common + 1, 0, their_height);
     let mut batches = true;
@@ -156,7 +157,15 @@ pub fn push(node: &Shared, me: &str, peer: &str, their_height: u64) -> Result<us
         let k = blocks.len();
         if batches {
             let body = serde_json::to_vec(&Batch { from: me.to_string(), blocks: blocks.clone() }).map_err(|e| e.to_string())?;
-            let (status, reply) = request(peer, "POST", "/p2p/pow/blocks", Some(&body), Duration::from_secs(90))?;
+            let binary = if wire { veylon_net::wire::encode(&body, None) } else { None };
+            let (status, reply) = match &binary {
+                Some((w, _)) => request(peer, "POST", &veylon_net::wire_path("/p2p/pow/blocks"), Some(w), Duration::from_secs(90))?,
+                None => request(peer, "POST", "/p2p/pow/blocks", Some(&body), Duration::from_secs(90))?,
+            };
+            if binary.is_some() && status != 200 {
+                wire = false; // it does not read it after all
+                continue;
+            }
             match status {
                 200 => {
                     let r: Value = serde_json::from_slice(&reply).map_err(|e| e.to_string())?;
@@ -212,7 +221,7 @@ pub fn spawn(node: Shared, net: Arc<Net>, peer: String, their_height: u64) {
     }
     std::thread::spawn(move || {
         let t = Instant::now();
-        let r = push(&node, &net.me(), &peer, their_height);
+        let r = push(&node, &net.me(), &peer, their_height, net.reads_wire(&peer));
         let (name, height, tip) = {
             let n = node.lock().unwrap();
             (n.cfg.name.clone(), n.chain.height(), to_hex(&n.chain.tip()))
@@ -339,6 +348,127 @@ mod tests {
 
     const NAT: &str = "nat://sender";
 
+    /// (bytes, binary, HTTP status) of every request a peer received
+    type Seen = Arc<Mutex<Vec<(usize, bool, u16)>>>;
+
+    /// A peer that records what it is sent. `old`: a node from before the binary encoding.
+    fn recording(node: &Shared, old: bool) -> (String, Arc<Net>, Seen) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let addr = format!("127.0.0.1:{port}");
+        let url = format!("http://{addr}");
+        let genesis = to_hex(&node.lock().unwrap().chain.genesis_hash);
+        let net = Net::new(url.clone(), "r".into(), genesis, vec![], [8; 32]);
+        let seen: Seen = Default::default();
+        let (n, nt, log, st) = (node.clone(), net.clone(), seen.clone(), Arc::new(MinerStats::default()));
+        let h: Handler = Arc::new(move |mut req| {
+            let binary = veylon_net::wire::is_wire(&req.body);
+            let resp = if old && binary {
+                veylon_net::Response::error(400, "bad tx msg")
+            } else {
+                if old {
+                    req.query.remove("wire");
+                }
+                p2p_handler(&n, &nt, &st, &req)
+            };
+            if req.method == "POST" {
+                log.lock().unwrap().push((req.body.len(), binary, resp.status));
+            }
+            resp
+        });
+        veylon_net::serve(&addr, false, h).unwrap();
+        (url, net, seen)
+    }
+
+    fn sender_to(url: &str) -> Arc<Net> {
+        let net = Net::new("http://127.0.0.1:1".into(), "s".into(), "00".into(), vec![], [9; 32]);
+        net.peers.lock().unwrap().insert(url.to_string(), crate::p2p::PeerInfo { addr: url.to_string(), up: true, outbound: true, ..Default::default() });
+        net.set_wire(url, true);
+        net.wire_settle_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        net
+    }
+
+    fn wait(seen: &Seen, k: usize) -> Vec<(usize, bool, u16)> {
+        for _ in 0..200 {
+            if seen.lock().unwrap().len() >= k {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        seen.lock().unwrap().clone()
+    }
+
+    fn transfer_msg(w: &Wallet, nonce: u64) -> (Vec<u8>, Vec<u8>) {
+        let tx = w.build_transfer([1; 32], 5_000_000, 10_000, nonce).unwrap();
+        let body = serde_json::to_vec(&json!({"from": NAT, "tx": tx})).unwrap();
+        let veylon_types::Tx::Transfer { from_pk, .. } = tx else { panic!() };
+        (body, from_pk)
+    }
+
+    #[test]
+    fn gossip_is_binary_and_the_sender_key_goes_once() {
+        let w = World::new("wire");
+        let (url, peer, seen) = recording(&w.node("peer"), false);
+        let sender = sender_to(&url);
+        let wallet = Wallet::generate();
+        let (first, pk) = transfer_msg(&wallet, 0);
+        sender.post_all("/p2p/pow/tx", first.clone(), None);
+        let got = wait(&seen, 1);
+        assert_eq!((got[0].1, got[0].2), (true, 200));
+        assert!(got[0].0 < first.len() * 52 / 100, "{} of {}", got[0].0, first.len());
+
+        // the peer does not have the key yet: it asks, and gets the whole message
+        sender.post_all("/p2p/pow/tx", transfer_msg(&wallet, 1).0, None);
+        let got = wait(&seen, 3);
+        assert_eq!((got[1].1, got[1].2), (true, 409));
+        assert_eq!((got[2].1, got[2].2), (true, 200));
+        assert!(got[2].0 < first.len() * 52 / 100);
+        assert!(sender.reads_wire(&url), "409 does not switch the binary form off");
+
+        // once it has the key, the reference is enough
+        peer.wire_keys.lock().unwrap().remember(&pk);
+        let third = transfer_msg(&wallet, 2).0;
+        sender.post_all("/p2p/pow/tx", third.clone(), None);
+        let got = wait(&seen, 4);
+        assert_eq!((got.len(), got[3].1, got[3].2), (4, true, 200));
+        assert!(got[3].0 < 3_500, "{} bytes", got[3].0);
+        println!("transfer gossip: JSON {} B, binary {} B, with key reference {} B", third.len(), got[0].0, got[3].0);
+    }
+
+    #[test]
+    fn an_old_peer_gets_json() {
+        let w = World::new("wire-old");
+        let (url, _, seen) = recording(&w.node("peer"), true);
+        let sender = sender_to(&url);
+        let (body, _) = transfer_msg(&Wallet::generate(), 0);
+        sender.post_all("/p2p/pow/tx", body.clone(), None);
+        let got = wait(&seen, 2);
+        assert_eq!(got, vec![(got[0].0, true, 400), (body.len(), false, 200)]);
+        assert!(!sender.reads_wire(&url));
+        sender.post_all("/p2p/pow/tx", transfer_msg(&Wallet::generate(), 0).0, None);
+        assert_eq!(wait(&seen, 3).len(), 3);
+    }
+
+    /// Both directions of a mixed network: each side pulls the chain of the other.
+    #[test]
+    fn old_and_new_nodes_sync_from_each_other() {
+        let w = World::new("wire-mixed");
+        let (a, b, c) = (w.node("a"), w.node("b"), w.node("c"));
+        mine(&a, 120);
+        let (old_url, _, _) = recording(&a, true);
+        pull(&b, &Arc::new(MinerStats::default()), &old_url, 0);
+        assert_eq!(head(&b), head(&a));
+        let (new_url, _, _) = recording(&b, false);
+        pull(&c, &Arc::new(MinerStats::default()), &new_url, 0);
+        assert_eq!(head(&c), head(&a));
+        // and the two forms of the same page are the same blocks
+        let (_, plain) = veylon_net::request(&new_url, "GET", "/p2p/pow/blocks?from=1&limit=100", None, Duration::from_secs(10)).unwrap();
+        let (_, packed) = veylon_net::request(&new_url, "GET", "/p2p/pow/blocks?from=1&limit=100&wire=1", None, Duration::from_secs(10)).unwrap();
+        assert!(veylon_net::wire::is_wire(&packed));
+        assert_eq!(veylon_net::wire::decode(&packed, 1 << 26, None).unwrap().0, plain);
+        println!("100 blocks: JSON {} B, binary {} B", plain.len(), packed.len());
+    }
+
     #[test]
     fn peer_600_blocks_behind_catches_up() {
         let w = World::new("lag");
@@ -347,7 +477,7 @@ mod tests {
         give(&seed, &chain[..50]);
         let url = listen(&seed, false);
         let t = Instant::now();
-        assert_eq!(push(&sender, NAT, &url, 50).unwrap(), 600);
+        assert_eq!(push(&sender, NAT, &url, 50, true).unwrap(), 600);
         assert_eq!(head(&seed), head(&sender));
         println!("push: 50 -> {} in {:.2?}", head(&seed).0, t.elapsed());
     }
@@ -359,7 +489,7 @@ mod tests {
         let chain = mine(&sender, 550);
         give(&seed, &chain[..3]);
         let url = listen(&seed, true);
-        assert_eq!(push(&sender, NAT, &url, 3).unwrap(), 547);
+        assert_eq!(push(&sender, NAT, &url, 3, false).unwrap(), 547);
         assert_eq!(head(&seed), head(&sender));
     }
 
@@ -372,7 +502,7 @@ mod tests {
         mine(&seed, 60); // the seed's own branch, deeper than the old 20-block look-back
         mine(&sender, 560);
         let url = listen(&seed, false);
-        push(&sender, NAT, &url, 160).unwrap();
+        push(&sender, NAT, &url, 160, true).unwrap();
         assert_eq!(head(&seed), head(&sender));
 
         let deep = w.node("deep");
@@ -380,7 +510,7 @@ mod tests {
         mine(&deep, 150);
         let before = head(&deep);
         let url = listen(&deep, false);
-        assert!(push(&sender, NAT, &url, 160).unwrap_err().contains("reorg limit"));
+        assert!(push(&sender, NAT, &url, 160, false).unwrap_err().contains("reorg limit"));
         assert_eq!(head(&deep), before);
     }
 

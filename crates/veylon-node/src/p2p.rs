@@ -142,6 +142,12 @@ pub struct Net {
     /// first-hand reputation of other nodes (see trust.rs)
     pub trust: Mutex<crate::trust::Store>,
     pub mainnet: std::sync::atomic::AtomicBool,
+    /// sender keys seen in gossip, for references (see `veylon_net::wire`)
+    pub wire_keys: Mutex<veylon_net::wire::KeyCache>,
+    /// how long a key must be known before it goes as a reference, in milliseconds
+    pub wire_settle_ms: AtomicU64,
+    /// peers that said they read the binary encoding
+    wire_peers: Mutex<HashSet<String>>,
 }
 
 pub const MAX_PEERS: usize = 256;
@@ -293,6 +299,9 @@ impl Net {
             dht_stats: Default::default(),
             trust: Default::default(),
             mainnet: std::sync::atomic::AtomicBool::new(true),
+            wire_keys: Default::default(),
+            wire_settle_ms: AtomicU64::new(veylon_net::wire::KEY_SETTLE.as_millis() as u64),
+            wire_peers: Default::default(),
         })
     }
 
@@ -954,15 +963,63 @@ impl Net {
         }
     }
 
-    /// POST a raw body to `path` on every connected peer (used by the PoW gossip).
+    /// What `/p2p/pow/status` of a peer says about the binary encoding.
+    pub fn set_wire(&self, peer: &str, reads: bool) {
+        let mut w = self.wire_peers.lock().unwrap();
+        if reads && w.len() < 4096 {
+            w.insert(peer.to_string());
+        } else {
+            w.remove(peer);
+        }
+    }
+
+    pub fn reads_wire(&self, peer: &str) -> bool {
+        veylon_net::carries_bytes(peer) && self.wire_peers.lock().unwrap().contains(peer)
+    }
+
+    /// The binary form of a gossip message (keys the peers already have go as references), and remember
+    /// the keys it holds for the next one.
+    fn wire_gossip(&self, path: &str, json: &[u8]) -> Option<Vec<u8>> {
+        if path != "/p2p/pow/tx" && path != "/p2p/pow/block" {
+            return None;
+        }
+        let mut keys = self.wire_keys.lock().unwrap();
+        let settle = Duration::from_millis(self.wire_settle_ms.load(Ordering::Relaxed));
+        let (wire, seen) = veylon_net::wire::encode(json, Some((&keys, settle)))?;
+        for k in &seen {
+            keys.remember(k);
+        }
+        Some(wire)
+    }
+
+    /// POST a JSON body to `path` on every connected peer (used by the PoW gossip), in the binary form
+    /// to peers that read it. Anything but a success there is followed by the plain JSON.
     pub fn post_all(self: &Arc<Self>, path: &str, body: Vec<u8>, except: Option<&str>) {
+        let wire = self.wire_gossip(path, &body).map(Arc::new);
         let body = Arc::new(body);
         for p in self.peer_addrs() {
             if Some(p.as_str()) == except {
                 continue;
             }
             let (b, path) = (body.clone(), path.to_string());
+            let binary = wire.clone().filter(|_| self.reads_wire(&p));
+            let net = self.clone();
             std::thread::spawn(move || {
+                if let Some(w) = binary {
+                    match request(&p, "POST", &veylon_net::wire_path(&path), Some(&w), Duration::from_secs(5)) {
+                        Ok((200 | 429, _)) => return,
+                        // it does not have a referenced key: send every key whole, still binary
+                        Ok((409, _)) => {
+                            if let Some((full, _)) = veylon_net::wire::encode(&b, None) {
+                                if matches!(request(&p, "POST", &veylon_net::wire_path(&path), Some(&full), Duration::from_secs(5)), Ok((200 | 429, _))) {
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(_) => net.set_wire(&p, false),
+                        Err(_) => return,
+                    }
+                }
                 let _ = request(&p, "POST", &path, Some(&b), Duration::from_secs(5));
             });
         }
