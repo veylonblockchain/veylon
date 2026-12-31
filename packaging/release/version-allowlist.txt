@@ -1,2 +1,3 @@
 # path token  # reason (tokens allowed to differ from VERSION)
 website-v2/download.html 2.8.6  # legacy Linux ARM64 server package, still hosted on the site, not part of this release
+website-v2/download.html 3.0.15  # history: the release that added the first-start shortcut
