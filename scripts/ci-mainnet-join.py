@@ -18,7 +18,9 @@ LOCAL = 'http://127.0.0.1:9545'
 
 
 def get(url):
-    with urllib.request.urlopen(url, timeout=60) as r:
+    # a door behind a web proxy may refuse the default Python user agent (HTTP 403)
+    req = urllib.request.Request(url, headers={'User-Agent': 'veylon-ci'})
+    with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
 
 
@@ -40,7 +42,7 @@ try:
             mine = get(LOCAL + '/api/status')['height']
             tip = get(door + '/api/status')['height']
         except Exception as e:
-            print('waiting:', type(e).__name__, flush=True)
+            print('waiting:', type(e).__name__, getattr(e, 'code', ''), flush=True)
             continue
         secs = int(time.time() - started)
         print(f'{secs} s: this node {mine}, public door {tip}, memory {rss} MB', flush=True)
