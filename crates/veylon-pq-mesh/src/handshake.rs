@@ -229,7 +229,11 @@ impl<'a> InitiatorHandshake<'a> {
         }
 
         let server_x_pk = X25519PublicKey::from(sh.server_x25519_pk);
-        let mut ss_x25519 = self.x25519_sk.diffie_hellman(&server_x_pk).to_bytes();
+        let shared = self.x25519_sk.diffie_hellman(&server_x_pk);
+        if !shared.was_contributory() {
+            return Err(MeshError::BadCryptoMaterial);
+        }
+        let mut ss_x25519 = shared.to_bytes();
         let mut ss_mlkem = self
             .mlkem_kp
             .decaps(&sh.mlkem_ct)
@@ -320,7 +324,11 @@ impl ResponderHandshake {
         let server_x25519_pk = X25519PublicKey::from(&server_x_sk).to_bytes();
 
         let client_x_pk = X25519PublicKey::from(ch.client_x25519_pk);
-        let mut ss_x25519 = server_x_sk.diffie_hellman(&client_x_pk).to_bytes();
+        let shared = server_x_sk.diffie_hellman(&client_x_pk);
+        if !shared.was_contributory() {
+            return Err(MeshError::BadCryptoMaterial);
+        }
+        let mut ss_x25519 = shared.to_bytes();
 
         let (mut ss_mlkem, mlkem_ct) =
             kem::encaps(&ch.client_mlkem_ek).ok_or(MeshError::BadCryptoMaterial)?;

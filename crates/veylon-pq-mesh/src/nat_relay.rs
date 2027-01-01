@@ -11,7 +11,9 @@ use crate::{MeshError, NodeIdentity, PeerId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+#[cfg(feature = "async")]
 use std::time::Duration;
+#[cfg(feature = "async")]
 use tokio::net::UdpSocket;
 use veylon_crypto::mldsa;
 
@@ -71,6 +73,7 @@ pub enum PortMapStatus {
 ///
 /// Safe in headless/cloud/sandbox environments: falls back cleanly to `NoRouterFound`
 /// if no router responds or multicast is unavailable.
+#[cfg(feature = "async")]
 pub async fn discover_port_map(cfg: &PortMapConfig) -> PortMapStatus {
     match cfg.mode {
         PortMapMode::Off => return PortMapStatus::Disabled,

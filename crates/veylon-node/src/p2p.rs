@@ -124,6 +124,8 @@ pub struct Net {
     pub disc: Mutex<Discovery>,
     /// directory: newest verified advertisement of every public node, by permanent node id
     pub ads: Mutex<BTreeMap<String, Ad>>,
+    /// node ids reached over an encrypted `ws://` link since the start (see [`link_verdict`])
+    pq_reached: Mutex<HashSet<String>>,
     /// local chain height, for our own advertisement
     pub height: AtomicU64,
     pub rejected_ads: AtomicU64,
@@ -287,6 +289,7 @@ impl Net {
             mesh: std::sync::atomic::AtomicBool::new(false),
             disc: Mutex::new(Discovery::default()),
             ads: Mutex::new(BTreeMap::new()),
+            pq_reached: Mutex::new(HashSet::new()),
             height: AtomicU64::new(0),
             rejected_ads: AtomicU64::new(0),
             rejected_lists: AtomicU64::new(0),
@@ -1007,11 +1010,12 @@ impl Net {
             std::thread::spawn(move || {
                 if let Some(w) = binary {
                     match request(&p, "POST", &veylon_net::wire_path(&path), Some(&w), Duration::from_secs(5)) {
-                        Ok((200 | 429, _)) => return,
+                        // 503: the peer is busy, which says nothing about whether it reads the binary form
+                        Ok((200 | 429 | 503, _)) => return,
                         // it does not have a referenced key: send every key whole, still binary
                         Ok((409, _)) => {
                             if let Some((full, _)) = veylon_net::wire::encode(&b, None) {
-                                if matches!(request(&p, "POST", &veylon_net::wire_path(&path), Some(&full), Duration::from_secs(5)), Ok((200 | 429, _))) {
+                                if matches!(request(&p, "POST", &veylon_net::wire_path(&path), Some(&full), Duration::from_secs(5)), Ok((200 | 429 | 503, _))) {
                                     return;
                                 }
                             }
@@ -1164,6 +1168,9 @@ pub fn start_discovery(net: Arc<Net>) {
                                 n.mark_self(&t);
                                 continue;
                             }
+                            if !n.dialed_link_ok(&t, &r.node_pk, r.ad.as_ref()) {
+                                continue;
+                            }
                             if let Some(p) = n.peers.lock().unwrap().get_mut(&t) {
                                 p.node_id = node_id_of(&r.node_pk);
                             }
@@ -1196,6 +1203,77 @@ pub fn start_discovery(net: Arc<Net>) {
     });
 }
 
+/// What to do with a `ws://` link once the other side's signed hello, or answer, is verified.
+#[derive(Debug, PartialEq)]
+pub(crate) enum LinkVerdict {
+    Keep,
+    /// the encrypted channel is run by another key than the one that signed: someone sits in between
+    WrongKey,
+    /// a plain link to a node that encrypts: the offer was removed on the way
+    Downgraded,
+}
+
+/// `channel`: node id of the key running the encrypted channel, None on a plain link. `advertised`:
+/// the signer's newest signed advertisement says it encrypts (and we do). A plain link to such a
+/// node is refused only once it has been reached encrypted, or at once with `strict`.
+pub(crate) fn link_verdict(channel: Option<&str>, signer: &str, advertised: bool, reached_before: bool, strict: bool) -> LinkVerdict {
+    match channel {
+        Some(c) if c != signer => LinkVerdict::WrongKey,
+        None if advertised && (reached_before || strict) => LinkVerdict::Downgraded,
+        _ => LinkVerdict::Keep,
+    }
+}
+
+impl Net {
+    /// The newest advertisement of this node, from the directory or the one it just showed, says
+    /// that it encrypts its links.
+    fn advertises_pq(&self, node_pk: &str, shown: Option<&Ad>) -> bool {
+        let id = seeds::node_address_id(&hex::decode(node_pk).unwrap_or_default());
+        let known = self.ads.lock().unwrap().get(&id).map(|a| (a.ts_ms, a.caps));
+        let shown = shown
+            .filter(|a| a.node_pk == node_pk && seeds::verify_ad(a, &self.genesis_hex, now_ms()).is_ok())
+            .map(|a| (a.ts_ms, a.caps));
+        known.into_iter().chain(shown).max_by_key(|x| x.0).is_some_and(|(_, caps)| caps & seeds::CAP_PQWS != 0)
+    }
+
+    /// Hold the link to the node that signed: see [`link_verdict`]. `false`: the link was closed.
+    pub(crate) fn link_ok(&self, conn_id: u64, node_pk: &str, shown: Option<&Ad>) -> bool {
+        use veylon_net::{pqws, ws};
+        // only a process that runs its channels with this node's key can hold the other side to it
+        if veylon_net::pq::node_id(&veylon_net::pq::identity().public_key()) != self.node_id {
+            return true;
+        }
+        let signer = node_id_of(node_pk);
+        let channel = ws::pq_peer(conn_id);
+        let advertised = pqws::enabled() && self.advertises_pq(node_pk, shown);
+        let verdict = {
+            let mut reached = self.pq_reached.lock().unwrap();
+            let v = link_verdict(channel.as_deref(), &signer, advertised, reached.contains(&signer), pqws::strict());
+            if v == LinkVerdict::Keep && channel.is_some() && reached.len() < MAX_ADS {
+                reached.insert(signer);
+            }
+            v
+        };
+        match verdict {
+            LinkVerdict::Keep => return true,
+            LinkVerdict::WrongKey => pqws::note_refused_key(),
+            LinkVerdict::Downgraded => pqws::note_refused_plain(),
+        }
+        log(&self.name, &format!("link refused: {verdict:?}"));
+        ws::close(conn_id);
+        false
+    }
+
+    /// [`Net::link_ok`] for the connection a request to `t` used. Relayed, `pq://` and HTTP
+    /// addresses have no `ws` connection of their own.
+    fn dialed_link_ok(&self, t: &str, node_pk: &str, shown: Option<&Ad>) -> bool {
+        if !(t.starts_with("ws://") || t.starts_with("wss://") || t.starts_with("nat://")) {
+            return true;
+        }
+        veylon_net::ws::lookup(t).is_none_or(|c| self.link_ok(c.id, node_pk, shown))
+    }
+}
+
 /// One signed hello to `t`; on success learn its peers (addr gossip). Returns true if `t` answered.
 fn hello_to(n: &Arc<Net>, t: &str) -> bool {
     if seeds::test_blocked(t) {
@@ -1206,6 +1284,9 @@ fn hello_to(n: &Arc<Net>, t: &str) -> bool {
         Ok(r) if r.genesis_hash == n.genesis_hex && verify_hex_sig(&r.node_pk, &hello_resp_msg(&r, &hello.sig), &r.sig) => {
             if node_id_of(&r.node_pk) == n.node_id {
                 n.mark_self(t);
+                return false;
+            }
+            if !n.dialed_link_ok(t, &r.node_pk, r.ad.as_ref()) {
                 return false;
             }
             let now = now_ms();
@@ -1456,6 +1537,9 @@ pub(crate) fn hello_over(net: &Arc<Net>, conn: &veylon_net::ws::Conn, expected_i
     if id != expected_id {
         return Err(format!("the node that answered is {id}, not {expected_id}"));
     }
+    if !net.link_ok(conn.id, &r.node_pk, r.ad.as_ref()) {
+        return Err("the link is not encrypted by the node that answered".into());
+    }
     veylon_net::ws::alias(conn.id, &relay_key(&id));
     Ok(())
 }
@@ -1482,6 +1566,9 @@ pub fn handle_hello(net: &Arc<Net>, req: &Request) -> Response {
     }
     // a relayed hello came over the relay's connection, which must not be bound to the sender
     if let Some(cid) = req.conn_id.filter(|_| req.q("relayed").is_none()) {
+        if !net.link_ok(cid, &h.node_pk, h.ad.as_ref()) {
+            return Response::error(401, "the link is not encrypted by the node that signed the hello");
+        }
         veylon_net::ws::alias(cid, &h.from); // reach this peer over its own (outbound) connection
         if h.from.starts_with("nat://") {
             // names behind NAT are not unique; the key is, and the hello above was signed with it
@@ -1665,5 +1752,45 @@ mod dead_address_tests {
         let net = Net::new(GONE.into(), "n1".into(), "00".repeat(32), vec![], [7u8; 32]);
         assert_eq!(net.me(), "nat://n1");
         assert!(net.my_ad().is_none(), "no relay yet, so there is nothing true to advertise");
+    }
+}
+
+#[cfg(test)]
+mod pq_link_tests {
+    use super::*;
+
+    #[test]
+    fn the_signer_runs_the_channel_and_a_node_that_encrypts_is_not_taken_in_plain() {
+        use LinkVerdict::*;
+        assert_eq!(link_verdict(Some("a"), "a", true, false, false), Keep);
+        assert_eq!(link_verdict(Some("b"), "a", false, false, false), WrongKey, "someone in between");
+        // older nodes and nodes with the module off
+        assert_eq!(link_verdict(None, "a", false, false, false), Keep);
+        assert_eq!(link_verdict(None, "a", false, true, true), Keep);
+        // a node that says it encrypts: the first contact passes, later ones do not
+        assert_eq!(link_verdict(None, "a", true, false, false), Keep);
+        assert_eq!(link_verdict(None, "a", true, true, false), Downgraded);
+        assert_eq!(link_verdict(None, "a", true, false, true), Downgraded);
+    }
+
+    #[test]
+    fn the_newest_signed_advertisement_decides() {
+        let genesis = "00".repeat(32);
+        let net = Net::new("nat://a".into(), "a".into(), genesis.clone(), vec![], [7u8; 32]);
+        let key = veylon_crypto::mldsa::SigningKey::from_seed(&[8u8; 32]);
+        let pk = hex::encode(key.public_key());
+        let t = now_ms();
+        let ad = seeds::make_ad_with(&key, "ws://203.0.113.7:9546/p2p/ws", &[], &genesis, 1, t);
+        assert!(!net.advertises_pq(&pk, None), "nothing is known about it");
+        assert!(net.advertises_pq(&pk, Some(&ad)));
+        // a changed advertisement is not believed
+        let forged = Ad { caps: ad.caps & !seeds::CAP_PQWS, ts_ms: t + 1000, ..ad.clone() };
+        assert!(!net.advertises_pq(&pk, Some(&forged)));
+        net.ads.lock().unwrap().insert(seeds::node_address_id(&key.public_key()), ad.clone());
+        assert!(net.advertises_pq(&pk, Some(&forged)), "the forged one must not replace the real one");
+        // the node switched the module off: its newer advertisement counts, a replayed old one does not
+        let off = Ad { caps: seeds::CAP_BLOCKS | seeds::CAP_INBOUND, ts_ms: t + 2000, ..ad.clone() };
+        net.ads.lock().unwrap().insert(seeds::node_address_id(&key.public_key()), off);
+        assert!(!net.advertises_pq(&pk, Some(&ad)));
     }
 }

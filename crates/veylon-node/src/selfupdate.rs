@@ -150,8 +150,33 @@ fn newest_manifest() -> Result<Manifest, String> {
     Err(errs.join("; "))
 }
 
+/// The place of the program that this process was started as.
+///
+/// On Linux `current_exe()` follows a rename, so after `swap_file` it names the OLD program
+/// (`veylon-node.old`) and a restart would run the old version again. The path is therefore read
+/// once, before any swap, and a process that was already restarted that way is led back to the
+/// real name.
+fn program_path() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(real_name)
+}
+
+/// `…/veylon-node.old (deleted)` and `…/veylon-node.old.old` are `…/veylon-node`, when that file exists.
+fn real_name(exe: PathBuf) -> PathBuf {
+    let Some(text) = exe.to_str() else { return exe };
+    let mut base = text.strip_suffix(" (deleted)").unwrap_or(text);
+    while let Some(shorter) = base.strip_suffix(".old") {
+        base = shorter;
+    }
+    let real = PathBuf::from(base);
+    if real != exe && real.is_file() {
+        real
+    } else {
+        exe
+    }
+}
+
 /// One full update attempt. `Ok(Some(version))` = installed (restart needed), `Ok(None)` = nothing to do.
-fn attempt(log: &dyn Fn(&str)) -> Result<Option<String>, String> {
+fn attempt(exe: &Path, log: &dyn Fn(&str)) -> Result<Option<String>, String> {
     let current = env!("CARGO_PKG_VERSION");
     let m = newest_manifest()?;
     if !is_newer(&m.version, current) {
@@ -172,14 +197,13 @@ fn attempt(log: &dyn Fn(&str)) -> Result<Option<String>, String> {
     if got != want {
         return Err(format!("downloaded {file} does not match the signed SHA-256 (got {got}); dropped"));
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let node = program("veylon-node");
     let dir = exe.parent().ok_or("no program folder")?.to_path_buf();
     let names: Vec<String> = ["veylon-node", "veylon-wallet", "veylon-miner"].iter().map(|n| program(n)).collect();
     let files = untar_wanted(&bytes, &names)?;
     let new_node = files.iter().find(|(n, _)| *n == node).ok_or("the package has no node program")?;
     // prove the new node runs before anything is replaced
-    let probe = with_suffix(&exe, ".probe");
+    let probe = with_suffix(exe, ".probe");
     std::fs::write(&probe, &new_node.1).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -189,7 +213,7 @@ fn attempt(log: &dyn Fn(&str)) -> Result<Option<String>, String> {
     let ok = runs_as(&probe, &m.version);
     let _ = std::fs::remove_file(&probe);
     ok?;
-    swap_file(&exe, &new_node.1)?;
+    swap_file(exe, &new_node.1)?;
     // the wallet and the miner beside the node, when they exist (a running one can still be renamed)
     for (n, b) in files.iter().filter(|(n, _)| *n != node) {
         let p = dir.join(n);
@@ -211,14 +235,14 @@ fn jitter_secs() -> u64 {
 }
 
 /// Start the program again with the same arguments, in place of this one.
-fn restart(log: &dyn Fn(&str)) {
-    let Ok(exe) = std::env::current_exe() else { return };
+/// `exe` is the path read before the swap (see `program_path`).
+fn restart(exe: &Path, log: &dyn Fn(&str)) {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         log("restarting on the new version");
-        let e = std::process::Command::new(&exe).args(&args).exec();
+        let e = std::process::Command::new(exe).args(&args).exec();
         log(&format!("restart failed ({e}); the new version starts at the next start"));
     }
     #[cfg(not(unix))]
@@ -229,7 +253,7 @@ fn restart(log: &dyn Fn(&str)) {
         }
         log("restarting on the new version");
         // the new copy waits a few seconds so that this one has let go of its ports
-        match std::process::Command::new(&exe).args(&args).env("QV_START_DELAY_MS", "4000").spawn() {
+        match std::process::Command::new(exe).args(&args).env("QV_START_DELAY_MS", "4000").spawn() {
             Ok(_) => std::process::exit(0),
             Err(e) => log(&format!("restart failed ({e}); the new version starts at the next start")),
         }
@@ -243,12 +267,17 @@ pub fn start(name: String) {
     }
     std::thread::spawn(move || {
         let log = |m: &str| crate::pownode::log(&name, &format!("auto-update: {m}"));
+        // read before any swap: later `current_exe()` would name the renamed old program
+        let exe = match program_path() {
+            Ok(p) => p,
+            Err(e) => return log(&format!("cannot find this program ({e}); update by hand")),
+        };
         std::thread::sleep(Duration::from_secs(120));
         loop {
-            match attempt(&log) {
+            match attempt(&exe, &log) {
                 Ok(Some(v)) => {
                     log(&format!("version {v} installed (the old program is kept as .old)"));
-                    restart(&log);
+                    restart(&exe, &log);
                     return;
                 }
                 Ok(None) => {}
@@ -333,6 +362,22 @@ mod tests {
         std::fs::create_dir(with_suffix(&blocked, ".new")).unwrap();
         assert!(swap_file(&blocked, b"X").is_err());
         assert_eq!(std::fs::read(&blocked).unwrap(), b"KEEP");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_restart_goes_to_the_new_program_not_to_the_renamed_old_one() {
+        let d = std::env::temp_dir().join(format!("veylon-selfupdate-name-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("veylon-node");
+        std::fs::write(&exe, b"NEW").unwrap();
+        // what Linux reports for a process whose file was renamed by an update, once or twice
+        for seen in ["veylon-node.old", "veylon-node.old.old", "veylon-node.old (deleted)"] {
+            assert_eq!(real_name(d.join(seen)), exe, "{seen}");
+        }
+        assert_eq!(real_name(exe.clone()), exe);
+        // nothing under the short name: the path is left as it is
+        assert_eq!(real_name(d.join("other.old")), d.join("other.old"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

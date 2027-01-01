@@ -18,4 +18,9 @@ hex.workspace = true
 sha2 = "0.10"
 thiserror = "2"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
-tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "time", "sync"], optional = true }
+
+[features]
+default = ["async"]
+# the Tokio transport and the port-map probe; a node links only the handshake and the key ratchet
+async = ["dep:tokio"]

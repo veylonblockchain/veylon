@@ -2640,7 +2640,7 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             peers.truncate(200);
             let waiting = node.lock().unwrap().chain.orphan_stats();
             Response::json(&json!({"self": net.me(), "node_id": net.node_id, "outbound": o, "inbound": i, "known_addresses": k,
-                "limits": {"outbound": crate::p2p::MAX_OUTBOUND, "inbound": crate::p2p::MAX_INBOUND, "outbound_per_group": crate::p2p::MAX_OUT_PER_GROUP}, "pq_transport": veylon_net::pq::stats(), "peers": peers, "discovery": discovery_status(net), "trust": net.trust.lock().unwrap().view(None), "overload": {"open_connections": veylon_net::limits::stats().0, "refused_connections": veylon_net::limits::stats().1, "rate_limited_requests": veylon_net::limits::stats().2, "waiting_blocks": waiting.0, "waiting_block_bytes": waiting.1}}))
+                "limits": {"outbound": crate::p2p::MAX_OUTBOUND, "inbound": crate::p2p::MAX_INBOUND, "outbound_per_group": crate::p2p::MAX_OUT_PER_GROUP}, "pq_transport": veylon_net::pq::stats(), "pq_links": veylon_net::pqws::stats(), "ws_requests": {"running": veylon_net::ws::load().0, "refused_busy": veylon_net::ws::load().1}, "peers": peers, "discovery": discovery_status(net), "trust": net.trust.lock().unwrap().view(None), "overload": {"open_connections": veylon_net::limits::stats().0, "refused_connections": veylon_net::limits::stats().1, "rate_limited_requests": veylon_net::limits::stats().2, "waiting_blocks": waiting.0, "waiting_block_bytes": waiting.1}}))
         }
         ("GET", ["mining"]) => {
             let n = node.lock().unwrap();

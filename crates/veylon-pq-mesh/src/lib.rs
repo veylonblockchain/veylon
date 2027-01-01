@@ -19,6 +19,7 @@ pub mod kademlia;
 pub mod nat_relay;
 pub mod padding;
 pub mod ratchet;
+#[cfg(feature = "async")]
 pub mod transport;
 pub mod webrtc_bridge;
 

@@ -101,6 +101,7 @@ static IDENTITY: RwLock<Option<Arc<mldsa::SigningKey>>> = RwLock::new(None);
 /// Set this process's long-term ML-DSA-65 transport identity (the node identity seed).
 pub fn set_identity_seed(seed: &[u8; 32]) {
     *IDENTITY.write().unwrap() = Some(Arc::new(mldsa::SigningKey::from_seed(seed)));
+    crate::pqws::set_identity_seed(seed);
 }
 
 /// The transport identity; a random ephemeral one is created on first use if none was set

@@ -13,6 +13,8 @@ webpki-roots = "1"
 socket2 = { version = "0.6", features = ["all"] }
 
 veylon-crypto.workspace = true
+# hybrid X25519 + ML-KEM-768 handshake and key ratchet for ws:// links
+veylon-pq-mesh = { path = "../veylon-pq-mesh", default-features = false }
 blake3.workspace = true
 chacha20poly1305.workspace = true
 hex.workspace = true

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 pub mod limits;
 pub mod pq;
+pub mod pqws;
 pub mod proxy;
 pub mod punch;
 pub mod side;
@@ -582,6 +583,37 @@ mod tests {
         // plain HTTP on the same port still works
         let (st, _) = request(&format!("127.0.0.1:{port}"), "GET", "/x", None, Duration::from_secs(5)).unwrap();
         assert_eq!(st, 200);
+    }
+
+    /// Hostile case: many requests on one link. A bounded number of handlers run at once, the rest
+    /// wait their turn and are all answered.
+    #[test]
+    fn a_flood_on_one_link_runs_a_bounded_number_of_handlers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let port = free_port();
+        let (now, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (n2, p2) = (now.clone(), peak.clone());
+        let h: Handler = Arc::new(move |_r: Request| {
+            p2.fetch_max(n2.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            n2.fetch_sub(1, Ordering::SeqCst);
+            Response::json(&serde_json::json!({}))
+        });
+        serve(&format!("127.0.0.1:{port}"), false, h).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let url = format!("ws://127.0.0.1:{port}/p2p/ws");
+        assert_eq!(request(&url, "GET", "/one", None, Duration::from_secs(5)).unwrap().0, 200);
+        let calls: Vec<_> = (0..200)
+            .map(|_| {
+                let u = url.clone();
+                std::thread::spawn(move || request(&u, "GET", "/slow", None, Duration::from_secs(20)).unwrap().0)
+            })
+            .collect();
+        for t in calls {
+            assert_eq!(t.join().unwrap(), 200);
+        }
+        let peak = peak.load(Ordering::SeqCst);
+        assert!(peak > 1 && peak <= 32, "handlers at once: {peak}");
     }
 
     /// Hostile case: a stranger comes through a tunnel on this computer and speaks over WebSocket.

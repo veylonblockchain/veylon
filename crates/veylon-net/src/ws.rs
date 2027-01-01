@@ -6,17 +6,21 @@
 //!   that can only dial out (home NAT, laptop, box without inbound) still receives gossip over the
 //!   connection it opened. Inbound connections are registered under the peer's advertised address
 //!   once its (ML-DSA-65 signed) hello has been verified by the node layer (`alias`).
-//! * Transport security of wss is CLASSICAL TLS provided by the host; authenticity of protocol data
-//!   relies on ML-DSA-65 signatures. See docs/SECURITY.md.
+//! * Between two nodes that both offer it, every data message is sealed with post-quantum keys (see
+//!   `pqws`), inside ws and wss alike. With an older peer the link is as before: ws is plain, wss is
+//!   the TLS of the host. Authenticity of protocol data relies on ML-DSA-65 signatures either way.
+use crate::pqws::{self, Link as Sealed};
 use crate::{Handler, Request};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::HeaderValue;
 use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
@@ -148,8 +152,15 @@ trait Outbox: Send + Sync {
     fn send(&self, m: Message) -> bool;
 }
 
+/// What only one thread at a time may touch: the protocol state and the keys of an encrypted link.
+struct Wire<S> {
+    ws: WebSocket<S>,
+    /// None on a plain link
+    sealed: Option<Sealed>,
+}
+
 struct Link<S> {
-    ws: Mutex<WebSocket<S>>,
+    wire: Mutex<Wire<S>>,
     /// a second handle of the same socket, to wait on and to shut down
     sock: TcpStream,
 }
@@ -166,13 +177,22 @@ impl<S: Read + Write + Raw + Send> Outbox for Link<S> {
         let mut moved = (0, Instant::now());
         loop {
             {
-                let mut ws = self.ws.lock().unwrap();
+                let mut wire = self.wire.lock().unwrap();
+                let Wire { ws, sealed } = &mut *wire;
                 let plain = ws.get_ref().written().is_some();
                 if plain && self.sock.set_nonblocking(true).is_err() {
                     break;
                 }
                 let r = match message.take() {
-                    Some(m) => ws.send(m), // what the socket does not take stays queued in `ws`
+                    // sealed under the lock it is written under, so records leave in their order.
+                    // What the socket does not take stays queued in `ws`.
+                    Some(m) => match sealed {
+                        Some(l) => match l.seal(&m) {
+                            Some(s) => ws.send(s),
+                            None => break,
+                        },
+                        None => ws.send(m),
+                    },
                     None => ws.flush(),
                 };
                 if plain && self.sock.set_nonblocking(false).is_err() {
@@ -211,6 +231,8 @@ pub struct Conn {
     outbound: bool,
     /// true for a connection that came out of hole punching (see punch.rs)
     punched: bool,
+    /// node id of the key the peer proved in the post-quantum handshake; None on a plain link
+    pq_peer: Option<String>,
 }
 
 impl Conn {
@@ -285,9 +307,127 @@ pub fn is_punched(conn_id: u64) -> bool {
     reg().lock().unwrap().by_id.get(&conn_id).is_some_and(|c| c.punched)
 }
 
+/// On an encrypted link, the node id of the key the peer proved it holds. None on a plain link.
+pub fn pq_peer(conn_id: u64) -> Option<String> {
+    reg().lock().unwrap().by_id.get(&conn_id).and_then(|c| c.pq_peer.clone())
+}
+
+/// Close a connection and forget its addresses. Its thread sees the flag and shuts the socket.
+pub fn close(conn_id: u64) {
+    let mut r = reg().lock().unwrap();
+    if let Some(c) = r.by_id.remove(&conn_id) {
+        c.alive.store(false, Ordering::Relaxed);
+    }
+    r.by_addr.retain(|_, v| v.id != conn_id);
+}
+
+/// Live connections: (encrypted, plain).
+pub fn link_counts() -> (usize, usize) {
+    let r = reg().lock().unwrap();
+    let live = r.by_id.values().filter(|c| c.alive());
+    live.fold((0, 0), |(e, p), c| if c.pq_peer.is_some() { (e + 1, p) } else { (e, p + 1) })
+}
+
 /// The address a connection was dialed to (inbound ones: `inbound:<ip:port>`).
 pub fn remote_of(conn_id: u64) -> Option<String> {
     reg().lock().unwrap().by_id.get(&conn_id).map(|c| c.remote.clone())
+}
+
+// A request from a peer runs on its own thread, so without a limit a flood turns into thousands of
+// threads. A bounded number run at once; the rest wait their turn on their connection, which keeps
+// being read, so a reply to our own request is never stuck behind them.
+const RUNNING_PER_CONN: usize = 32;
+const RUNNING_TOTAL: usize = 256;
+const WAITING_PER_CONN: usize = 4096;
+const WAITING_BYTES_TOTAL: usize = 64 << 20;
+/// The peer gives up on a request long before this, so an older one is not worth running.
+const WAITING_MAX: Duration = Duration::from_secs(10);
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static WAITING_BYTES: AtomicUsize = AtomicUsize::new(0);
+static BUSY: AtomicU64 = AtomicU64::new(0);
+
+/// Peer requests running now, and how many were refused because there was no room.
+pub fn load() -> (usize, u64) {
+    (RUNNING.load(Ordering::Relaxed), BUSY.load(Ordering::Relaxed))
+}
+
+/// The right to run one request handler; given back on drop, also when the handler panics.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    /// Only the thread of a connection takes its slots, so the per-connection check cannot race.
+    fn take(conn: &Arc<AtomicUsize>) -> Option<Slot> {
+        if conn.load(Ordering::Acquire) >= RUNNING_PER_CONN {
+            return None;
+        }
+        RUNNING.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < RUNNING_TOTAL).then_some(n + 1)).ok()?;
+        conn.fetch_add(1, Ordering::AcqRel);
+        Some(Slot(conn.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Requests of one connection that wait for a slot, oldest first.
+#[derive(Default)]
+struct Waiting {
+    q: VecDeque<(Frame, Vec<u8>, Instant)>,
+    bytes: usize,
+}
+
+impl Waiting {
+    /// Err(request id) when there is no room. One request always fits, however large it is.
+    fn push(&mut self, f: Frame, body: Vec<u8>) -> Result<(), u64> {
+        if !self.q.is_empty() && (self.q.len() >= WAITING_PER_CONN || WAITING_BYTES.load(Ordering::Relaxed) + body.len() > WAITING_BYTES_TOTAL) {
+            return Err(f.i);
+        }
+        self.bytes += body.len();
+        WAITING_BYTES.fetch_add(body.len(), Ordering::Relaxed);
+        self.q.push_back((f, body, Instant::now()));
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<(Frame, Vec<u8>, Instant)> {
+        let next = self.q.pop_front()?;
+        self.bytes -= next.1.len();
+        WAITING_BYTES.fetch_sub(next.1.len(), Ordering::Relaxed);
+        Some(next)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+fn reply(i: u64, status: u16, body: &[u8]) -> Message {
+    message(Frame { t: "r".into(), i, m: String::new(), p: String::new(), s: status, b: String::new() }, body)
+}
+
+/// Run one request of a peer on its own thread.
+fn run_request(slot: Slot, f: Frame, body: Vec<u8>, handler: Handler, c: Arc<Conn>, headers: HashMap<String, String>, peer: SocketAddr) {
+    // if the system has no thread to give, the request is dropped and the connection lives on
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _slot = slot;
+        let (path, qs) = f.p.split_once('?').unwrap_or((&f.p, ""));
+        let query = qs
+            .split('&')
+            .filter(|x| !x.is_empty())
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                (crate::url_decode(k), crate::url_decode(v))
+            })
+            .collect();
+        let req = Request { method: f.m, path: path.to_string(), query, headers, body, peer, conn_id: Some(c.id) };
+        let resp = handler(req);
+        c.out.send(reply(f.i, resp.status, &resp.body));
+    });
 }
 
 /// Run the WebSocket protocol over a TCP connection that hole punching produced. Exactly one side
@@ -301,12 +441,36 @@ pub fn adopt(stream: TcpStream, peer: SocketAddr, client: bool) -> Result<Arc<Co
     let remote = format!("punch:{peer}");
     if client {
         let target = format!("ws://{peer}/p2p/ws");
-        let (ws, _) = tungstenite::client::client_with_config(target.as_str(), Plain::new(stream), socket_config()).map_err(|e| format!("punched ws handshake {peer}: {e}"))?;
-        spawn_conn(ws, remote, handler, peer, HashMap::new(), true, true)
+        let (ws, sealed) = upgrade_to(&target, Plain::new(stream)).map_err(|e| format!("punched ws handshake {peer}: {e}"))?;
+        spawn_conn(ws, sealed, remote, handler, peer, HashMap::new(), true, true)
     } else {
-        let ws = tungstenite::accept_with_config(Plain::new(stream), socket_config()).map_err(|e| format!("punched ws accept {peer}: {e}"))?;
-        spawn_conn(ws, remote, handler, peer, HashMap::new(), false, true)
+        let mut offered = false;
+        // the callback type is tungstenite's
+        #[allow(clippy::result_large_err)]
+        let answer = |req: &tungstenite::handshake::server::Request, mut resp: tungstenite::handshake::server::Response| {
+            offered = pqws::enabled() && req.headers().get(pqws::HEADER).is_some_and(|v| v == pqws::OFFER);
+            if offered {
+                resp.headers_mut().insert(pqws::HEADER, HeaderValue::from_static(pqws::OFFER));
+            }
+            Ok(resp)
+        };
+        let mut ws = tungstenite::accept_hdr_with_config(Plain::new(stream), answer, socket_config()).map_err(|e| format!("punched ws accept {peer}: {e}"))?;
+        let sealed = if offered { Some(pqws::server(&mut ws)?) } else { None };
+        spawn_conn(ws, sealed, remote, handler, peer, HashMap::new(), false, true)
     }
+}
+
+/// Client side of the upgrade: offer encryption and run its handshake when the server accepts.
+fn upgrade_to<S: Read + Write>(target: &str, stream: S) -> Result<(WebSocket<S>, Option<Sealed>), String> {
+    let mut req = target.into_client_request().map_err(|e| e.to_string())?;
+    let offered = pqws::enabled();
+    if offered {
+        req.headers_mut().insert(pqws::HEADER, HeaderValue::from_static(pqws::OFFER));
+    }
+    let (mut ws, resp) = tungstenite::client::client_with_config(req, stream, socket_config()).map_err(|e| e.to_string())?;
+    let accepted = offered && resp.headers().get(pqws::HEADER).is_some_and(|v| v == pqws::OFFER);
+    let sealed = if accepted { Some(pqws::client(&mut ws)?) } else { None };
+    Ok((ws, sealed))
 }
 
 /// True only while a WebSocket session to `addr` is still open.
@@ -322,10 +486,12 @@ pub fn connection_count() -> usize {
 /// a browser adds `origin`). Every request on the socket keeps them.
 const CALLER_HEADERS: [&str; 5] = ["cf-connecting-ip", "x-real-ip", "x-forwarded-for", "origin", "host"];
 
-fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: String, handler: Handler, peer: SocketAddr, caller: HashMap<String, String>, outbound: bool, punched: bool) -> Result<Arc<Conn>, String> {
+#[allow(clippy::too_many_arguments)]
+fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, sealed: Option<Sealed>, remote: String, handler: Handler, peer: SocketAddr, caller: HashMap<String, String>, outbound: bool, punched: bool) -> Result<Arc<Conn>, String> {
     let sock = ws.get_ref().socket().try_clone().map_err(|e| format!("{remote}: {e}"))?;
     let _ = sock.set_read_timeout(Some(IDLE_WAKE));
-    let link = Arc::new(Link { ws: Mutex::new(ws), sock });
+    let pq_peer = sealed.as_ref().map(|l| l.peer_id().to_string());
+    let link = Arc::new(Link { wire: Mutex::new(Wire { ws, sealed }), sock });
     let conn = Arc::new(Conn {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         remote,
@@ -336,6 +502,7 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
         alive: AtomicBool::new(true),
         outbound,
         punched,
+        pq_peer,
     });
     reg().lock().unwrap().by_id.insert(conn.id, conn.clone());
     let c = conn.clone();
@@ -345,8 +512,29 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
         // the handshake may already have read the first frames
         let mut buffered = true;
         let mut empty_wakes = 0u32;
+        let running = Arc::new(AtomicUsize::new(0));
+        let mut waiting = Waiting::default();
+        // request ids to refuse, and whether the peer has not yet taken what was written to it
+        let mut refused: Vec<u64> = vec![];
+        let mut stuck = false;
         loop {
-            if !buffered {
+            if !c.alive() {
+                break;
+            }
+            while !waiting.q.is_empty() {
+                let Some(slot) = Slot::take(&running) else { break };
+                let Some((f, body, since)) = waiting.pop() else { break };
+                if since.elapsed() > WAITING_MAX {
+                    BUSY.fetch_add(1, Ordering::Relaxed);
+                    refused.push(f.i);
+                } else {
+                    run_request(slot, f, body, handler.clone(), c.clone(), caller.clone(), peer);
+                }
+            }
+            if !waiting.q.is_empty() || !refused.is_empty() {
+                // a slot frees soon: look again without sleeping on the socket
+                std::thread::sleep(Duration::from_millis(2));
+            } else if !buffered {
                 // wait for the peer without holding the connection, so anyone can send meanwhile
                 match link.sock.peek(&mut [0u8; 1]) {
                     Ok(0) => break,
@@ -363,13 +551,25 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
             let mut got = vec![];
             let mut broken = false;
             {
-                let mut ws = link.ws.lock().unwrap();
+                let mut wire = link.wire.lock().unwrap();
+                let Wire { ws, sealed } = &mut *wire;
                 // non-blocking only while the connection is held, so writers never see it
                 if link.sock.set_nonblocking(true).is_err() {
                     break;
                 }
                 while got.len() < 32 {
                     match ws.read() {
+                        // on an encrypted link only the next sealed record is accepted
+                        Ok(m @ (Message::Text(_) | Message::Binary(_))) => match sealed {
+                            Some(l) => match l.open(&m) {
+                                Some(plain) => got.push(plain),
+                                None => {
+                                    broken = true;
+                                    break;
+                                }
+                            },
+                            None => got.push(m),
+                        },
                         Ok(m) => got.push(m),
                         Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
                         Err(_) => {
@@ -385,12 +585,33 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
                     broken |= link.sock.set_nonblocking(false).is_err();
                 }
                 let failed = |r: Result<(), tungstenite::Error>| r.is_err_and(|e| !(plain && would_block(&e)));
+                // Refusals are only queued, never waited for. To a peer that is not taking what it was
+                // already sent, none are added, so they cannot pile up.
+                if !stuck {
+                    for i in refused.drain(..) {
+                        let m = reply(i, 503, b"busy");
+                        let m = match sealed {
+                            Some(l) => match l.seal(&m) {
+                                Some(s) => s,
+                                None => {
+                                    broken = true;
+                                    break;
+                                }
+                            },
+                            None => m,
+                        };
+                        broken |= failed(ws.write(m));
+                    }
+                }
+                refused.clear();
                 if last_ping.elapsed() >= PING_EVERY {
                     broken |= failed(ws.write(Message::Ping(Vec::new().into())));
                     last_ping = Instant::now();
                 }
-                // pings and the answers to the peer's pings
-                broken |= failed(ws.flush());
+                // pings, the answers to the peer's pings, and refusals
+                let flushed = ws.flush();
+                stuck = matches!(&flushed, Err(e) if would_block(e));
+                broken |= failed(flushed);
                 if plain {
                     broken |= link.sock.set_nonblocking(false).is_err();
                 }
@@ -411,22 +632,10 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
                     }
                 } else if f.t == "q" {
                     *c.used.lock().unwrap() = Instant::now();
-                    let (h, c2, headers) = (handler.clone(), c.clone(), caller.clone());
-                    std::thread::spawn(move || {
-                        let (path, qs) = f.p.split_once('?').unwrap_or((&f.p, ""));
-                        let query = qs
-                            .split('&')
-                            .filter(|x| !x.is_empty())
-                            .map(|kv| {
-                                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-                                (crate::url_decode(k), crate::url_decode(v))
-                            })
-                            .collect();
-                        let req = Request { method: f.m, path: path.to_string(), query, headers, body, peer, conn_id: Some(c2.id) };
-                        let resp = h(req);
-                        let r = Frame { t: "r".into(), i: f.i, m: String::new(), p: String::new(), s: resp.status, b: String::new() };
-                        c2.out.send(message(r, &resp.body));
-                    });
+                    if let Err(i) = waiting.push(f, body) {
+                        BUSY.fetch_add(1, Ordering::Relaxed);
+                        refused.push(i);
+                    }
                 }
             }
             if broken || last_rx.elapsed() > Duration::from_secs(30) {
@@ -437,9 +646,9 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
                 if pending.is_empty() {
                     c.alive.store(false, Ordering::Relaxed);
                     drop(pending);
-                    let mut ws = link.ws.lock().unwrap();
-                    let _ = ws.close(None);
-                    let _ = ws.flush();
+                    let mut wire = link.wire.lock().unwrap();
+                    let _ = wire.ws.close(None);
+                    let _ = wire.ws.flush();
                     break;
                 }
             }
@@ -457,14 +666,25 @@ fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: 
 /// Server side: complete the upgrade on an accepted socket and run the connection.
 pub fn accept(mut stream: TcpStream, key: &str, peer: SocketAddr, handler: Handler, upgrade: &HashMap<String, String>) {
     let accept = tungstenite::handshake::derive_accept_key(key.trim().as_bytes());
-    let resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+    let offered = pqws::enabled() && upgrade.get(pqws::HEADER).is_some_and(|v| v.trim() == pqws::OFFER);
+    let extra = if offered { format!("X-Veylon-PQ: {}\r\n", pqws::OFFER) } else { String::new() };
+    let resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{extra}\r\n");
     if stream.write_all(resp.as_bytes()).is_err() {
         return;
     }
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let ws = WebSocket::from_raw_socket(Plain::new(stream), Role::Server, socket_config());
+    let mut ws = WebSocket::from_raw_socket(Plain::new(stream), Role::Server, socket_config());
+    let sealed = if offered {
+        let _ = ws.get_ref().sock.set_read_timeout(Some(Duration::from_secs(10)));
+        match pqws::server(&mut ws) {
+            Ok(l) => Some(l),
+            Err(_) => return,
+        }
+    } else {
+        None
+    };
     let caller = CALLER_HEADERS.iter().filter_map(|k| upgrade.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
-    let _ = spawn_conn(ws, format!("inbound:{peer}"), handler, peer, caller, false, false);
+    let _ = spawn_conn(ws, sealed, format!("inbound:{peer}"), handler, peer, caller, false, false);
 }
 
 fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
@@ -497,11 +717,11 @@ fn dial(url: &str) -> Result<Arc<Conn>, String> {
     let handler = OUT_HANDLER.get().cloned().unwrap_or_else(|| Arc::new(|_r: Request| crate::Response::error(404, "no handler")));
     let conn = if tls {
         let s = crate::tls::connect(&host, tcp)?;
-        let (ws, _) = tungstenite::client::client_with_config(target.as_str(), s, socket_config()).map_err(|e| format!("ws handshake {url}: {e}"))?;
-        spawn_conn(ws, url.to_string(), handler, addr, HashMap::new(), true, false)?
+        let (ws, sealed) = upgrade_to(&target, s).map_err(|e| format!("ws handshake {url}: {e}"))?;
+        spawn_conn(ws, sealed, url.to_string(), handler, addr, HashMap::new(), true, false)?
     } else {
-        let (ws, _) = tungstenite::client::client_with_config(target.as_str(), Plain::new(tcp), socket_config()).map_err(|e| format!("ws handshake {url}: {e}"))?;
-        spawn_conn(ws, url.to_string(), handler, addr, HashMap::new(), true, false)?
+        let (ws, sealed) = upgrade_to(&target, Plain::new(tcp)).map_err(|e| format!("ws handshake {url}: {e}"))?;
+        spawn_conn(ws, sealed, url.to_string(), handler, addr, HashMap::new(), true, false)?
     };
     reg().lock().unwrap().by_addr.insert(url.to_string(), conn.clone());
     Ok(conn)
@@ -575,6 +795,7 @@ mod tests {
         for t in hs {
             t.join().unwrap();
         }
+        assert!(pq_peer(lookup(&url).unwrap().id).is_some(), "the large messages travelled sealed");
     }
 
     /// An idle connection answers at once, and one this node opened and left unused is closed and
@@ -610,7 +831,7 @@ mod tests {
         for i in 0..6 {
             let t = Instant::now();
             let (st, body) = request(&url, "GET", "/p2p/pow/headers?from=1&limit=500", None, Duration::from_secs(20)).unwrap();
-            println!("request {i}: HTTP {st}, {} bytes in {:?}", body.len(), t.elapsed());
+            println!("request {i}: HTTP {st}, {} bytes in {:?}, sealed: {}", body.len(), t.elapsed(), lookup(&url).and_then(|c| pq_peer(c.id)).is_some());
             assert_eq!(st, 200);
             assert_eq!(*first.get_or_insert(body.len()), body.len());
             std::thread::sleep(Duration::from_secs(if i == 2 { 40 } else { 7 }));

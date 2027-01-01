@@ -58,6 +58,8 @@ pub const AD_MAX_AGE_MS: u64 = 24 * 3600 * 1000;
 pub const AD_MAX_SKEW_MS: u64 = 10 * 60 * 1000;
 pub const CAP_BLOCKS: u32 = 1;
 pub const CAP_INBOUND: u32 = 2;
+/// encrypts its `ws://` and `wss://` links (`veylon_net::pqws`)
+pub const CAP_PQWS: u32 = 4;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Bootnode {
@@ -179,7 +181,8 @@ pub fn make_ad(key: &SigningKey, addr: &str, genesis_hex: &str, height: u64, ts_
 
 pub fn make_ad_with(key: &SigningKey, addr: &str, alt: &[String], genesis_hex: &str, height: u64, ts_ms: u64) -> Ad {
     let addrs = alt.iter().filter(|a| valid_address(a) && *a != addr).take(AD_MAX_ALT).cloned().collect();
-    let mut a = Ad { addr: addr.into(), genesis_hash: genesis_hex.into(), height, caps: CAP_BLOCKS | CAP_INBOUND, ts_ms, node_pk: hex::encode(key.public_key()), addrs, expires_ms: ts_ms + AD_MAX_AGE_MS, ..Default::default() };
+    let caps = CAP_BLOCKS | CAP_INBOUND | if veylon_net::pqws::enabled() { CAP_PQWS } else { 0 };
+    let mut a = Ad { addr: addr.into(), genesis_hash: genesis_hex.into(), height, caps, ts_ms, node_pk: hex::encode(key.public_key()), addrs, expires_ms: ts_ms + AD_MAX_AGE_MS, ..Default::default() };
     a.sig = hex::encode(key.sign(&ad_msg(&a)));
     a.sig2 = hex::encode(key.sign(&ad_msg2(&a)));
     a

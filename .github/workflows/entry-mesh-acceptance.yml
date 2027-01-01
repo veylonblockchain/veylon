@@ -1,0 +1,93 @@
+# Entry Mesh acceptance on a computer outside the project: the node built from this branch, the same
+# static way the released packages are built, runs the
+# drill on a private local test network. The drill never mines on or touches mainnet.
+# The job "live" is the proof on a computer outside the project: the same node, with every known door
+# and web list blocked, finds mainnet through the public DHT and syncs it from zero. It only reads.
+# The Sybil phase has its own runner, and the test nodes are capped below the whole machine, so that a
+# heavy drill can lose test nodes but never the runner itself.
+name: entry-mesh-acceptance
+on:
+  push:
+    branches: ["entry-mesh/**"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { phases: "ABCEFHG", scale: "108" }
+          - { phases: "D", scale: "108" }
+          - { phases: "D", scale: "36" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the node from this branch
+        run: |
+          set -euo pipefail
+          python3 -m venv "$HOME/zig"
+          "$HOME/zig/bin/pip" install --quiet ziglang==0.15.2 cargo-zigbuild==0.25.1
+          export PATH="$HOME/zig/bin:$PATH"
+          rustup target add x86_64-unknown-linux-musl
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p veylon-node
+          mkdir bin && cp target/x86_64-unknown-linux-musl/release/veylon-node bin/
+          ./bin/veylon-node --version
+      - name: entry mesh drill, phases ${{ matrix.phases }} at time scale ${{ matrix.scale }}, 100 fake identities in phase D
+        run: |
+          nproc; free -m
+          mkdir work
+          # 120 nodes need more processes and threads than the runner service allows by default
+          sudo sysctl -w kernel.threads-max=400000 kernel.pid_max=4194304 vm.max_map_count=1048576 || true
+          sudo systemd-run --scope --quiet -p MemoryMax=13G -p MemorySwapMax=0 -p CPUQuota=350% -p TasksMax=infinity -p OOMPolicy=continue \
+            env HOME="$HOME" PATH="$PATH" MESH_PHASES=${{ matrix.phases }} MESH_SCALE=${{ matrix.scale }} MESH_SYBIL_GAP=2 \
+            prlimit --nofile=65535 --nproc=unlimited \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            nice -n 5 timeout --signal=INT 150m python3 -I scripts/entry_mesh_drill.py "$PWD/bin/veylon-node" "$PWD/work" 100
+      - name: memory at the end, and anything the system stopped for lack of it
+        if: always()
+        run: |
+          free -m
+          sudo dmesg | grep -iE 'out of memory|oom-kill|killed process' | tail -n 20 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: entry-mesh-results-${{ matrix.phases }}-${{ matrix.scale }}
+          path: work/results.json
+          retention-days: 14
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    env:
+      REF_HOST: veylon-laptop.fthelper.app
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the node from this branch
+        run: |
+          set -euo pipefail
+          python3 -m venv "$HOME/zig"
+          "$HOME/zig/bin/pip" install --quiet ziglang==0.15.2 cargo-zigbuild==0.25.1
+          export PATH="$HOME/zig/bin:$PATH"
+          rustup target add x86_64-unknown-linux-musl
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p veylon-node
+          mkdir bin && cp target/x86_64-unknown-linux-musl/release/veylon-node bin/
+          ./bin/veylon-node --version
+      - name: block every known door and web list, then sync mainnet from zero
+        run: |
+          set -euo pipefail
+          REF_IP=$(getent ahostsv4 "$REF_HOST" | awk 'NR==1{print $1}')
+          echo "::add-mask::$REF_IP"
+          for h in veylon-gcp.fthelper.app veylon-laptop.fthelper.app veylon.fthelper.app aegisai-sol.github.io raw.githubusercontent.com qv-main-seed-production.up.railway.app; do
+            echo "127.0.0.1 $h" | sudo tee -a /etc/hosts >/dev/null
+            echo "::1 $h" | sudo tee -a /etc/hosts >/dev/null
+          done
+          getent hosts veylon-gcp.fthelper.app aegisai-sol.github.io
+          REF_IP="$REF_IP" python3 -I scripts/mesh_live_check.py "$PWD/bin/veylon-node" "$PWD/work"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: entry-mesh-results-live
+          path: work/mesh-live.json
+          retention-days: 14
