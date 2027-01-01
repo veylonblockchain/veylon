@@ -28,7 +28,7 @@
     while (table.rows.length > 1) table.deleteRow(1);
     table.hidden = true; result = '';
     state.textContent = 'Loading the proof code\u2026';
-    const w = new Worker('./assets/numbers-worker.js?v=3.0.44', {type: 'module'});
+    const w = new Worker('./assets/numbers-worker.js?v=3.0.45', {type: 'module'});
     const done = text => { state.textContent = text; btn.disabled = false; w.terminate(); };
     w.onerror = () => done('This browser could not run the test. Try the newest version of it.');
     w.onmessage = e => {

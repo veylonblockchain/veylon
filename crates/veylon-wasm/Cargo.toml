@@ -13,6 +13,7 @@ veylon-crypto.workspace = true
 veylon-types.workspace = true
 veylon-wallet-core.workspace = true
 veylon-vey.workspace = true
+veylon-btcswap = { path = "../veylon-btcswap" }
 serde_json.workspace = true
 serde.workspace = true
 hex.workspace = true

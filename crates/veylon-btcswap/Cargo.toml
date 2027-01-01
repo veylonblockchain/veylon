@@ -1,0 +1,17 @@
+[package]
+name = "veylon-btcswap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BTC <-> VEY atomic swaps: Bitcoin HTLC script, claim and refund, secret recovery and timing rules"
+
+[dependencies]
+# rust-bitcoin (CC0-1.0)
+bitcoin = "0.32"
+veylon-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

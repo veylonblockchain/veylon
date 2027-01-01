@@ -1,5 +1,423 @@
 /* @ts-self-types="./veylon_wasm.d.ts" */
 
+/**
+ * Bitcoin block headers from a built-in starting block, checked one by one.
+ */
+export class BtcChain {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        BtcChainFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_btcchain_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    base() {
+        const ret = wasm.btcchain_base(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * The block id at a height, to see where another server's chain leaves this one. "" when not known.
+     * @param {number} height
+     * @returns {string}
+     */
+    block_hash(height) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.btcchain_block_hash(this.__wbg_ptr, height);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Confirmations of a transaction, proven by its Merkle path.
+     * @param {string} tx
+     * @param {number} height
+     * @param {string} branch_json
+     * @param {number} pos
+     * @returns {number}
+     */
+    confirmations(tx, height, branch_json, pos) {
+        const val3 = +height;
+        const val4 = +pos;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(tx, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(branch_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.btcchain_confirmations(this.__wbg_ptr, ptr0, len0, val3, ptr1, len1, val4);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * Add consecutive headers (a JSON list of 80-byte hex) starting at `from_height`.
+     * @param {number} from_height
+     * @param {string} headers_json
+     * @returns {number}
+     */
+    connect(from_height, headers_json) {
+        const val2 = +from_height;
+        const ptr0 = passStringToWasm0(headers_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.btcchain_connect(this.__wbg_ptr, val2, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * The header at a height, for saving. "" when not known.
+     * @param {number} height
+     * @returns {string}
+     */
+    header_hex(height) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.btcchain_header_hex(this.__wbg_ptr, height);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {string} network
+     * @param {string} checkpoint_json
+     */
+    constructor(network, checkpoint_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(network, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(checkpoint_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.btcchain_new(ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        BtcChainFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The payment of a swap lock, proven to be in a block: `{txid, vout, sats, exact, confirmations}`.
+     * @param {Swap} swap
+     * @param {number} timeout
+     * @param {string} tx_hex
+     * @param {number} height
+     * @param {string} branch_json
+     * @param {number} pos
+     * @returns {string}
+     */
+    payment(swap, timeout, tx_hex, height, branch_json, pos) {
+        let deferred7_0;
+        let deferred7_1;
+        try {
+            _assertClass(swap, Swap);
+            const val3 = +timeout;
+            const val4 = +height;
+            const val5 = +pos;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(branch_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.btcchain_payment(this.__wbg_ptr, swap.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1, val5);
+            var ptr6 = ret[0];
+            var len6 = ret[1];
+            if (ret[3]) {
+                ptr6 = 0; len6 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred7_0 = ptr6;
+            deferred7_1 = len6;
+            return getStringFromWasm0(ptr6, len6);
+        } finally {
+            wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    tip() {
+        const ret = wasm.btcchain_tip(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) BtcChain.prototype[Symbol.dispose] = BtcChain.prototype.free;
+
+/**
+ * One swap, proven by its three signed messages.
+ */
+export class Swap {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        SwapFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_swap_free(ptr, 0);
+    }
+    /**
+     * What a Bitcoin transaction says about the lock: `{exact, vout, sats}`. The transaction is not
+     * proven to be in a block by this; use `BtcChain::payment` for that.
+     * @param {number} timeout
+     * @param {string} tx_hex
+     * @returns {string}
+     */
+    funding(timeout, tx_hex) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const val2 = +timeout;
+            const ptr0 = passStringToWasm0(tx_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.swap_funding(this.__wbg_ptr, val2, ptr0, len0);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
+     * The Bitcoin address of the lock with this timeout.
+     * @param {number} timeout
+     * @returns {string}
+     */
+    lock_address(timeout) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.swap_lock_address(this.__wbg_ptr, timeout);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * @param {string} chain
+     * @param {string} offer_json
+     * @param {string} take_json
+     * @param {string} accept_json
+     */
+    constructor(chain, offer_json, take_json, accept_json) {
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passStringToWasm0(chain, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(offer_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(take_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passStringToWasm0(accept_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.swap_new(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        SwapFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The next step for `role`. `btc_json` and `htlc_json` are "" when there is nothing yet;
+     * `htlc_json` is the node's answer exactly as received.
+     * @param {string} side
+     * @param {string} mine_json
+     * @param {number} now
+     * @param {number} btc_tip
+     * @param {string} btc_json
+     * @param {number} vey_height
+     * @param {string} htlc_json
+     * @returns {string}
+     */
+    next(side, mine_json, now, btc_tip, btc_json, vey_height, htlc_json) {
+        let deferred9_0;
+        let deferred9_1;
+        try {
+            const val5 = +now;
+            const val6 = +btc_tip;
+            const val7 = +vey_height;
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+            try {
+                ptr0 = passStringToWasm0(side, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(mine_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(btc_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passStringToWasm0(htlc_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len3 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.swap_next(this.__wbg_ptr, ptr0, len0, ptr1, len1, val5, val6, ptr2, len2, val7, ptr3, len3);
+            var ptr8 = ret[0];
+            var len8 = ret[1];
+            if (ret[3]) {
+                ptr8 = 0; len8 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred9_0 = ptr8;
+            deferred9_1 = len8;
+            return getStringFromWasm0(ptr8, len8);
+        } finally {
+            wasm.__wbindgen_free(deferred9_0, deferred9_1, 1);
+        }
+    }
+    /**
+     * The secret, read from a Bitcoin transaction that took the lock. "" for a refund or another spend.
+     * @param {number} timeout
+     * @param {string} funding_txid
+     * @param {number} vout
+     * @param {string} spend_hex
+     * @returns {string}
+     */
+    secret_from_btc(timeout, funding_txid, vout, spend_hex) {
+        let deferred6_0;
+        let deferred6_1;
+        try {
+            const val3 = +timeout;
+            const val4 = +vout;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(funding_txid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(spend_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.swap_secret_from_btc(this.__wbg_ptr, val3, ptr0, len0, val4, ptr1, len1);
+            var ptr5 = ret[0];
+            var len5 = ret[1];
+            if (ret[3]) {
+                ptr5 = 0; len5 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred6_0 = ptr5;
+            deferred6_1 = len5;
+            return getStringFromWasm0(ptr5, len5);
+        } finally {
+            wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+        }
+    }
+    /**
+     * The id of a transaction that spends this payment of the lock, or "" when it spends something else.
+     * Nothing more is proven: the transaction is real only once it is shown to be in a block.
+     * @param {string} funding_txid
+     * @param {number} vout
+     * @param {string} spend_hex
+     * @returns {string}
+     */
+    spends(funding_txid, vout, spend_hex) {
+        let deferred5_0;
+        let deferred5_1;
+        try {
+            const val3 = +vout;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(funding_txid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(spend_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.swap_spends(this.__wbg_ptr, ptr0, len0, val3, ptr1, len1);
+            var ptr4 = ret[0];
+            var len4 = ret[1];
+            if (ret[3]) {
+                ptr4 = 0; len4 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred5_0 = ptr4;
+            deferred5_1 = len4;
+            return getStringFromWasm0(ptr4, len4);
+        } finally {
+            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    terms() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.swap_terms(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) Swap.prototype[Symbol.dispose] = Swap.prototype.free;
+
 export class WebWallet {
     static __wrap(ptr) {
         const obj = Object.create(WebWallet.prototype);
@@ -1902,6 +2320,204 @@ export class WebWallet {
         }
     }
     /**
+     * The signed Bitcoin transaction that takes the lock with the secret. `secret_hex` is "" for
+     * the side that made the secret.
+     * @param {Swap} swap
+     * @param {string} side
+     * @param {number} timeout
+     * @param {string} funding_txid
+     * @param {number} vout
+     * @param {number} sats
+     * @param {string} to_address
+     * @param {number} fee_sats
+     * @param {string} secret_hex
+     * @returns {string}
+     */
+    swap_btc_claim(swap, side, timeout, funding_txid, vout, sats, to_address, fee_sats, secret_hex) {
+        let deferred10_0;
+        let deferred10_1;
+        try {
+            _assertClass(swap, Swap);
+            const val5 = +timeout;
+            const val6 = +vout;
+            const val7 = +sats;
+            const val8 = +fee_sats;
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+            try {
+                ptr0 = passStringToWasm0(side, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(funding_txid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(to_address, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passStringToWasm0(secret_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len3 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.webwallet_swap_btc_claim(this.__wbg_ptr, swap.__wbg_ptr, ptr0, len0, val5, ptr1, len1, val6, val7, ptr2, len2, val8, ptr3, len3);
+            var ptr9 = ret[0];
+            var len9 = ret[1];
+            if (ret[3]) {
+                ptr9 = 0; len9 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred10_0 = ptr9;
+            deferred10_1 = len9;
+            return getStringFromWasm0(ptr9, len9);
+        } finally {
+            wasm.__wbindgen_free(deferred10_0, deferred10_1, 1);
+        }
+    }
+    /**
+     * My Bitcoin public key for the offer or take with this number.
+     * @param {number} nonce
+     * @returns {string}
+     */
+    swap_btc_key(nonce) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.webwallet_swap_btc_key(this.__wbg_ptr, nonce);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The signed Bitcoin transaction that takes my own coins back after the timeout.
+     * @param {Swap} swap
+     * @param {string} side
+     * @param {number} timeout
+     * @param {string} funding_txid
+     * @param {number} vout
+     * @param {number} sats
+     * @param {string} to_address
+     * @param {number} fee_sats
+     * @returns {string}
+     */
+    swap_btc_refund(swap, side, timeout, funding_txid, vout, sats, to_address, fee_sats) {
+        let deferred9_0;
+        let deferred9_1;
+        try {
+            _assertClass(swap, Swap);
+            const val4 = +timeout;
+            const val5 = +vout;
+            const val6 = +sats;
+            const val7 = +fee_sats;
+            let ptr0, len0, ptr1, len1, ptr2, len2;
+            try {
+                ptr0 = passStringToWasm0(side, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(funding_txid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(to_address, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.webwallet_swap_btc_refund(this.__wbg_ptr, swap.__wbg_ptr, ptr0, len0, val4, ptr1, len1, val5, val6, ptr2, len2, val7);
+            var ptr8 = ret[0];
+            var len8 = ret[1];
+            if (ret[3]) {
+                ptr8 = 0; len8 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred9_0 = ptr8;
+            deferred9_1 = len8;
+            return getStringFromWasm0(ptr8, len8);
+        } finally {
+            wasm.__wbindgen_free(deferred9_0, deferred9_1, 1);
+        }
+    }
+    /**
+     * The fingerprint of the secret of my take.
+     * @param {number} take_nonce
+     * @returns {string}
+     */
+    swap_hash(take_nonce) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.webwallet_swap_hash(this.__wbg_ptr, take_nonce);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * My secret for this swap, as the taker. Showing it on either chain is what releases the coins.
+     * @param {Swap} swap
+     * @returns {string}
+     */
+    swap_secret(swap) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            _assertClass(swap, Swap);
+            const ret = wasm.webwallet_swap_secret(this.__wbg_ptr, swap.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Sign a swap message for the network of this wallet. Returns the message as it travels.
+     * @param {string} body_json
+     * @returns {string}
+     */
+    swap_sign(body_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(body_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.webwallet_swap_sign(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * @returns {bigint}
      */
     synced_height() {
@@ -2370,6 +2986,99 @@ export function set_network(name) {
 }
 
 /**
+ * Is this an address of that Bitcoin network ("bitcoin", "signet" or "regtest")?
+ * @param {string} network
+ * @param {string} address
+ * @returns {boolean}
+ */
+export function swap_address_ok(network, address) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(network, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(address, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.swap_address_ok(ptr0, len0, ptr1, len1);
+    return ret !== 0;
+}
+
+/**
+ * A fresh number for a new offer or take.
+ * @returns {number}
+ */
+export function swap_new_nonce() {
+    const ret = wasm.swap_new_nonce();
+    return ret;
+}
+
+/**
+ * Check a received message: signature and contents. Returns `{id, from, body}`.
+ * @param {string} chain
+ * @param {string} message_json
+ * @returns {string}
+ */
+export function swap_open(chain, message_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(chain, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(message_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.swap_open(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * The waiting times of one direction, in blocks. `pays` is what the taker pays with: "btc" or "vey".
+ * @param {string} taker_pays
+ * @returns {string}
+ */
+export function swap_rules(taker_pays) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(taker_pays, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.swap_rules(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * T7: quote the price of a ".vey" name for 'terms' terms. Returns JSON
  * {"label","terms","price_base","price"} or an error for an invalid name / term count.
  * Token creation fee (base units) on the given chain.
@@ -2622,6 +3331,12 @@ function __wbg_get_imports() {
     };
 }
 
+const BtcChainFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_btcchain_free(ptr, 1));
+const SwapFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_swap_free(ptr, 1));
 const WebWalletFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_webwallet_free(ptr, 1));
@@ -2630,6 +3345,12 @@ function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 
 function debugString(val) {

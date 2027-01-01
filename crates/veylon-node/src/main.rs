@@ -32,6 +32,7 @@ mod rpc;
 mod seeds;
 mod sharebank;
 mod store;
+mod swapbook;
 mod treasury_api;
 mod trust;
 mod veilos_rpc;

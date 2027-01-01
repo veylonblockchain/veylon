@@ -1,6 +1,70 @@
 /* tslint:disable */
 /* eslint-disable */
 
+/**
+ * Bitcoin block headers from a built-in starting block, checked one by one.
+ */
+export class BtcChain {
+    free(): void;
+    [Symbol.dispose](): void;
+    base(): number;
+    /**
+     * The block id at a height, to see where another server's chain leaves this one. "" when not known.
+     */
+    block_hash(height: number): string;
+    /**
+     * Confirmations of a transaction, proven by its Merkle path.
+     */
+    confirmations(tx: string, height: number, branch_json: string, pos: number): number;
+    /**
+     * Add consecutive headers (a JSON list of 80-byte hex) starting at `from_height`.
+     */
+    connect(from_height: number, headers_json: string): number;
+    /**
+     * The header at a height, for saving. "" when not known.
+     */
+    header_hex(height: number): string;
+    constructor(network: string, checkpoint_json: string);
+    /**
+     * The payment of a swap lock, proven to be in a block: `{txid, vout, sats, exact, confirmations}`.
+     */
+    payment(swap: Swap, timeout: number, tx_hex: string, height: number, branch_json: string, pos: number): string;
+    tip(): number;
+}
+
+/**
+ * One swap, proven by its three signed messages.
+ */
+export class Swap {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * What a Bitcoin transaction says about the lock: `{exact, vout, sats}`. The transaction is not
+     * proven to be in a block by this; use `BtcChain::payment` for that.
+     */
+    funding(timeout: number, tx_hex: string): string;
+    /**
+     * The Bitcoin address of the lock with this timeout.
+     */
+    lock_address(timeout: number): string;
+    constructor(chain: string, offer_json: string, take_json: string, accept_json: string);
+    /**
+     * The next step for `role`. `btc_json` and `htlc_json` are "" when there is nothing yet;
+     * `htlc_json` is the node's answer exactly as received.
+     */
+    next(side: string, mine_json: string, now: number, btc_tip: number, btc_json: string, vey_height: number, htlc_json: string): string;
+    /**
+     * The secret, read from a Bitcoin transaction that took the lock. "" for a refund or another spend.
+     */
+    secret_from_btc(timeout: number, funding_txid: string, vout: number, spend_hex: string): string;
+    /**
+     * The id of a transaction that spends this payment of the lock, or "" when it spends something else.
+     * Nothing more is proven: the transaction is real only once it is shown to be in a block.
+     */
+    spends(funding_txid: string, vout: number, spend_hex: string): string;
+    terms(): string;
+}
+
 export class WebWallet {
     free(): void;
     [Symbol.dispose](): void;
@@ -210,6 +274,31 @@ export class WebWallet {
      * L2 (testnet): sign a transfer (`kind` "transfer") or a withdrawal request ("withdraw") for the L2 sequencer; returns JSON.
      */
     sign_l2_tx(rollup: number, kind: string, to_account_hex: string, amount: string, nonce: bigint): string;
+    /**
+     * The signed Bitcoin transaction that takes the lock with the secret. `secret_hex` is "" for
+     * the side that made the secret.
+     */
+    swap_btc_claim(swap: Swap, side: string, timeout: number, funding_txid: string, vout: number, sats: number, to_address: string, fee_sats: number, secret_hex: string): string;
+    /**
+     * My Bitcoin public key for the offer or take with this number.
+     */
+    swap_btc_key(nonce: number): string;
+    /**
+     * The signed Bitcoin transaction that takes my own coins back after the timeout.
+     */
+    swap_btc_refund(swap: Swap, side: string, timeout: number, funding_txid: string, vout: number, sats: number, to_address: string, fee_sats: number): string;
+    /**
+     * The fingerprint of the secret of my take.
+     */
+    swap_hash(take_nonce: number): string;
+    /**
+     * My secret for this swap, as the taker. Showing it on either chain is what releases the coins.
+     */
+    swap_secret(swap: Swap): string;
+    /**
+     * Sign a swap message for the network of this wallet. Returns the message as it travels.
+     */
+    swap_sign(body_json: string): string;
     synced_height(): bigint;
     /**
      * Build the fast-path cache of the note tree, at most `budget` hashes per call; true when it is complete.
@@ -306,6 +395,26 @@ export function release_verify(data: Uint8Array | number[], sig_hex: string, pk_
 export function set_network(name: string): void;
 
 /**
+ * Is this an address of that Bitcoin network ("bitcoin", "signet" or "regtest")?
+ */
+export function swap_address_ok(network: string, address: string): boolean;
+
+/**
+ * A fresh number for a new offer or take.
+ */
+export function swap_new_nonce(): number;
+
+/**
+ * Check a received message: signature and contents. Returns `{id, from, body}`.
+ */
+export function swap_open(chain: string, message_json: string): string;
+
+/**
+ * The waiting times of one direction, in blocks. `pays` is what the taker pays with: "btc" or "vey".
+ */
+export function swap_rules(taker_pays: string): string;
+
+/**
  * T7: quote the price of a ".vey" name for 'terms' terms. Returns JSON
  * {"label","terms","price_base","price"} or an error for an invalid name / term count.
  * Token creation fee (base units) on the given chain.
@@ -331,8 +440,18 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_btcchain_free: (a: number, b: number) => void;
+    readonly __wbg_swap_free: (a: number, b: number) => void;
     readonly __wbg_webwallet_free: (a: number, b: number) => void;
     readonly argon2id_key: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly btcchain_base: (a: number) => number;
+    readonly btcchain_block_hash: (a: number, b: number) => [number, number];
+    readonly btcchain_confirmations: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly btcchain_connect: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly btcchain_header_hex: (a: number, b: number) => [number, number];
+    readonly btcchain_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly btcchain_payment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly btcchain_tip: (a: number) => number;
     readonly cheque_info: (a: number, b: number) => [number, number, number, number];
     readonly contact_card_check: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly domain_quote: (a: number, b: number, c: number) => [number, number, number, number];
@@ -346,6 +465,17 @@ export interface InitOutput {
     readonly qr_svg: (a: number, b: number) => [number, number, number, number];
     readonly release_verify: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly set_network: (a: number, b: number) => [number, number];
+    readonly swap_address_ok: (a: number, b: number, c: number, d: number) => number;
+    readonly swap_funding: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly swap_lock_address: (a: number, b: number) => [number, number, number, number];
+    readonly swap_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly swap_new_nonce: () => number;
+    readonly swap_next: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+    readonly swap_open: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly swap_rules: (a: number, b: number) => [number, number, number, number];
+    readonly swap_secret_from_btc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly swap_spends: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly swap_terms: (a: number) => [number, number];
     readonly token_create_fee: (a: number, b: number) => bigint;
     readonly vey_agree: (a: number, b: number, c: number) => [number, number, number, number];
     readonly vey_check_answer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
@@ -411,6 +541,12 @@ export interface InitOutput {
     readonly webwallet_seed: (a: number) => [number, number];
     readonly webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
     readonly webwallet_sign_l2_tx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint) => [number, number, number, number];
+    readonly webwallet_swap_btc_claim: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number, number];
+    readonly webwallet_swap_btc_key: (a: number, b: number) => [number, number, number, number];
+    readonly webwallet_swap_btc_refund: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+    readonly webwallet_swap_hash: (a: number, b: number) => [number, number, number, number];
+    readonly webwallet_swap_secret: (a: number, b: number) => [number, number, number, number];
+    readonly webwallet_swap_sign: (a: number, b: number, c: number) => [number, number, number, number];
     readonly webwallet_synced_height: (a: number) => bigint;
     readonly webwallet_tree_lazy: (a: number, b: number) => void;
     readonly webwallet_tree_put: (a: number, b: number, c: number, d: number, e: number) => [number, number];
@@ -418,6 +554,10 @@ export interface InitOutput {
     readonly webwallet_tree_work: (a: number, b: number) => [number, number];
     readonly webwallet_unknown_tx_count: (a: number) => bigint;
     readonly webwallet_viewing_key: (a: number) => [number, number];
+    readonly rustsecp256k1_v0_10_0_default_error_callback_fn: (a: number, b: number) => void;
+    readonly rustsecp256k1_v0_10_0_default_illegal_callback_fn: (a: number, b: number) => void;
+    readonly rustsecp256k1_v0_10_0_context_create: (a: number) => number;
+    readonly rustsecp256k1_v0_10_0_context_destroy: (a: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

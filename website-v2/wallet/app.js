@@ -5,7 +5,7 @@ import {b64, unb64, saveState, loadState, dropState} from './store.js';
 import {initNames, refreshName, recipient, rememberPaid, clearCheck, resolveName, review, asName} from './handles.js';
 import {initBook, addRecent, sendAnim} from './book.js';
 import {initSession, sessionOpened, lockNow, openTab, dropRequest} from './session.js';
-import {initDex, dexEnter, dexAfterSync} from './dex.js?v=live2';
+import {initDex, dexEnter, dexAfterSync} from './dex.js?v=swap1';
 import {initL2, l2Enter, l2AfterSync} from './l2.js?v=names2';
 import {initStake, stakeEnter, stakeAfterSync} from './stake.js';
 import {initLaunch, launchEnter, launchAfterSync} from './launch.js';

@@ -297,7 +297,7 @@
 
         q("genesis-full").textContent = data.genesis_hash || "--";
         q("treasury-addr").textContent = tr.address || "--";
-        q("node-meta").textContent = (activeNet === "testnet" ? "Veylon Testnet · Global Mesh" : "Veylon Mainnet · Global Mesh") + " · v" + (data.node_version || "3.0.44") + " · " + (tr.reward_mode || "public_protocol_treasury");
+        q("node-meta").textContent = (activeNet === "testnet" ? "Veylon Testnet · Global Mesh" : "Veylon Mainnet · Global Mesh") + " · v" + (data.node_version || "3.0.45") + " · " + (tr.reward_mode || "public_protocol_treasury");
 
         const chips = q("pool-chips");
         chips.innerHTML = "";

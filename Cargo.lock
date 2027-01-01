@@ -200,7 +200,7 @@ dependencies = [
  "rapidhash",
  "ruint",
  "rustc-hash",
- "secp256k1",
+ "secp256k1 0.31.1",
  "serde",
  "sha3 0.11.0",
 ]
@@ -826,6 +826,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
 
 [[package]]
+name = "base58ck"
+version = "0.1.101"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "365c0acd5b2e8dd0111a46c4faea83fb3cfb6e39a49a7c73a06e090db7b2eff0"
+dependencies = [
+ "bitcoin_hashes",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -842,6 +851,28 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bech32"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
+
+[[package]]
+name = "bitcoin"
+version = "0.32.103"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "216beab02fbbdfbde7073de64f4bed519d3e8aa77c518630db67b2aea107be95"
+dependencies = [
+ "base58ck",
+ "bech32",
+ "bitcoin-io",
+ "bitcoin-units",
+ "bitcoin_hashes",
+ "hex-conservative 0.2.3",
+ "hex_lit",
+ "secp256k1 0.29.100",
+]
 
 [[package]]
 name = "bitcoin-consensus-encoding"
@@ -865,6 +896,15 @@ name = "bitcoin-io"
 version = "0.1.101"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb5de036369d1ac59d3c1819ebc4d850f89466f5401c571a285b6ed564a4cb78"
+dependencies = [
+ "bitcoin-consensus-encoding",
+]
+
+[[package]]
+name = "bitcoin-units"
+version = "0.1.102"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d10cadede5bae3ffa1e712637e51ec9a06315bb9e539aef8c798c44694cac6d"
 dependencies = [
  "bitcoin-consensus-encoding",
 ]
@@ -2055,6 +2095,12 @@ checksum = "271e0d19bcb473b6675739a2b536076b24a082316cb5199ad918edce10c599e8"
 dependencies = [
  "arrayvec",
 ]
+
+[[package]]
+name = "hex_lit"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3011d1213f159867b13cfd6ac92d2cd5f1345762c63be3554e84092d85a50bbd"
 
 [[package]]
 name = "hmac"
@@ -3508,7 +3554,7 @@ dependencies = [
  "revm-context-interface",
  "revm-primitives",
  "ripemd",
- "secp256k1",
+ "secp256k1 0.31.1",
  "sha2 0.11.3",
 ]
 
@@ -3757,13 +3803,32 @@ dependencies = [
 
 [[package]]
 name = "secp256k1"
+version = "0.29.100"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa163bcf53957be4beb29c82e6ea07c604dc6e27b7bd904ab8163dfb4ee9a3a9"
+dependencies = [
+ "bitcoin_hashes",
+ "secp256k1-sys 0.10.1",
+]
+
+[[package]]
+name = "secp256k1"
 version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c3c81b43dc2d8877c216a3fccf76677ee1ebccd429566d3e67447290d0c42b2"
 dependencies = [
  "bitcoin_hashes",
  "rand 0.9.5",
- "secp256k1-sys",
+ "secp256k1-sys 0.11.0",
+]
+
+[[package]]
+name = "secp256k1-sys"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4387882333d3aa8cb20530a17c69a3752e97837832f34f6dccc760e715001d9"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -4589,7 +4654,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "veylon-bench-wasm"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "veylon-crypto",
  "veylon-proof",
@@ -4597,8 +4662,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "veylon-btcswap"
+version = "3.0.45"
+dependencies = [
+ "bitcoin",
+ "hex",
+ "serde",
+ "serde_json",
+ "veylon-crypto",
+]
+
+[[package]]
 name = "veylon-capsule"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "serde",
@@ -4609,7 +4685,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-capsules"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4624,7 +4700,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-chain"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "serde",
@@ -4642,7 +4718,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-consensus"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "veylon-crypto",
  "veylon-types",
@@ -4650,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-crypto"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4667,14 +4743,14 @@ dependencies = [
 
 [[package]]
 name = "veylon-evm"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "revm",
 ]
 
 [[package]]
 name = "veylon-gpu"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "ocl",
@@ -4683,7 +4759,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-l2rollup"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "serde",
@@ -4694,7 +4770,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-lattice-dag"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "serde",
@@ -4702,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-miner"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "clap",
  "hex",
@@ -4717,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-net"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -4734,7 +4810,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-node"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "clap",
@@ -4747,6 +4823,7 @@ dependencies = [
  "sha2 0.10.9",
  "toml",
  "ureq",
+ "veylon-btcswap",
  "veylon-capsule",
  "veylon-capsules",
  "veylon-chain",
@@ -4766,7 +4843,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-parallel-evm"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "serde",
@@ -4774,7 +4851,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pool"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "hex",
@@ -4784,7 +4861,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pow"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "argon2",
  "blake3",
@@ -4793,7 +4870,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pq-fold"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "fips204",
@@ -4804,7 +4881,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-pq-mesh"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "argon2",
  "blake3",
@@ -4823,7 +4900,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-proof"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "serde",
  "veylon-crypto",
@@ -4835,7 +4912,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-quantum-vaults"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "fips204",
@@ -4846,7 +4923,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-sentinel"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "serde",
@@ -4854,7 +4931,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-state"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "serde",
@@ -4869,7 +4946,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-state-trie"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "serde",
@@ -4878,7 +4955,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-storage"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "hex",
@@ -4889,7 +4966,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-types"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "hex",
@@ -4903,7 +4980,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-vey"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "instant",
@@ -4917,7 +4994,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wallet"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4940,7 +5017,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wallet-core"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "serde",
@@ -4954,13 +5031,14 @@ dependencies = [
 
 [[package]]
 name = "veylon-wasm"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "argon2",
  "hex",
  "qrcodegen",
  "serde",
  "serde_json",
+ "veylon-btcswap",
  "veylon-crypto",
  "veylon-types",
  "veylon-vey",
@@ -4970,7 +5048,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-wasm-miner"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "hex",
  "serde_json",
@@ -4983,7 +5061,7 @@ dependencies = [
 
 [[package]]
 name = "veylon-zk-shielded"
-version = "3.0.44"
+version = "3.0.45"
 dependencies = [
  "blake3",
  "getrandom 0.2.17",

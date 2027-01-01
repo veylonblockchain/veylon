@@ -5,6 +5,8 @@ use veylon_types::{handle, parse_qvl, fmt_qvl, Genesis, PowBlock, Tx};
 use veylon_wallet_core::{Recipient, Wallet, WalletData};
 use wasm_bindgen::prelude::*;
 
+mod swap;
+
 /// Select the address network before creating/using a wallet: "testnet-v2" (veyt1...), "mainnet" (vey1...), "testnet-1" (legacy).
 #[wasm_bindgen]
 pub fn set_network(name: &str) -> Result<(), JsValue> {

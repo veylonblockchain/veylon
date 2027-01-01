@@ -1286,6 +1286,9 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
     if let Some(r) = crate::holo::p2p(req) {
         return r;
     }
+    if req.path.starts_with("/p2p/swap/") {
+        return crate::swapbook::p2p(node, net, req);
+    }
     if req.path.starts_with("/p2p/trust") {
         // signatures cost CPU: one source cannot ask without limit (this computer is not limited)
         if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
@@ -2135,6 +2138,9 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             return Response::json(&rep);
         }
         return Response::error(404, "unknown storage endpoint");
+    }
+    if req.path.starts_with("/api/swap/") || req.path.starts_with("/api/htlc/") {
+        return crate::swapbook::api(node, net, req);
     }
     let seg: Vec<&str> = req.path.trim_start_matches("/api/").split('/').collect();
     match (req.method.as_str(), seg.as_slice()) {
@@ -3347,6 +3353,7 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
     start_discovery(net.clone());
     crate::trust::start(net.clone(), Arc::new(ChainRead(shared.clone())));
     crate::vey::start(shared.clone(), net.clone(), &cfg.data_dir, chain_id.clone());
+    crate::swapbook::start_sync(shared.clone(), net.clone());
     if let Some(port) = cfg.rpc_listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()) {
         crate::capsule::start(shared.clone(), &cfg.data_dir, chain_id.clone(), port);
         crate::l2seq::start(shared.clone(), &cfg.data_dir, &chain_id);

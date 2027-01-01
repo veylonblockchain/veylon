@@ -2,6 +2,7 @@
 // This one module draws the whole DEX pane (#t-dex) for the wallet, the app and the test wallet.
 // Signing happens on this device (W.build_* in veylon-wasm). Amounts are BigInt base units; the maths mirrors
 // veylon_types::dex::swap_out and the curve rules in veylon_state::dex. Text from the chain is always escaped.
+import {initBtc, btcShow} from './btc.js?v=swap1';
 const $ = id => document.getElementById(id);
 const U64 = 18446744073709551615n;
 const UNIT = 1000000000n; // base units in 1 VEY
@@ -228,7 +229,7 @@ const SKELETON = `
   <div class="vx-banner hidden" id="vx-off"></div>
   <p class="hidden" id="dx-testlink" style="margin:10px 0 0"><a class="btn sec" href="../dev/wallet.html#dex">Open the test wallet (test coins)</a></p>
   <div class="vx-tabs" role="tablist">
-    <button type="button" data-dx="swap">Swap</button><button type="button" data-dx="tokens">Tokens</button><button type="button" data-dx="create">Create</button><button type="button" data-dx="liquidity">Liquidity</button><button type="button" data-dx="lock">Lock</button>
+    <button type="button" data-dx="swap">Swap</button><button type="button" data-dx="tokens">Tokens</button><button type="button" data-dx="create">Create</button><button type="button" data-dx="liquidity">Liquidity</button><button type="button" data-dx="lock">Lock</button><button type="button" data-dx="btc">Bitcoin</button>
   </div>
 
   <div data-view="swap">
@@ -318,7 +319,7 @@ const SKELETON = `
   <div data-view="lock" class="hidden">
     <div class="buy-card">
       <b>Buy with a lock</b>
-      <p class="buy-lead">The seller locks VEY first and keeps a secret. You match its fingerprint on the other coin. You take the VEY only after the secret is public. This screen does not move SOL, BTC, ETH, USDT, USDC or TRON.</p>
+      <p class="buy-lead">The seller locks VEY first and keeps a secret. You match its fingerprint on the other coin. You take the VEY only after the secret is public. This screen does not move SOL, BTC, ETH, USDT, USDC or TRON; Bitcoin has its own tab.</p>
       <div class="buy-grid">
         <div>
           <b>You are buying</b>
@@ -342,6 +343,8 @@ const SKELETON = `
     </div>
   </div>
 
+  <div data-view="btc" class="hidden"></div>
+
   <details class="vx-how"><summary>How it works and what it costs</summary>
     <p>Every trade pays 0.30%. It stays in the pool for the people who added liquidity (one sixth of it goes to the Genesis Treasury as pool shares). VEY is never burned. You also pay the small network fee shown before you confirm.</p>
     <p>A new token starts on a price curve: the price rises as people buy and falls as they sell. When the curve holds 10 VEY it becomes a normal pool whose shares are locked for ever.</p>
@@ -362,6 +365,7 @@ function setView(v) {
   const tab = v === 'token' ? 'tokens' : v;
   root.querySelectorAll('[data-dx]').forEach(b => { b.classList.toggle('on', b.dataset.dx === tab); b.setAttribute('aria-selected', b.dataset.dx === tab ? 'true' : 'false'); });
   render();
+  if (v === 'btc') btcShow();
 }
 
 function render() {
@@ -1034,6 +1038,7 @@ export function initDex(hooks) {
   root.innerHTML = SKELETON;
   root.addEventListener('click', onClick);
   bindLock();
+  initBtc(root.querySelector('[data-view="btc"]'), {getWallet: H.getWallet, api: H.api, esc: H.esc, minFee: H.minFee, endpoint: H.endpoint, sync: H.sync, get, send, moveToPublic});
   const amt = $('dx-amt');
   amt.oninput = () => { amt.value = amt.value.replace(',', '.'); CONFIRM = ''; drawSwap(); };
   $('dx-slip').onchange = () => { SLIP = Number($('dx-slip').value); drawSwap(); };

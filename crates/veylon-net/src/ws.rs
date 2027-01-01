@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tungstenite::protocol::Role;
+use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 #[derive(Serialize, Deserialize)]
@@ -75,11 +75,136 @@ fn unpack(m: &Message) -> Option<(Frame, Vec<u8>)> {
 /// Request id -> channel waiting for the (status, body) reply.
 type PendingReplies = HashMap<u64, Sender<(u16, Vec<u8>)>>;
 
+/// Room each connection keeps for incoming bytes. The library zero-fills all of it on a read, so it
+/// stays resident for as long as the connection lives: its default of 128 KiB costs a node with a few
+/// hundred peers tens of megabytes. A larger message grows the buffer on its own.
+const READ_BUFFER: usize = 16 * 1024;
+
+fn socket_config() -> Option<WebSocketConfig> {
+    Some(WebSocketConfig::default().read_buffer_size(READ_BUFFER))
+}
+
+/// An idle connection wakes this often; data from the peer wakes it at once.
+const IDLE_WAKE: Duration = Duration::from_secs(2);
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// A connection this node opened and had no request on for this long is closed (and dialed again
+/// when needed), so that connections do not pile up towards every node ever asked anything.
+const IDLE_CLOSE: Duration = Duration::from_secs(120);
+/// `call` answers this only when nothing was sent, so the caller may safely dial again.
+const NOT_SENT: &str = "connection closed";
+/// A send on a plain socket that moved no byte for this long is given up.
+const SEND_STALL: Duration = Duration::from_secs(10);
+
+/// The TCP socket under a connection: the reader waits on it without holding the connection.
+trait Raw {
+    fn socket(&self) -> &TcpStream;
+    /// Bytes the socket has taken so far, when the connection can be written without blocking.
+    /// `None` (TLS): writes block, limited by the socket's write timeout.
+    fn written(&self) -> Option<u64> {
+        None
+    }
+}
+/// A plain socket that counts what it has taken, so a slow send can be told from a stuck one.
+struct Plain {
+    sock: TcpStream,
+    taken: u64,
+}
+impl Plain {
+    fn new(sock: TcpStream) -> Plain {
+        Plain { sock, taken: 0 }
+    }
+}
+impl Read for Plain {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.sock.read(buf)
+    }
+}
+impl Write for Plain {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.sock.write(buf)?;
+        self.taken += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sock.flush()
+    }
+}
+impl Raw for Plain {
+    fn socket(&self) -> &TcpStream {
+        &self.sock
+    }
+    fn written(&self) -> Option<u64> {
+        Some(self.taken)
+    }
+}
+impl Raw for crate::tls::TlsStream {
+    fn socket(&self) -> &TcpStream {
+        &self.sock
+    }
+}
+
+/// The writing side of a connection.
+trait Outbox: Send + Sync {
+    fn send(&self, m: Message) -> bool;
+}
+
+struct Link<S> {
+    ws: Mutex<WebSocket<S>>,
+    /// a second handle of the same socket, to wait on and to shut down
+    sock: TcpStream,
+}
+
+fn would_block(e: &tungstenite::Error) -> bool {
+    matches!(e, tungstenite::Error::Io(e) if e.kind() == ErrorKind::WouldBlock)
+}
+
+impl<S: Read + Write + Raw + Send> Outbox for Link<S> {
+    /// On a plain socket the connection is let go whenever the peer is not taking more, so this side
+    /// keeps reading. Two sides sending large messages at once would otherwise wait on each other.
+    fn send(&self, m: Message) -> bool {
+        let mut message = Some(m);
+        let mut moved = (0, Instant::now());
+        loop {
+            {
+                let mut ws = self.ws.lock().unwrap();
+                let plain = ws.get_ref().written().is_some();
+                if plain && self.sock.set_nonblocking(true).is_err() {
+                    break;
+                }
+                let r = match message.take() {
+                    Some(m) => ws.send(m), // what the socket does not take stays queued in `ws`
+                    None => ws.flush(),
+                };
+                if plain && self.sock.set_nonblocking(false).is_err() {
+                    break;
+                }
+                match r {
+                    Ok(()) => return true,
+                    Err(e) if plain && would_block(&e) => {
+                        let taken = ws.get_ref().written().unwrap_or(0);
+                        if taken != moved.0 {
+                            moved = (taken, Instant::now());
+                        } else if moved.1.elapsed() > SEND_STALL {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = self.sock.shutdown(std::net::Shutdown::Both);
+        false
+    }
+}
+
 pub struct Conn {
     pub id: u64,
     pub remote: String,
-    out: Mutex<Sender<Message>>,
+    out: Arc<dyn Outbox>,
     pending: Mutex<PendingReplies>,
+    /// last request in either direction
+    used: Mutex<Instant>,
     next: AtomicU64,
     alive: AtomicBool,
     /// true when WE opened the connection (a dial, or the dialing side of a punched connection)
@@ -93,16 +218,21 @@ impl Conn {
         self.alive.load(Ordering::Relaxed)
     }
     pub fn call(&self, method: &str, path: &str, body: Option<&[u8]>, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
-        if !self.alive() {
-            return Err("connection closed".into());
-        }
         let i = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
-        self.pending.lock().unwrap().insert(i, tx);
+        {
+            // under the same lock as the idle close, so a request is never put on a closing connection
+            let mut pending = self.pending.lock().unwrap();
+            if !self.alive() {
+                return Err(NOT_SENT.into());
+            }
+            pending.insert(i, tx);
+        }
+        *self.used.lock().unwrap() = Instant::now();
         let f = Frame { t: "q".into(), i, m: method.into(), p: path.into(), s: 0, b: String::new() };
-        if self.out.lock().unwrap().send(message(f, body.unwrap_or(&[]))).is_err() {
+        if !self.out.send(message(f, body.unwrap_or(&[]))) {
             self.pending.lock().unwrap().remove(&i);
-            return Err("connection closed".into());
+            return Err(format!("ws {}: could not send", self.remote));
         }
         let r = rx.recv_timeout(timeout).map_err(|_| format!("ws {}: timeout/closed", self.remote));
         self.pending.lock().unwrap().remove(&i);
@@ -171,11 +301,11 @@ pub fn adopt(stream: TcpStream, peer: SocketAddr, client: bool) -> Result<Arc<Co
     let remote = format!("punch:{peer}");
     if client {
         let target = format!("ws://{peer}/p2p/ws");
-        let (ws, _) = tungstenite::client::client(target.as_str(), stream).map_err(|e| format!("punched ws handshake {peer}: {e}"))?;
-        Ok(spawn_conn(ws, remote, handler, peer, HashMap::new(), true, true))
+        let (ws, _) = tungstenite::client::client_with_config(target.as_str(), Plain::new(stream), socket_config()).map_err(|e| format!("punched ws handshake {peer}: {e}"))?;
+        spawn_conn(ws, remote, handler, peer, HashMap::new(), true, true)
     } else {
-        let ws = tungstenite::accept(stream).map_err(|e| format!("punched ws accept {peer}: {e}"))?;
-        Ok(spawn_conn(ws, remote, handler, peer, HashMap::new(), false, true))
+        let ws = tungstenite::accept_with_config(Plain::new(stream), socket_config()).map_err(|e| format!("punched ws accept {peer}: {e}"))?;
+        spawn_conn(ws, remote, handler, peer, HashMap::new(), false, true)
     }
 }
 
@@ -188,31 +318,20 @@ pub fn connection_count() -> usize {
     reg().lock().unwrap().by_id.values().filter(|c| c.alive()).count()
 }
 
-trait Timeouts {
-    fn set_rt(&self, d: Duration);
-}
-impl Timeouts for TcpStream {
-    fn set_rt(&self, d: Duration) {
-        let _ = self.set_read_timeout(Some(d));
-    }
-}
-impl Timeouts for crate::tls::TlsStream {
-    fn set_rt(&self, d: Duration) {
-        let _ = self.sock.set_read_timeout(Some(d));
-    }
-}
-
 /// Upgrade headers that say who is really on the other end (a tunnel or reverse proxy adds them,
 /// a browser adds `origin`). Every request on the socket keeps them.
 const CALLER_HEADERS: [&str; 5] = ["cf-connecting-ip", "x-real-ip", "x-forwarded-for", "origin", "host"];
 
-fn spawn_conn<S: Read + Write + Timeouts + Send + 'static>(mut ws: WebSocket<S>, remote: String, handler: Handler, peer: SocketAddr, caller: HashMap<String, String>, outbound: bool, punched: bool) -> Arc<Conn> {
-    let (tx, rx): (Sender<Message>, Receiver<Message>) = channel();
+fn spawn_conn<S: Read + Write + Raw + Send + 'static>(ws: WebSocket<S>, remote: String, handler: Handler, peer: SocketAddr, caller: HashMap<String, String>, outbound: bool, punched: bool) -> Result<Arc<Conn>, String> {
+    let sock = ws.get_ref().socket().try_clone().map_err(|e| format!("{remote}: {e}"))?;
+    let _ = sock.set_read_timeout(Some(IDLE_WAKE));
+    let link = Arc::new(Link { ws: Mutex::new(ws), sock });
     let conn = Arc::new(Conn {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         remote,
-        out: Mutex::new(tx),
+        out: link.clone(),
         pending: Mutex::new(HashMap::new()),
+        used: Mutex::new(Instant::now()),
         next: AtomicU64::new(1),
         alive: AtomicBool::new(true),
         outbound,
@@ -220,69 +339,119 @@ fn spawn_conn<S: Read + Write + Timeouts + Send + 'static>(mut ws: WebSocket<S>,
     });
     reg().lock().unwrap().by_id.insert(conn.id, conn.clone());
     let c = conn.clone();
-    ws.get_ref().set_rt(Duration::from_millis(15));
     std::thread::spawn(move || {
         let mut last_ping = Instant::now();
         let mut last_rx = Instant::now();
-        'outer: loop {
-            let mut wrote = false;
-            while let Ok(s) = rx.try_recv() {
-                if ws.write(s).is_err() {
-                    break 'outer;
-                }
-                wrote = true;
-            }
-            if last_ping.elapsed() > Duration::from_secs(5) {
-                let _ = ws.write(Message::Ping(Vec::new().into()));
-                last_ping = Instant::now();
-                wrote = true;
-            }
-            if wrote && ws.flush().is_err() {
-                break;
-            }
-            if last_rx.elapsed() > Duration::from_secs(30) {
-                break; // dead peer (no pong / traffic)
-            }
-            match ws.read() {
-                Ok(m @ (Message::Text(_) | Message::Binary(_))) => {
-                    last_rx = Instant::now();
-                    let Some((f, body)) = unpack(&m) else { continue };
-                    if f.t == "r" {
-                        if let Some(w) = c.pending.lock().unwrap().remove(&f.i) {
-                            let _ = w.send((f.s, body));
+        // the handshake may already have read the first frames
+        let mut buffered = true;
+        let mut empty_wakes = 0u32;
+        loop {
+            if !buffered {
+                // wait for the peer without holding the connection, so anyone can send meanwhile
+                match link.sock.peek(&mut [0u8; 1]) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        // never spin, whatever keeps the data from being taken
+                        if empty_wakes > 64 {
+                            std::thread::sleep(Duration::from_millis(2));
                         }
-                    } else if f.t == "q" {
-                        let (h, c2, headers) = (handler.clone(), c.clone(), caller.clone());
-                        std::thread::spawn(move || {
-                            let (path, qs) = f.p.split_once('?').unwrap_or((&f.p, ""));
-                            let query = qs
-                                .split('&')
-                                .filter(|x| !x.is_empty())
-                                .map(|kv| {
-                                    let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-                                    (crate::url_decode(k), crate::url_decode(v))
-                                })
-                                .collect();
-                            let req = Request { method: f.m, path: path.to_string(), query, headers, body, peer, conn_id: Some(c2.id) };
-                            let resp = h(req);
-                            let r = Frame { t: "r".into(), i: f.i, m: String::new(), p: String::new(), s: resp.status, b: String::new() };
-                            let _ = c2.out.lock().unwrap().send(message(r, &resp.body));
-                        });
+                    }
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+                    Err(_) => break,
+                }
+            }
+            let mut got = vec![];
+            let mut broken = false;
+            {
+                let mut ws = link.ws.lock().unwrap();
+                // non-blocking only while the connection is held, so writers never see it
+                if link.sock.set_nonblocking(true).is_err() {
+                    break;
+                }
+                while got.len() < 32 {
+                    match ws.read() {
+                        Ok(m) => got.push(m),
+                        Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                        Err(_) => {
+                            broken = true;
+                            break;
+                        }
                     }
                 }
-                Ok(Message::Close(_)) => break,
-                Ok(_) => last_rx = Instant::now(),
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                Err(_) => break,
+                // a plain socket stays non-blocking for the writes below: what it does not take now
+                // is sent later, and reading never waits for the peer to read
+                let plain = ws.get_ref().written().is_some();
+                if !plain {
+                    broken |= link.sock.set_nonblocking(false).is_err();
+                }
+                let failed = |r: Result<(), tungstenite::Error>| r.is_err_and(|e| !(plain && would_block(&e)));
+                if last_ping.elapsed() >= PING_EVERY {
+                    broken |= failed(ws.write(Message::Ping(Vec::new().into())));
+                    last_ping = Instant::now();
+                }
+                // pings and the answers to the peer's pings
+                broken |= failed(ws.flush());
+                if plain {
+                    broken |= link.sock.set_nonblocking(false).is_err();
+                }
+            }
+            buffered = got.len() >= 32;
+            empty_wakes = if got.is_empty() { empty_wakes.saturating_add(1) } else { 0 };
+            for m in got {
+                last_rx = Instant::now();
+                if !matches!(m, Message::Text(_) | Message::Binary(_)) {
+                    broken |= matches!(m, Message::Close(_));
+                    continue;
+                }
+                let Some((f, body)) = unpack(&m) else { continue };
+                if f.t == "r" {
+                    *c.used.lock().unwrap() = Instant::now();
+                    if let Some(w) = c.pending.lock().unwrap().remove(&f.i) {
+                        let _ = w.send((f.s, body));
+                    }
+                } else if f.t == "q" {
+                    *c.used.lock().unwrap() = Instant::now();
+                    let (h, c2, headers) = (handler.clone(), c.clone(), caller.clone());
+                    std::thread::spawn(move || {
+                        let (path, qs) = f.p.split_once('?').unwrap_or((&f.p, ""));
+                        let query = qs
+                            .split('&')
+                            .filter(|x| !x.is_empty())
+                            .map(|kv| {
+                                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                                (crate::url_decode(k), crate::url_decode(v))
+                            })
+                            .collect();
+                        let req = Request { method: f.m, path: path.to_string(), query, headers, body, peer, conn_id: Some(c2.id) };
+                        let resp = h(req);
+                        let r = Frame { t: "r".into(), i: f.i, m: String::new(), p: String::new(), s: resp.status, b: String::new() };
+                        c2.out.send(message(r, &resp.body));
+                    });
+                }
+            }
+            if broken || last_rx.elapsed() > Duration::from_secs(30) {
+                break; // closed, or a dead peer (no pong / traffic)
+            }
+            if c.outbound && !c.punched && c.used.lock().unwrap().elapsed() > IDLE_CLOSE {
+                let pending = c.pending.lock().unwrap();
+                if pending.is_empty() {
+                    c.alive.store(false, Ordering::Relaxed);
+                    drop(pending);
+                    let mut ws = link.ws.lock().unwrap();
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    break;
+                }
             }
         }
         c.alive.store(false, Ordering::Relaxed);
+        let _ = link.sock.shutdown(std::net::Shutdown::Both);
         c.pending.lock().unwrap().clear();
         let mut r = reg().lock().unwrap();
         r.by_id.remove(&c.id);
         r.by_addr.retain(|_, v| v.id != c.id);
     });
-    conn
+    Ok(conn)
 }
 
 /// Server side: complete the upgrade on an accepted socket and run the connection.
@@ -293,9 +462,9 @@ pub fn accept(mut stream: TcpStream, key: &str, peer: SocketAddr, handler: Handl
         return;
     }
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
+    let ws = WebSocket::from_raw_socket(Plain::new(stream), Role::Server, socket_config());
     let caller = CALLER_HEADERS.iter().filter_map(|k| upgrade.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
-    spawn_conn(ws, format!("inbound:{peer}"), handler, peer, caller, false, false);
+    let _ = spawn_conn(ws, format!("inbound:{peer}"), handler, peer, caller, false, false);
 }
 
 fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
@@ -328,11 +497,11 @@ fn dial(url: &str) -> Result<Arc<Conn>, String> {
     let handler = OUT_HANDLER.get().cloned().unwrap_or_else(|| Arc::new(|_r: Request| crate::Response::error(404, "no handler")));
     let conn = if tls {
         let s = crate::tls::connect(&host, tcp)?;
-        let (ws, _) = tungstenite::client::client(target.as_str(), s).map_err(|e| format!("ws handshake {url}: {e}"))?;
-        spawn_conn(ws, url.to_string(), handler, addr, HashMap::new(), true, false)
+        let (ws, _) = tungstenite::client::client_with_config(target.as_str(), s, socket_config()).map_err(|e| format!("ws handshake {url}: {e}"))?;
+        spawn_conn(ws, url.to_string(), handler, addr, HashMap::new(), true, false)?
     } else {
-        let (ws, _) = tungstenite::client::client(target.as_str(), tcp).map_err(|e| format!("ws handshake {url}: {e}"))?;
-        spawn_conn(ws, url.to_string(), handler, addr, HashMap::new(), true, false)
+        let (ws, _) = tungstenite::client::client_with_config(target.as_str(), Plain::new(tcp), socket_config()).map_err(|e| format!("ws handshake {url}: {e}"))?;
+        spawn_conn(ws, url.to_string(), handler, addr, HashMap::new(), true, false)?
     };
     reg().lock().unwrap().by_addr.insert(url.to_string(), conn.clone());
     Ok(conn)
@@ -340,10 +509,14 @@ fn dial(url: &str) -> Result<Arc<Conn>, String> {
 
 /// Request over an existing connection for `addr`, dialing ws/wss addresses when needed.
 pub fn request(addr: &str, method: &str, path: &str, body: Option<&[u8]>, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
+    let dialable = addr.starts_with("ws://") || addr.starts_with("wss://");
     if let Some(c) = lookup(addr) {
-        return c.call(method, path, body, timeout);
+        match c.call(method, path, body, timeout) {
+            Err(e) if dialable && e == NOT_SENT => {}
+            r => return r,
+        }
     }
-    if !(addr.starts_with("ws://") || addr.starts_with("wss://")) {
+    if !dialable {
         return Err(format!("{addr}: no live connection (peer is not directly dialable)"));
     }
     // one dial at a time per address
@@ -364,4 +537,84 @@ pub fn request(addr: &str, method: &str, path: &str, body: Option<&[u8]>, timeou
     let res = dial(addr);
     reg().lock().unwrap().dialing.remove(addr);
     res?.call(method, path, body, timeout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{request, serve, Response};
+
+    fn echo_server() -> String {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let h: Handler = Arc::new(|r: Request| Response::bytes(200, "application/octet-stream", r.body));
+        serve(&format!("127.0.0.1:{port}"), false, h).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        format!("ws://127.0.0.1:{port}/p2p/ws")
+    }
+
+    /// Several large messages in both directions at once arrive whole, and small ones are not held up.
+    #[test]
+    fn large_and_small_messages_share_one_connection() {
+        let url = echo_server();
+        let big: Arc<Vec<u8>> = Arc::new((0..3_000_000u32).map(|i| (i % 251) as u8).collect());
+        let hs: Vec<_> = (0..6)
+            .map(|_| {
+                let (u, b) = (url.clone(), big.clone());
+                std::thread::spawn(move || {
+                    let (st, got) = request(&u, "POST", "/e", Some(&b), Duration::from_secs(30)).unwrap();
+                    assert_eq!((st, got.len()), (200, b.len()));
+                    assert!(got == *b);
+                })
+            })
+            .collect();
+        for i in 0..50 {
+            let body = format!("small {i}");
+            let (_, got) = request(&url, "POST", "/e", Some(body.as_bytes()), Duration::from_secs(30)).unwrap();
+            assert_eq!(got, body.as_bytes());
+        }
+        for t in hs {
+            t.join().unwrap();
+        }
+    }
+
+    /// An idle connection answers at once, and one this node opened and left unused is closed and
+    /// then dialed again.
+    #[test]
+    fn an_unused_dialed_connection_is_closed_and_dialed_again() {
+        let url = echo_server();
+        request(&url, "POST", "/e", Some(b"a"), Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let t = Instant::now();
+        request(&url, "POST", "/e", Some(b"b"), Duration::from_secs(5)).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(500), "a sleeping connection wakes for data: {:?}", t.elapsed());
+        let first = lookup(&url).unwrap();
+        *first.used.lock().unwrap() = Instant::now() - IDLE_CLOSE - Duration::from_secs(1);
+        for _ in 0..100 {
+            if !first.alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!first.alive(), "closed for lack of use");
+        let (_, got) = request(&url, "POST", "/e", Some(b"c"), Duration::from_secs(5)).unwrap();
+        assert_eq!(got, b"c");
+        assert_ne!(lookup(&url).unwrap().id, first.id);
+    }
+
+    /// The encrypted (wss) path, against a public node named in QV_TEST_WSS. Reads only.
+    #[test]
+    #[ignore]
+    fn a_sleeping_tls_connection_wakes_for_data() {
+        let url = std::env::var("QV_TEST_WSS").expect("QV_TEST_WSS");
+        let mut first = None;
+        for i in 0..6 {
+            let t = Instant::now();
+            let (st, body) = request(&url, "GET", "/p2p/pow/headers?from=1&limit=500", None, Duration::from_secs(20)).unwrap();
+            println!("request {i}: HTTP {st}, {} bytes in {:?}", body.len(), t.elapsed());
+            assert_eq!(st, 200);
+            assert_eq!(*first.get_or_insert(body.len()), body.len());
+            std::thread::sleep(Duration::from_secs(if i == 2 { 40 } else { 7 }));
+        }
+        assert!(lookup(&url).is_some(), "the connection stayed up through the pauses");
+    }
 }
