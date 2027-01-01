@@ -55,6 +55,9 @@ pub struct MiningConfig {
     /// do not signal for the modules this release supports (vey1@ names on mainnet)
     #[serde(default)]
     pub no_auto_signal: bool,
+    /// mine into this private pool (QIP-0044 id, hex) instead of alone
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_id: Option<String>,
     /// fast payments: take the reward as one public balance instead of shielded notes
     /// (only has an effect once the chain rule is active; off on mainnet until released)
     #[serde(default)]
@@ -76,7 +79,7 @@ pub fn unchosen_own_key(chain_id: &str, mining: &MiningConfig, node_dir: &std::p
 
 impl Default for MiningConfig {
     fn default() -> Self {
-        MiningConfig { enabled: false, machine: String::new(), address: String::new(), address_chosen: false, threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![] }
+        MiningConfig { enabled: false, machine: String::new(), address: String::new(), address_chosen: false, threads: 1, algo: "cpu".into(), cpu_percent: 100, only_when_idle: false, pause_on_battery: true, signal_bits: 0, no_auto_signal: false, public_payout: false, treasury_yes: vec![], pool_id: None }
     }
 }
 
@@ -322,6 +325,8 @@ pub struct PowNode {
     pub pool_server: Option<crate::poolsrv::PoolServer>,
     /// the public pool's books, kept here when this node serves no public pool itself
     pub pool_book: Option<crate::poolsrv::PoolServer>,
+    /// private invite pools: every node keeps them all (QIP-0044)
+    pub private_pools: crate::privpool::PrivatePools,
     pub mempool: Vec<Tx>,
     /// the mempool already applied to the tip state, so a new transaction is judged on its own
     queue: Option<Queue>,
@@ -413,6 +418,31 @@ fn pick_pool<'a>(own: &'a mut Option<crate::poolsrv::PoolServer>, book: &'a mut 
     }
 }
 
+/// `mining.pool_id` of a node that mines in the public pool.
+const PUBLIC_POOL: &str = "public";
+
+/// The pool a request means: a private one by its id or by the job it holds, else the public one.
+fn pool_for<'a>(n: &'a mut PowNode, pool: Option<&str>, job: Option<&str>, public_only: bool) -> Option<&'a mut crate::poolsrv::PoolServer> {
+    let private = match (pool.filter(|p| !p.is_empty()), job) {
+        (Some(id), _) => Some(id.to_string()),
+        (None, Some(j)) => n.private_pools.pools.iter().find(|(_, e)| e.server.has_job(j)).map(|(id, _)| id.clone()),
+        (None, None) => None,
+    };
+    match private {
+        Some(id) => n.private_pools.pools.get_mut(&id).map(|e| &mut e.server),
+        None => pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only),
+    }
+}
+
+/// The books of one pool, by the tag its shares carry: the public one or a private one.
+fn books_of<'a>(n: &'a mut PowNode, net: &[u8; 6]) -> Option<&'a mut crate::poolsrv::PoolServer> {
+    if *net == crate::sharebank::net_id(&n.chain.genesis.chain_id) {
+        n.public_book()
+    } else {
+        n.private_pools.by_net(net).map(|e| &mut e.server)
+    }
+}
+
 impl PowNode {
     /// The books of the network's public pool that this node keeps: its own public pool server, or a
     /// copy on a node that serves no pool (or a private one).
@@ -463,6 +493,7 @@ impl PowNode {
             ps
         });
         chain.no_auto_signal = cfg.mining.no_auto_signal;
+        chain.signal_bits = cfg.mining.signal_bits;
         chain.public_payout = cfg.mining.public_payout || cfg.pool_server.as_ref().map(|p| p.public_payout).unwrap_or(false);
         chain.treasury_yes = cfg.mining.treasury_yes.clone();
         let pool_book = (!chain.is_light() && !pool_server.as_ref().is_some_and(|p| p.bank.is_some())).then(|| {
@@ -470,10 +501,15 @@ impl PowNode {
             b.attach_bank(&cfg.data_dir, None);
             b
         });
-        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, pool_book, mempool: vec![], queue: None, evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
+        let private_pools = crate::privpool::PrivatePools::new(Some(cfg.data_dir.join("mining-pools")), &cfg.name);
+        let mut n = PowNode { cfg, cfg_path, chain, pool, pool_server, pool_book, private_pools, mempool: vec![], queue: None, evicted: 0, future: vec![], started: Instant::now(), store: None, share_store: None, halted: None, disk, fast, guard: Default::default() };
         let public_chain = ["mainnet", "testnet"].iter().any(|k| n.chain.genesis.chain_id.contains(k));
         n.guard.configure(&n.cfg.guard, public_chain, Instant::now());
         n.replay()?;
+        if !n.chain.is_light() {
+            n.private_pools.load(&n.chain);
+            n.private_pools.sync_chain(&n.chain);
+        }
         Ok(n)
     }
 
@@ -1058,14 +1094,37 @@ fn miner_thread(idx: u64, algo: Algo, node: Shared, net: Arc<Net>, stats: Arc<Mi
         stats.paused_reason.lock().unwrap().clear();
         let gen = stats.template_gen.load(Ordering::SeqCst);
         // build a template (solo block or pool share)
+        let mut pool_job = None;
         let job = {
-            let n = node.lock().unwrap();
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
             let now = now_ms();
+            let private = cfg.pool_id.as_deref().filter(|_| n.pool.is_none());
             match &n.pool {
                 Some(p) => p.template(&n.chain, &cfg.address, &n.cfg.p2p_external.clone().unwrap_or_default(), algo, &n.mempool, now).map(|s| {
                     let sd = p.share_difficulty(s.block.header.difficulty);
                     (s.block.clone(), Some(s), sd)
                 }),
+                // "public": the network's public pool, from the books this node keeps; else a private pool id
+                None if private.is_some() => {
+                    let id = private.unwrap_or_default();
+                    let server = if id == PUBLIC_POOL {
+                        pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, true).ok_or(NO_POOL)
+                    } else {
+                        n.private_pools.pools.get_mut(id).map(|e| &mut e.server).ok_or("this private pool is not known here yet")
+                    };
+                    match server {
+                        Ok(server) => {
+                            let name = crate::poolsrv::clean_worker(Some(&cfg.machine)).ok();
+                            server.new_job(&n.chain, &n.mempool, &cfg.address, name.as_deref(), None, now).and_then(|(job, _)| {
+                                let (b, sd) = server.job_block(&job).ok_or("the pool job is gone")?;
+                                pool_job = Some((job, id == PUBLIC_POOL));
+                                Ok((b, None, sd))
+                            })
+                        }
+                        Err(e) => Err(e.into()),
+                    }
+                }
                 None => Address::decode(&cfg.address)
                     .and_then(|a| n.chain.template_named(&[(a.clone(), 1)], algo, &n.mempool, now, cfg.signal_bits, n.chain.public_payout, Some((&a, &cfg.machine))))
                     .map(|b| {
@@ -1108,6 +1167,18 @@ fn miner_thread(idx: u64, algo: Algo, node: Shared, net: Arc<Net>, stats: Arc<Mi
                 let hsh = hasher.hash(&pre, nonce);
                 stats.hashes[algo as usize].fetch_add(1, Ordering::Relaxed);
                 if veylon_pow::meets(&hsh, target) {
+                    if let Some((job_id, public_pool)) = pool_job.take() {
+                        let address = cfg.address.clone();
+                        let worker = crate::poolsrv::clean_worker(Some(&cfg.machine)).unwrap_or_else(|_| "default".into());
+                        let sub = crate::poolsrv::Submit { job_id, address, worker: Some(worker), nonce, key: None };
+                        match pool_share(&node, &net, &stats, &sub, "local", Some(hsh), public_pool) {
+                            Ok(out) if out["accepted"] == json!(true) => {
+                                stats.shares_found.fetch_add(1, Ordering::SeqCst);
+                            }
+                            Ok(_) | Err(_) => {}
+                        }
+                        continue 'outer;
+                    }
                     block.header.nonce = nonce;
                     let is_block = veylon_pow::meets(&hsh, block.header.difficulty);
                     submit_found(&node, &net, &stats, block.clone(), share.clone().map(|mut s| {
@@ -1259,14 +1330,16 @@ impl Drop for Verifying {
 /// A public-pool share from another node: cheap checks under the lock, the PoW hash outside it.
 /// True = valid and new here (pass it on).
 fn take_share(node: &Shared, r: crate::sharebank::Receipt) -> bool {
+    let Tx::Coinbase { extra, .. } = &r.coinbase else { return false };
+    let Some(pool_net) = crate::sharebank::tag_net(extra) else { return false };
     let (sd, ram) = {
         let mut g = node.lock().unwrap();
         let n = &mut *g;
-        let Some(bank) = n.public_book().and_then(|p| p.bank.as_ref()) else { return false };
+        let Some(bank) = books_of(n, &pool_net).and_then(|p| p.bank.as_ref()) else { return false };
         if bank.has(&r) {
             return false;
         }
-        let Ok(sd) = r.check(&n.chain, &crate::sharebank::net_id(&n.chain.genesis.chain_id)) else { return false };
+        let Ok(sd) = r.check(&n.chain, &pool_net) else { return false };
         let ram = match n.chain.ram_job(&r.header.parent, r.header.height) {
             Ok(Some(j)) => Some((n.chain.pp.ram.clone().unwrap(), veylon_pow::ram::RamInput { src: Arc::new(veylon_pow::ram::Source::Light(n.chain.light_cache(&j.seed))), state: j.state })),
             Ok(None) => None,
@@ -1281,72 +1354,167 @@ fn take_share(node: &Shared, r: crate::sharebank::Receipt) -> bool {
             Err(_) => return false,
         },
     };
-    veylon_pow::meets(&pow, sd) && node.lock().unwrap().public_book().is_some_and(|p| p.take_receipt(r))
+    veylon_pow::meets(&pow, sd) && books_of(&mut node.lock().unwrap(), &pool_net).is_some_and(|p| p.take_receipt(r))
 }
 
-/// Keep the public pool's books complete: shares this node missed, and the settled books of a node
-/// that has kept them longer.
-fn pool_sync(node: Shared, net: Arc<Net>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(10));
-        let (from, since) = {
+/// Take a pool record (`object`) or a join request (`join`) and pass it on when it is new here.
+fn pool_news(node: &Shared, net: &Arc<Net>, kind: &str, body: &Value, from: Option<&str>) -> Result<bool, String> {
+    if kind == "object" {
+        let o: veylon_types::miningpool::SignedPool = serde_json::from_value(body.clone()).map_err(|e| format!("bad pool record: {e}"))?;
+        let new = {
             let mut g = node.lock().unwrap();
             let n = &mut *g;
-            let chain = &n.chain;
-            let book = match n.pool_server.as_mut() {
-                Some(p) if p.bank.is_some() => Some(p),
-                _ => n.pool_book.as_mut(),
-            };
-            let Some(p) = book else { return };
-            p.refresh(chain);
-            p.flush();
-            let Some(b) = p.bank.as_ref() else { return }; // a chain without public pool payouts keeps no shared books
-            (b.base_height, b.since)
+            n.private_pools.accept(&n.chain, o)?
         };
-        let mut older: Vec<String> = vec![];
-        for peer in net.peer_addrs().into_iter().take(8) {
-            let Ok(v) = get_json::<Value>(&peer, &format!("/p2p/pool/shares?from={from}")) else { continue };
-            if v["since"].as_u64().is_some_and(|s| since.map_or(true, |mine| s < mine)) {
-                older.push(peer.clone());
-            }
-            let ids: Vec<String> = v["ids"].as_array().into_iter().flatten().take(crate::sharebank::MAX_SYNC).filter_map(|x| x.as_str().map(String::from)).collect();
-            let missing = node.lock().unwrap().public_book().and_then(|p| p.bank.as_ref()).map(|b| b.lacks(&ids)).unwrap_or_default();
-            for chunk in missing.chunks(POOL_SHARES_PER_REQUEST) {
-                let Ok(v) = post_json::<Value>(&peer, "/p2p/pool/shares/get", &json!({"ids": chunk})) else { break };
-                let shares = v["shares"].as_array().into_iter().flatten().take(POOL_SHARES_PER_REQUEST);
-                let kept = shares.filter_map(|x| serde_json::from_value::<crate::sharebank::Receipt>(x.clone()).ok()).filter(|r| take_share(&node, r.clone())).count();
-                if kept == 0 {
-                    break; // nothing usable from this peer: do not spend more work on it
-                }
+        if new {
+            anchor_pools(node, net);
+            net.post_all("/p2p/pool/object", serde_json::to_vec(&json!({"from": net.me(), "object": body})).unwrap_or_default(), from);
+        }
+        Ok(new)
+    } else {
+        let j: crate::privpool::Join = serde_json::from_value(body.clone()).map_err(|e| format!("bad join request: {e}"))?;
+        let new = {
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            n.private_pools.join(&n.chain, j, now_ms())?
+        };
+        if new {
+            net.post_all("/p2p/pool/join", serde_json::to_vec(&json!({"from": net.me(), "join": body})).unwrap_or_default(), from);
+        }
+        Ok(new)
+    }
+}
+
+/// Queue the pool records the chain does not hold yet, and tell the peers.
+fn anchor_pools(node: &Shared, net: &Arc<Net>) {
+    let sent: Vec<Tx> = {
+        let mut g = node.lock().unwrap();
+        let n = &mut *g;
+        let waiting = n.private_pools.anchors(&n.chain);
+        waiting.into_iter().filter(|tx| n.submit_tx(tx.clone()).is_ok()).collect()
+    };
+    for tx in sent {
+        if net.mark_seen_pub(tx.hash()) {
+            net.post_all("/p2p/pow/tx", serde_json::to_vec(&json!({"from": net.me(), "tx": tx})).unwrap_or_default(), None);
+        }
+    }
+}
+
+/// Private pools are public records: any node can be asked, and the chain remembers them.
+fn pool_records_sync(node: &Shared, net: &Arc<Net>) {
+    {
+        let mut g = node.lock().unwrap();
+        let n = &mut *g;
+        n.private_pools.sync_chain(&n.chain);
+    }
+    let mut wanted = POOL_RECORDS_PER_ROUND;
+    for peer in net.peer_addrs().into_iter().take(8) {
+        let Ok(v) = get_json::<Value>(&peer, "/p2p/pool/objects") else { continue };
+        let theirs = v["objects"].as_array().into_iter().flatten().take(crate::privpool::MAX_POOLS).filter_map(|x| Some((x[0].as_str()?.to_string(), x[1].as_u64()?)));
+        let newer: Vec<String> = {
+            let g = node.lock().unwrap();
+            theirs.filter(|(id, seq)| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()) && g.private_pools.pools.get(id).map_or(true, |e| u64::from(e.object.pool.seq) < *seq)).map(|x| x.0).collect()
+        };
+        for id in newer.into_iter().take(wanted) {
+            wanted -= 1;
+            if let Ok(o) = get_json::<Value>(&peer, &format!("/p2p/pool/object?id={id}")) {
+                let _ = pool_news(node, net, "object", &o, Some(&peer));
             }
         }
-        // (books, their block height, since, peers that gave them, one of them is trusted)
-        let mut copies: Vec<(Ledger, u64, u64, usize, bool)> = vec![];
-        for peer in older {
-            let Ok(v) = get_json::<Value>(&peer, "/p2p/pool/book") else { continue };
-            let (Some(height), Some(s), Ok(book)) = (v["base_height"].as_u64(), v["since"].as_u64(), serde_json::from_value::<Ledger>(v["book"].clone())) else { continue };
-            let ours = node.lock().unwrap().chain.best.get(height as usize).map(|h| to_hex(h));
-            if ours.is_none() || ours.as_deref() != v["block"].as_str() {
-                continue;
+    }
+    anchor_pools(node, net);
+}
+
+/// Keep the books of every pool complete: the public one every round, the private ones in turn.
+fn pool_sync(node: Shared, net: Arc<Net>) {
+    std::thread::spawn(move || {
+        let mut turn = 0usize;
+        loop {
+            std::thread::sleep(Duration::from_secs(10));
+            pool_records_sync(&node, &net);
+            books_sync(&node, &net, None);
+            let ids: Vec<[u8; 6]> = node.lock().unwrap().private_pools.pools.values().map(|e| e.server.net).collect();
+            for i in 0..ids.len().min(POOL_BOOKS_PER_ROUND) {
+                books_sync(&node, &net, Some(ids[(turn + i) % ids.len()]));
             }
-            let trusted = net.peers.lock().unwrap().get(&peer).is_some_and(|i| matches!(i.source.as_str(), "builtin" | "config" | "manual"));
-            match copies.iter_mut().find(|c| c.1 == height && c.0.digest() == book.digest()) {
-                Some(c) => {
-                    c.3 += 1;
-                    c.4 |= trusted;
-                }
-                None => copies.push((book, height, s, 1, trusted)),
-            }
-        }
-        let best = copies.into_iter().filter(|c| c.3 >= 2 || c.4).max_by_key(|c| (c.3, std::cmp::Reverse(c.2)));
-        if let Some((book, height, s, peers, _)) = best {
-            let mut n = node.lock().unwrap();
-            let name = n.cfg.name.clone();
-            if n.public_book().and_then(|p| p.bank.as_mut()).is_some_and(|b| b.adopt(book, height, s)) {
-                log(&name, &format!("copied the public pool books kept since block {s} from {peers} node(s)"));
-            }
+            turn = turn.wrapping_add(POOL_BOOKS_PER_ROUND);
         }
     });
+}
+
+/// One pool's books (None = the public pool): shares this node missed, and the settled books of a node
+/// that has kept them longer.
+fn books_sync(node: &Shared, net: &Arc<Net>, pool: Option<[u8; 6]>) {
+    let public = pool.is_none();
+    let (from, since, pool_net, q) = {
+        let mut g = node.lock().unwrap();
+        let n = &mut *g;
+        let pool_net = pool.unwrap_or_else(|| crate::sharebank::net_id(&n.chain.genesis.chain_id));
+        let q = match pool {
+            Some(x) => match n.private_pools.by_net(&x) {
+                Some(e) => format!("pool={}", e.server.pool_id),
+                None => return,
+            },
+            None => String::new(),
+        };
+        let chain = &n.chain;
+        let book = match pool {
+            Some(x) => n.private_pools.by_net(&x).map(|e| &mut e.server),
+            None => match n.pool_server.as_mut() {
+                Some(p) if p.bank.is_some() => Some(p),
+                _ => n.pool_book.as_mut(),
+            },
+        };
+        let Some(p) = book else { return };
+        p.refresh(chain);
+        p.flush();
+        let Some(b) = p.bank.as_ref() else { return }; // a chain without public pool payouts keeps no shared books
+        (b.base_height, b.since, pool_net, q)
+    };
+    let with = |path: &str| if q.is_empty() { path.to_string() } else { format!("{path}{}{q}", if path.contains('?') { '&' } else { '?' }) };
+    let mut older: Vec<String> = vec![];
+    for peer in net.peer_addrs().into_iter().take(if public { 8 } else { 4 }) {
+        let Ok(v) = get_json::<Value>(&peer, &with(&format!("/p2p/pool/shares?from={from}"))) else { continue };
+        if v["since"].as_u64().is_some_and(|s| since.map_or(true, |mine| s < mine)) {
+            older.push(peer.clone());
+        }
+        let ids: Vec<String> = v["ids"].as_array().into_iter().flatten().take(crate::sharebank::MAX_SYNC).filter_map(|x| x.as_str().map(String::from)).collect();
+        let missing = books_of(&mut node.lock().unwrap(), &pool_net).and_then(|p| p.bank.as_ref()).map(|b| b.lacks(&ids)).unwrap_or_default();
+        for chunk in missing.chunks(POOL_SHARES_PER_REQUEST) {
+            let Ok(v) = post_json::<Value>(&peer, &with("/p2p/pool/shares/get"), &json!({"ids": chunk})) else { break };
+            let shares = v["shares"].as_array().into_iter().flatten().take(POOL_SHARES_PER_REQUEST);
+            let kept = shares.filter_map(|x| serde_json::from_value::<crate::sharebank::Receipt>(x.clone()).ok()).filter(|r| take_share(node, r.clone())).count();
+            if kept == 0 {
+                break; // nothing usable from this peer: do not spend more work on it
+            }
+        }
+    }
+    // (books, their block height, since, peers that gave them, one of them is trusted)
+    let mut copies: Vec<(Ledger, u64, u64, usize, bool)> = vec![];
+    for peer in older {
+        let Ok(v) = get_json::<Value>(&peer, &with("/p2p/pool/book")) else { continue };
+        let (Some(height), Some(s), Ok(book)) = (v["base_height"].as_u64(), v["since"].as_u64(), serde_json::from_value::<Ledger>(v["book"].clone())) else { continue };
+        let ours = node.lock().unwrap().chain.best.get(height as usize).map(|h| to_hex(h));
+        if ours.is_none() || ours.as_deref() != v["block"].as_str() {
+            continue;
+        }
+        let trusted = net.peers.lock().unwrap().get(&peer).is_some_and(|i| matches!(i.source.as_str(), "builtin" | "config" | "manual"));
+        match copies.iter_mut().find(|c| c.1 == height && c.0.digest() == book.digest()) {
+            Some(c) => {
+                c.3 += 1;
+                c.4 |= trusted;
+            }
+            None => copies.push((book, height, s, 1, trusted)),
+        }
+    }
+    let best = copies.into_iter().filter(|c| c.3 >= 2 || c.4).max_by_key(|c| (c.3, std::cmp::Reverse(c.2)));
+    if let Some((book, height, s, peers, _)) = best {
+        let mut n = node.lock().unwrap();
+        let name = n.cfg.name.clone();
+        if books_of(&mut n, &pool_net).and_then(|p| p.bank.as_mut()).is_some_and(|b| b.adopt(book, height, s)) {
+            log(&name, &format!("copied the pool books kept since block {s} from {peers} node(s)"));
+        }
+    }
 }
 
 pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
@@ -1578,13 +1746,46 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
             });
             if started { Response::json(&json!({"ok": true})) } else { Response::error(503, "busy") }
         }
+        ("POST", "/p2p/pool/object") | ("POST", "/p2p/pool/join") => {
+            if let Some(who) = veylon_net::limits::source(req.peer.ip(), req.forwarded()) {
+                if !net.guard.lock().unwrap().allow_up_to(&format!("poolrec:{who}"), now_ms(), POOL_RECORDS_PER_SOURCE) {
+                    return Response::error(429, "too many pool records; slow down");
+                }
+            }
+            if req.body.len() > POOL_RECORD_MAX {
+                return Response::error(413, "request too large");
+            }
+            let Ok(m) = serde_json::from_slice::<Value>(&req.body) else { return Response::error(400, "bad pool record") };
+            let kind = if req.path.ends_with("join") { "join" } else { "object" };
+            match pool_news(node, net, kind, &m[kind], m["from"].as_str()) {
+                Ok(_) => Response::json(&json!({"ok": true})),
+                Err(e) => Response::error(400, &e),
+            }
+        }
+        ("GET", "/p2p/pool/objects") => {
+            let v = {
+                let n = node.lock().unwrap();
+                n.private_pools.versions(&n.chain)
+            };
+            json_maybe_compressed(req, &json!({"objects": v}))
+        }
+        ("GET", "/p2p/pool/object") => {
+            let v = node.lock().unwrap().private_pools.pools.get(req.q("id").unwrap_or("")).and_then(|e| serde_json::to_value(&e.object).ok());
+            match v {
+                Some(v) => json_maybe_compressed(req, &v),
+                None => Response::error(404, "no such pool here"),
+            }
+        }
         ("GET", "/p2p/pool/shares") => {
             let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(0);
             let mut g = node.lock().unwrap();
             let n = &mut *g;
-            let book = match n.pool_server.as_ref() {
-                Some(p) if p.bank.is_some() => Some(p),
-                _ => n.pool_book.as_ref(),
+            let book = match req.q("pool") {
+                Some(id) => n.private_pools.pools.get(id).map(|e| &e.server),
+                None => match n.pool_server.as_ref() {
+                    Some(p) if p.bank.is_some() => Some(p),
+                    _ => n.pool_book.as_ref(),
+                },
             };
             let v = match book.and_then(|p| p.bank.as_ref()) {
                 Some(b) => json!({"since": b.since, "ids": b.ids(&n.chain.best, from)}),
@@ -1603,14 +1804,22 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                 return Response::error(400, "bad request");
             };
             let mut g = node.lock().unwrap();
-            let shares = g.public_book().and_then(|p| p.bank.as_ref()).map(|b| b.get(&ids)).unwrap_or_default();
+            let book = match req.q("pool") {
+                Some(id) => g.private_pools.pools.get_mut(id).map(|e| &mut e.server),
+                None => g.public_book(),
+            };
+            let shares = book.and_then(|p| p.bank.as_ref()).map(|b| b.get(&ids)).unwrap_or_default();
             drop(g);
             json_maybe_compressed(req, &json!({"shares": shares}))
         }
         ("GET", "/p2p/pool/book") => {
             let mut g = node.lock().unwrap();
             let n = &mut *g;
-            let chain_block = n.public_book().and_then(|p| p.bank.as_ref()).map(|b| (b.base_height, b.since, b.base.clone()));
+            let book = match req.q("pool") {
+                Some(id) => n.private_pools.pools.get_mut(id).map(|e| &mut e.server),
+                None => n.public_book(),
+            };
+            let chain_block = book.and_then(|p| p.bank.as_ref()).map(|b| (b.base_height, b.since, b.base.clone()));
             let v = chain_block.and_then(|(h, since, book)| Some(json!({"base_height": h, "since": since?, "block": to_hex(n.chain.best.get(h as usize)?), "book": book})));
             drop(g);
             match v {
@@ -1951,6 +2160,15 @@ fn requester(req: &Request) -> String {
 /// Trust requests one source may make per rate window (10 s).
 const TRUST_PER_WINDOW: u32 = 300;
 
+/// Pool records and join requests one source may send per 10 s window.
+const POOL_RECORDS_PER_SOURCE: u32 = 30;
+/// Records fetched from peers in one sync round.
+const POOL_RECORDS_PER_ROUND: usize = 20;
+/// Private pools whose shares are compared with peers in one sync round.
+const POOL_BOOKS_PER_ROUND: usize = 16;
+/// A record with 64 members, 16 invites and its signature is far smaller than this.
+const POOL_RECORD_MAX: usize = 64 * 1024;
+
 /// Mempool bounds and congestion policy (node policy, not consensus; QIP-0038 companion).
 pub const MEMPOOL_MAX: usize = 5_000;
 /// Below this many waiting transactions the fee floor is the plain protocol minimum.
@@ -2152,6 +2370,7 @@ fn mining_status(n: &PowNode, stats: &MinerStats) -> Value {
     json!({
         "enabled": n.cfg.mining.enabled, "address": n.cfg.mining.address, "threads": n.cfg.mining.threads, "algo": n.cfg.mining.algo,
         "cpu_percent": n.cfg.mining.cpu_percent, "only_when_idle": n.cfg.mining.only_when_idle, "pause_on_battery": n.cfg.mining.pause_on_battery,
+        "mining_pool": n.cfg.mining.pool_id,
         "running_threads": stats.running_threads.load(Ordering::SeqCst), "paused": *stats.paused_reason.lock().unwrap(),
         "hashrate": { "cpu": hc as f64 / el, "gpu": hg as f64 / el, "total": my }, "hashes": { "cpu": hc, "gpu": hg },
         "blocks_found": stats.blocks_found.load(Ordering::SeqCst), "shares_found": stats.shares_found.load(Ordering::SeqCst),
@@ -2172,6 +2391,9 @@ fn metrics(n: &PowNode, stats: &MinerStats, peers: usize) -> String {
 }
 
 pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Response {
+    if let Some(r) = private_pool_api(node, net, req) {
+        return r;
+    }
     if let Some(r) = t6_api(node, net, req) {
         return r;
     }
@@ -2813,6 +3035,11 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             }
             if let Some(name) = v["name"].as_str() {
                 n.cfg.mining.machine = veylon_types::cbtag::clean_name(name);
+            }
+            // "pool": a private pool id or "public" to mine in, "" to mine alone again
+            if let Some(id) = v["pool"].as_str() {
+                n.cfg.mining.pool_id = Some(id.to_string()).filter(|x| !x.is_empty());
+                stats.template_gen.fetch_add(1, Ordering::SeqCst);
             }
             if let Some(t) = v["threads"].as_u64() {
                 n.cfg.mining.threads = (t as usize).clamp(1, 256);
@@ -3542,11 +3769,50 @@ pub fn run(cfg: PowConfig, cfg_path: Option<PathBuf>) -> Result<(), String> {
     }
 }
 
+/// Private invite pools (QIP-0044). Every record and request is signed, so these routes are open to
+/// anyone, like the public pool's.
+fn private_pool_api(node: &Shared, net: &Arc<Net>, req: &Request) -> Option<Response> {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/pools") => {
+            let n = node.lock().unwrap();
+            Some(Response::json(&json!({"chain_id": n.chain.genesis.chain_id, "height": n.chain.height(), "pools": n.private_pools.of(&n.chain, req.q("account").unwrap_or(""))})))
+        }
+        ("GET", "/api/pool") => {
+            let id = req.q("pool").filter(|p| !p.is_empty())?;
+            let mut g = node.lock().unwrap();
+            let n = &mut *g;
+            Some(match n.private_pools.view(&n.chain, id, req.q("address"), now_ms()) {
+                Some(v) => Response::json(&v),
+                None => Response::error(404, "no such pool here"),
+            })
+        }
+        ("POST", "/api/pool/object") | ("POST", "/api/pool/join") => {
+            if !is_local(req) && !net.guard.lock().unwrap().allow_up_to(&format!("poolrec:{}", requester(req)), now_ms(), POOL_RECORDS_PER_SOURCE) {
+                return Some(Response::error(429, "too many pool records; slow down"));
+            }
+            if req.body.len() > POOL_RECORD_MAX {
+                return Some(Response::error(413, "request too large"));
+            }
+            let Ok(body) = serde_json::from_slice::<Value>(&req.body) else { return Some(Response::error(400, "bad pool record")) };
+            let kind = if req.path.ends_with("join") { "join" } else { "object" };
+            Some(match pool_news(node, net, kind, &body, None) {
+                Ok(new) => Response::json(&json!({"ok": true, "new": new})),
+                Err(e) => Response::error(400, &e),
+            })
+        }
+        _ => None,
+    }
+}
+
 const NO_POOL: &str = "this node serves no pool (it was started with --no-pool, or this chain has no public pool)";
 
-/// What the public peer port answers about the public pool, and nothing else: a job, a share, the
-/// pool's numbers and the mining state a job refers to. A private pool is never reachable here.
+/// What the public peer port answers about pools, and nothing else: a job, a share, the pool's
+/// numbers, the mining state a job refers to and the signed records of private invite pools. A pool
+/// locked with an access key is never reachable here.
 fn public_pool_port(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request) -> Option<Response> {
+    if let Some(r) = private_pool_api(node, net, req) {
+        return Some(r);
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/pool/work") | ("POST", "/pool/submit") => Some(pool_api(node, net, stats, req, true)),
         ("GET", "/api/mining/state") => Some(api(node, net, stats, req)),
@@ -3562,7 +3828,8 @@ fn public_pool_port(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req:
     }
 }
 
-/// Pool jobs and shares. Every full node serves the public pool; `public_only` is the peer port.
+/// Pool jobs and shares. Every full node serves the public pool and the private ones it knows;
+/// `public_only` is the peer port.
 fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Request, public_only: bool) -> Response {
     if req.body.len() > 4096 {
         return Response::error(413, "request too large");
@@ -3578,11 +3845,8 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/pool/work") => {
             let Some(a) = req.q("address") else { return Response::error(400, "need ?address=vey1...&worker=<name>") };
-            if !{
-                let mut g = node.lock().unwrap();
-                let n = &mut *g;
-                pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only).map(|p| p.cfg.key_ok(req.q("key"))).unwrap_or(true)
-            } {
+            let pool = req.q("pool");
+            if !pool_for(&mut node.lock().unwrap(), pool, None, public_only).map(|p| p.cfg.key_ok(req.q("key"))).unwrap_or(true) {
                 return Response::error(403, "this is a private pool: a valid key is needed (--pool-key)");
             }
             let hint = req.q("hashrate").and_then(|h| h.parse::<f64>().ok());
@@ -3591,8 +3855,20 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
             if let Err(e) = n.mining_gate() {
                 return Response::error(503, &e);
             }
-            let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
-            match ps.new_job_from(&n.chain, &n.mempool, &req.client_ip(), a, req.q("worker"), hint, now_ms()) {
+            // the chain and the pools are different parts of the node: take the pool out of the way
+            let chain_height = n.chain.height();
+            let job = match pool.filter(|p| !p.is_empty()) {
+                Some(id) => {
+                    let Some(e) = n.private_pools.pools.get_mut(id) else { return Response::error(404, "no such pool here") };
+                    e.server.new_job_from(&n.chain, &n.mempool, &req.client_ip(), a, req.q("worker"), hint, now_ms())
+                }
+                None => {
+                    let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
+                    ps.new_job_from(&n.chain, &n.mempool, &req.client_ip(), a, req.q("worker"), hint, now_ms())
+                }
+            };
+            debug_assert_eq!(chain_height, n.chain.height());
+            match job {
                 Ok((_, v)) => Response::json(&v),
                 Err(e) => Response::error(400, &e),
             }
@@ -3603,73 +3879,96 @@ fn pool_api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &Reques
                 Some(None) => return Response::error(429, "busy checking shares; send it again"),
                 s => s.flatten(),
             };
-            // 1) cheap checks + light-mode PoW inputs under the lock
-            let (pending, ram) = {
-                let mut g = node.lock().unwrap();
-                let n = &mut *g;
-                let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
-                if !ps.cfg.key_ok(sub.key.as_deref()) {
-                    return Response::error(403, "this is a private pool: a valid key is needed (--pool-key)");
-                }
-                let p = match ps.prepare_from(&n.chain, &req.client_ip(), &sub, now_ms()) {
-                    Ok(p) => p,
-                    Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
-                };
-                let ram = match n.chain.ram_job(&p.header.parent, p.header.height) {
-                    Ok(Some(j)) => Some((n.chain.pp.ram.clone().unwrap(), veylon_pow::ram::RamInput { src: Arc::new(veylon_pow::ram::Source::Light(n.chain.light_cache(&j.seed))), state: j.state })),
-                    Ok(None) => None,
-                    Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
-                };
-                (p, ram)
-            };
-            // 2) the expensive hash without holding the node lock
-            let pow = match &ram {
-                Some((rp, inp)) => veylon_pow::ram::hash(rp, inp, &pending.header.pre_hash(), pending.header.nonce),
-                None => match node.lock().unwrap().chain.pow_of(&pending.header) {
-                    Ok(h) => h,
-                    Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
-                },
-            };
-            // 3) record the share; commit the block if it also meets the network difficulty
-            let (address, worker) = (sub.address.clone(), crate::poolsrv::clean_worker(sub.worker.as_deref()).unwrap_or_default());
-            let mut g = node.lock().unwrap();
-            let n = &mut *g;
-            let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Response::error(404, NO_POOL) };
-            let acc = match ps.finish(pending, &pow, now_ms()) {
-                Ok(a) => a,
-                Err(e) => return Response::json(&json!({"accepted": false, "error": e})),
-            };
-            let mut out = json!({"accepted": true, "share_difficulty": acc.share_diff, "network_difficulty": acc.network_diff, "block": false});
-            if let Some(r) = &acc.receipt {
-                net.mark_seen_pub(r.id());
-                net.post_all("/p2p/pool/share", serde_json::to_vec(&json!({"from": net.me(), "share": r})).unwrap(), None);
+            match pool_share(node, net, stats, &sub, &req.client_ip(), None, public_only) {
+                Ok(out) => Response::json(&out),
+                Err(r) => r,
             }
-            if let Some(b) = acc.block.filter(|_| n.mining_gate().is_ok()) {
-                let name = n.cfg.name.clone();
-                match n.add_block(b.clone(), true) {
-                    Ok(Added::Tip) | Ok(Added::Reorg { .. }) => {
-                        if let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) {
-                            ps.record_block(&b, &address, &worker, acc.payouts.clone(), now_ms());
-                        }
-                        drop(g);
-                        stats.blocks_found.fetch_add(1, Ordering::SeqCst);
-                        stats.template_gen.fetch_add(1, Ordering::SeqCst);
-                        log(&name, &format!("POOL BLOCK height {} found by {}/{}; coinbase split over {} address(es)", b.header.height, &address[..address.len().min(16)], worker, acc.payouts.len()));
-                        net.mark_seen_pub(b.hash());
-                        net.post_all("/p2p/pow/block", serde_json::to_vec(&json!({"from": net.me(), "block": b})).unwrap(), None);
-                        out["block"] = json!(true);
-                        out["height"] = json!(b.header.height);
-                        out["hash"] = json!(to_hex(&b.hash()));
-                        out["payouts"] = json!(acc.payouts.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>());
-                    }
-                    Ok(other) => out["block_result"] = json!(format!("{other:?}")),
-                    Err(e) => out["block_error"] = json!(e),
-                }
-            }
-            Response::json(&out)
         }
         _ => Response::error(405, "use GET /pool/work or POST /pool/submit"),
     }
+}
+
+/// One submitted share: checked, booked, passed on, and committed when it is also a block. `known` is
+/// its PoW hash when this node's own miner found it.
+fn pool_share(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, sub: &crate::poolsrv::Submit, client: &str, known: Option<[u8; 32]>, public_only: bool) -> Result<Value, Response> {
+    let job = sub.job_id.clone();
+    let refused = |e: String| json!({"accepted": false, "error": e});
+    // 1) cheap checks + light-mode PoW inputs under the lock
+    let (pending, ram) = {
+        let mut g = node.lock().unwrap();
+        let n = &mut *g;
+        let private = n.private_pools.pools.iter().find(|(_, e)| e.server.has_job(&job)).map(|(id, _)| id.clone());
+        let prepared = match &private {
+            Some(id) => {
+                let Some(e) = n.private_pools.pools.get_mut(id) else { return Err(Response::error(404, "no such pool here")) };
+                e.server.prepare_from(&n.chain, client, sub, now_ms())
+            }
+            None => {
+                let Some(ps) = pick_pool(&mut n.pool_server, &mut n.pool_book, n.cfg.no_public_pool, public_only) else { return Err(Response::error(404, NO_POOL)) };
+                if !ps.cfg.key_ok(sub.key.as_deref()) {
+                    return Err(Response::error(403, "this is a private pool: a valid key is needed (--pool-key)"));
+                }
+                ps.prepare_from(&n.chain, client, sub, now_ms())
+            }
+        };
+        let p = match prepared {
+            Ok(p) => p,
+            Err(e) => return Ok(refused(e)),
+        };
+        let ram = match n.chain.ram_job(&p.header.parent, p.header.height) {
+            _ if known.is_some() => None,
+            Ok(Some(j)) => Some((n.chain.pp.ram.clone().unwrap(), veylon_pow::ram::RamInput { src: Arc::new(veylon_pow::ram::Source::Light(n.chain.light_cache(&j.seed))), state: j.state })),
+            Ok(None) => None,
+            Err(e) => return Ok(refused(e)),
+        };
+        (p, ram)
+    };
+    // 2) the expensive hash without holding the node lock
+    let pow = match (known, &ram) {
+        (Some(h), _) => h,
+        (None, Some((rp, inp))) => veylon_pow::ram::hash(rp, inp, &pending.header.pre_hash(), pending.header.nonce),
+        (None, None) => match node.lock().unwrap().chain.pow_of(&pending.header) {
+            Ok(h) => h,
+            Err(e) => return Ok(refused(e)),
+        },
+    };
+    // 3) record the share; commit the block if it also meets the network difficulty
+    let (address, worker) = (sub.address.clone(), crate::poolsrv::clean_worker(sub.worker.as_deref()).unwrap_or_default());
+    let mut g = node.lock().unwrap();
+    let n = &mut *g;
+    let Some(ps) = pool_for(n, None, Some(&job), public_only) else { return Err(Response::error(404, NO_POOL)) };
+    let acc = match ps.finish(pending, &pow, now_ms()) {
+        Ok(a) => a,
+        Err(e) => return Ok(refused(e)),
+    };
+    let mut out = json!({"accepted": true, "share_difficulty": acc.share_diff, "network_difficulty": acc.network_diff, "block": false});
+    if let Some(r) = &acc.receipt {
+        net.mark_seen_pub(r.id());
+        net.post_all("/p2p/pool/share", serde_json::to_vec(&json!({"from": net.me(), "share": r})).unwrap(), None);
+    }
+    if let Some(b) = acc.block.filter(|_| n.mining_gate().is_ok()) {
+        let name = n.cfg.name.clone();
+        match n.add_block(b.clone(), true) {
+            Ok(Added::Tip) | Ok(Added::Reorg { .. }) => {
+                if let Some(ps) = pool_for(n, None, Some(&job), public_only) {
+                    ps.record_block(&b, &address, &worker, acc.payouts.clone(), now_ms());
+                }
+                drop(g);
+                stats.blocks_found.fetch_add(1, Ordering::SeqCst);
+                stats.template_gen.fetch_add(1, Ordering::SeqCst);
+                log(&name, &format!("POOL BLOCK height {} found by {}/{}; coinbase split over {} address(es)", b.header.height, &address[..address.len().min(16)], worker, acc.payouts.len()));
+                net.mark_seen_pub(b.hash());
+                net.post_all("/p2p/pow/block", serde_json::to_vec(&json!({"from": net.me(), "block": b})).unwrap(), None);
+                out["block"] = json!(true);
+                out["height"] = json!(b.header.height);
+                out["hash"] = json!(to_hex(&b.hash()));
+                out["payouts"] = json!(acc.payouts.iter().map(|(a, x)| json!({"address": a, "amount": x})).collect::<Vec<_>>());
+            }
+            Ok(other) => out["block_result"] = json!(format!("{other:?}")),
+            Err(e) => out["block_error"] = json!(e),
+        }
+    }
+    Ok(out)
 }
 
 /// Fetch a URL body (http(s)://...) — used by `init` to download genesis/seed files.

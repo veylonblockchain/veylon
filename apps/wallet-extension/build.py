@@ -23,7 +23,7 @@ if LAB and not re.fullmatch(r"http://(127\.0\.0\.1|localhost):\d{2,5}", LAB_NODE
     sys.exit("--lab needs a node on this computer, such as http://127.0.0.1:18765")
 OUT = HERE / ("dist-lab" if LAB else "dist")
 
-ASSETS = ["site.css", "site.js", "logo.webp", "logo-192.png", "logo-512.png", "favicon.png", "apple-touch-icon.png"]
+ASSETS = ["site.css", "site.js", "logo.webp", "logo-192.png", "logo-512.png", "favicon.png", "apple-touch-icon.png", "x-logo.svg"]
 ROOT_FILES = ["network.json", "seedlist-mainnet.json"]
 SKIP = {"sw.js", "manifest.webmanifest"}
 TEXT = {".js", ".html", ".css", ".json", ".txt", ".ts"}

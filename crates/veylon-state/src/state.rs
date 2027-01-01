@@ -243,6 +243,15 @@ pub struct State {
     /// name requests for flood protection: (epoch, count in it, count in the epoch before)
     #[serde(default, skip_serializing_if = "no_handle_load")]
     pub handle_load: (u64, u32, u32),
+    /// QIP-0044: pool id (hex) -> its signed record. Left out of snapshots while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mining_pools: BTreeMap<String, crate::miningpool::MiningPoolRecord>,
+    /// owner account id (hex) -> their pool
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mining_pool_owners: BTreeMap<String, String>,
+    /// (height, pool records applied in that block)
+    #[serde(default, skip_serializing_if = "no_handle_tx")]
+    pub mining_pool_block: (u64, u32),
     /// Module PURSE v1 (test chains): purse id (hex) -> record. Left out of snapshots while empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub purses: BTreeMap<String, veylon_types::purse::Purse>,
@@ -442,6 +451,15 @@ pub const MAINNET_LATER_DEPLOYMENTS: &[LaterDeployment] = &[
         timeout_windows: 0,
         auto_signal: false,
     },
+    // Private pools as chain objects (QIP-0044, owner order 2027-01-01): counting starts at block 133,056.
+    LaterDeployment {
+        bit: veylon_types::miningpool::MINING_POOL_DEPLOYMENT_BIT,
+        name: veylon_types::miningpool::MINING_POOL_DEPLOYMENT,
+        target_version: 0,
+        start_window: 66,
+        timeout_windows: 260,
+        auto_signal: true,
+    },
 ];
 
 /// Deployments that exist on test chains from genesis.
@@ -450,6 +468,7 @@ pub const TEST_CHAIN_DEPLOYMENTS: &[(u32, &str, u32)] = &[
     (veylon_types::purse::PURSE_DEPLOYMENT_BIT, veylon_types::purse::PURSE_DEPLOYMENT, 0),
     (veylon_types::zk::ZK_DEPLOYMENT_BIT, veylon_types::zk::ZK_DEPLOYMENT, 0),
     (veylon_types::zk::ZK_OFF_DEPLOYMENT_BIT, veylon_types::zk::ZK_OFF_DEPLOYMENT, 0),
+    (veylon_types::miningpool::MINING_POOL_DEPLOYMENT_BIT, veylon_types::miningpool::MINING_POOL_DEPLOYMENT, 0),
 ];
 
 /// Lifecycle of a signature algorithm on this chain (docs/CRYPTO_AGILITY.md).
@@ -570,6 +589,9 @@ impl State {
             handle_owners: BTreeMap::new(),
             handle_block: (0, 0),
             handle_load: (0, 0, 0),
+            mining_pools: BTreeMap::new(),
+            mining_pool_owners: BTreeMap::new(),
+            mining_pool_block: (0, 0),
             purses: BTreeMap::new(),
             purse_faults: BTreeMap::new(),
             purse_locked: 0,
@@ -978,6 +1000,7 @@ impl State {
                 self.apply_vault(tx)?;
             }
             Tx::HandleClaim { .. } | Tx::HandleUpdate { .. } => self.apply_handle(tx)?,
+            Tx::MiningPool { .. } => self.apply_mining_pool(tx)?,
             Tx::PurseOpen { .. } | Tx::PurseRedeem { .. } | Tx::PurseClose { .. } => self.apply_purse(tx)?,
             Tx::TreasuryRelease { .. } | Tx::TreasuryFreeze { .. } | Tx::TreasuryPropose { .. } | Tx::TreasuryVote { .. } | Tx::TreasuryNode { .. } => {
                 if !pow {

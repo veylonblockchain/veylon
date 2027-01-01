@@ -71,6 +71,8 @@ const WORDS: &[&str] = &[
     "Withdraw", "Evidence", "RegisterValidator", "GovPropose", "GovVote", "Unjail", "EvmDeploy",
     "EvmCall", "TreasuryRelease", "TreasuryFreeze", "TreasuryPropose", "TreasuryVote", "TreasuryNode",
     "veylon-mainnet", "veylon-stark-v2-rp128",
+    // appended later (the index of a word never changes)
+    "MiningPool", "object", "pool", "salt", "fee_bps", "fee_address", "removed", "invites", "code_hash", "at",
 ];
 
 fn word(s: &[u8]) -> Option<u64> {

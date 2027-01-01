@@ -103,7 +103,8 @@
   }
 
   function openSite(path) {
-    const url = SITE_BASE + path + (state.net === "testnet" ? "?net=testnet" : "");
+    const [page, hash] = path.split("#");
+    const url = SITE_BASE + page + (state.net === "testnet" ? "?net=testnet" : "") + (hash ? "#" + hash : "");
     if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
       chrome.tabs.create({ url });
     } else {
@@ -126,6 +127,10 @@
     $("btn-refresh-net").addEventListener("click", pollTransparency);
 
     $("btn-open-wallet").addEventListener("click", () => openSite("/wallet/"));
+    $("btn-open-pools").addEventListener("click", () => openSite("/wallet/mine.html#pl-root"));
+    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest) {
+      $("ext-version").textContent = "v" + chrome.runtime.getManifest().version + " · Post-Quantum L1";
+    }
 
     $("btn-hologate-go").addEventListener("click", () => {
       let d = $("hologate-input").value.trim().toLowerCase();

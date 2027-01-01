@@ -21,6 +21,7 @@ mod mesh;
 mod p2p;
 mod pownode;
 mod poolsrv;
+mod privpool;
 mod pow_cli;
 mod punch;
 mod rendezvous;

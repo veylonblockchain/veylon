@@ -241,6 +241,21 @@ export class WebWallet {
      */
     input_cap(): number;
     /**
+     * The next version of this wallet's pool, built on the record `record` at chain height `height`.
+     * `change` is one of `{"invite":{"code","blocks"}}`, `{"approve":{"address","invite_pk","sig"}}`,
+     * `{"remove":"<account>"}`, `{"refuse":"<invite_pk>"}`, `{"revoke":"<code hash>"}`,
+     * `{"settings":{"name","fee_bps"}}`.
+     */
+    mining_pool_change(chain_id: string, record: string, height: number, change: string): string;
+    /**
+     * The first version of a pool of this wallet: only a name and a fee.
+     */
+    mining_pool_create(chain_id: string, name: string, fee_bps: number): string;
+    /**
+     * Is this record a pool of this wallet?
+     */
+    mining_pool_owns(record: string): boolean;
+    /**
      * Create a brand-new wallet with a random seed (OS/browser CSPRNG).
      */
     constructor();
@@ -384,6 +399,17 @@ export function handle_verify(chain_id: string, name: string, record: string, cl
 export function hash_pairs(flat: Uint8Array | number[]): Uint8Array;
 
 /**
+ * `{"id","name","fee_bps","members","seq"}` of a record whose signature holds.
+ */
+export function mining_pool_check(chain_id: string, record: string): string;
+
+/**
+ * The request to join a pool with `address`, signed by the key the invite code stands for. The code
+ * itself is not part of it. Needs no wallet.
+ */
+export function mining_pool_join(pool_id: string, address: string, code: string): string;
+
+/**
  * A QR code of `text` as an SVG image (error correction L, quiet zone included).
  */
 export function qr_svg(text: string): string;
@@ -466,6 +492,8 @@ export interface InitOutput {
     readonly handle_parse: (a: number, b: number) => [number, number, number, number];
     readonly handle_verify: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly hash_pairs: (a: number, b: number) => [number, number];
+    readonly mining_pool_check: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly mining_pool_join: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly qr_svg: (a: number, b: number) => [number, number, number, number];
     readonly release_verify: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly set_network: (a: number, b: number) => [number, number];
@@ -534,6 +562,9 @@ export interface InitOutput {
     readonly webwallet_ingest_scan: (a: number, b: number, c: number) => [bigint, number, number];
     readonly webwallet_ingest_scan_hinted: (a: number, b: number, c: number, d: number, e: number) => [bigint, number, number];
     readonly webwallet_input_cap: (a: number) => number;
+    readonly webwallet_mining_pool_change: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
+    readonly webwallet_mining_pool_create: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly webwallet_mining_pool_owns: (a: number, b: number, c: number) => number;
     readonly webwallet_new: () => number;
     readonly webwallet_notes: (a: number) => [number, number];
     readonly webwallet_paths_progress: (a: number) => [number, number];

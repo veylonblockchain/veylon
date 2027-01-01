@@ -338,6 +338,14 @@ pub fn tx_summary(tx: &Tx) -> Value {
             v["fee"] = json!(fee);
             v["transparent"] = json!(true);
         }
+        // the pool's own record; the member list is public, as the payouts are
+        Tx::MiningPool { object } => {
+            v["name"] = json!(object.pool.name);
+            v["fee_bps"] = json!(object.pool.fee_bps);
+            v["members"] = json!(object.pool.members.len());
+            v["version"] = json!(object.pool.seq);
+            v["transparent"] = json!(true);
+        }
     }
     v
 }
@@ -345,6 +353,9 @@ pub fn tx_summary(tx: &Tx) -> Value {
 /// `tx_summary` plus what depends on the chain and height: where a ".vey" price went.
 pub fn tx_summary_at(tx: &Tx, chain_id: &str, height: u64) -> Value {
     let mut v = tx_summary(tx);
+    if let Tx::MiningPool { object } = tx {
+        v["pool_id"] = json!(to_hex(&object.pool.id(chain_id)));
+    }
     if let Tx::DomainRegister { price, .. } = tx {
         let (burned, treasury, reserve) = domain_split(chain_id, height, *price);
         v["burned"] = json!(burned);

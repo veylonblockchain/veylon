@@ -6,7 +6,7 @@
 <meta property="og:title" content="Veylon Blockchain Whitepaper">
 <meta property="og:description" content="A post-quantum proof-of-work Layer 1: what is live, what is test only, what is a design.">
 <meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.49"><link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.50"><link rel="manifest" href="./manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon">
 <style>
 .wp-toc{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:12px}
@@ -62,7 +62,7 @@
       <tr><td><strong>Proof of work (<code>qv-ram-v1</code>)</strong></td><td><span class="pill live">Live on mainnet</span></td><td>10 second block target, locked genesis.</td></tr>
       <tr><td><strong>Post-quantum signatures and encryption</strong></td><td><span class="pill live">Live on mainnet</span></td><td><code>ML-DSA-65</code>, <code>ML-KEM-768</code>, <code>BLAKE3</code>.</td></tr>
       <tr><td><strong>Shielded payments</strong></td><td><span class="pill warn">Live, experimental</span></td><td>A STARK proof checks ownership, double spending and balance. It is not fully zero-knowledge yet: do not rely on it for secrecy.</td></tr>
-      <tr><td><strong>Mining pools</strong></td><td><span class="pill live">Live on mainnet</span></td><td>One public pool and private invite-only pools. Payouts follow the work done.</td></tr>
+      <tr><td><strong>Mining pools</strong></td><td><span class="pill live">Live on mainnet</span></td><td>One public pool and private invite-only pools. Payouts follow the work done. The record of a private pool goes into the chain after a miner vote.</td></tr>
       <tr><td><strong><code>.vey</code> names</strong></td><td><span class="pill live">Live on mainnet</span></td><td>Signed records on chain.</td></tr>
       <tr><td><strong>Tokens, swap pools, liquidity lock</strong></td><td><span class="pill live">Live since block 58,000</span></td><td>New. Liquidity is small or none.</td></tr>
       <tr><td><strong>Smart contracts (EVM)</strong></td><td><span class="pill live">Live on mainnet</span></td><td>New.</td></tr>
@@ -127,7 +127,7 @@
     <ul>
       <li><strong>Alone:</strong> the finder of a block gets its reward.</li>
       <li><strong>Public pool:</strong> built into every full node from 3.0.43, with nothing to set up. A miner can find one by itself. Payouts are strictly proportional to proven work, with no hash-rate cap, and unpaid work does not expire. Full nodes keep the same books, so another node can carry on if one stops.</li>
-      <li><strong>Private pool:</strong> anyone can run one; only invited miners get in.</li>
+      <li><strong>Private pool (from 3.0.50):</strong> a name and a fee are enough. Friends join with a link or a QR code and the owner approves each one. Every node keeps the pool, so it works with the owner's computer off. Its record is written in the chain once miners vote that rule in (<a href="https://github.com/veylonblockchain/veylon/blob/main/docs/QIP-0044-PRIVATE-POOLS.md">QIP-0044</a>, counting from block 133,056). Members, shares and payouts are public.</li>
       <li><strong>Phone or browser:</strong> the light miner can join a pool. It is slow, and what it earns is small.</li>
     </ul>
     <p class="small muted">Pool payouts are outputs of the mined block, and the miner checks that the block pays them. An operator can turn the pool off with <code>--no-pool</code>.</p>
@@ -188,6 +188,6 @@
 </section>
 
 </main>
-<script src="./assets/site.js?v=3.0.49" data-root="./" data-net="mainnet"></script>
+<script src="./assets/site.js?v=3.0.50" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('whitepaper.html'); veyFooter();</script>
 </body></html>

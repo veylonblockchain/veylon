@@ -36,6 +36,9 @@ struct Cli {
     /// your name for this machine, e.g. "laptop": your wallet history shows which machine mined each reward
     #[arg(long, short, alias = "name")]
     worker: Option<String>,
+    /// mine in a private invite pool: its id from the Pools page (you must be a member)
+    #[arg(long)]
+    pool_id: Option<String>,
     /// access key of a private pool (the operator gives it to you; or set VEYLON_POOL_KEY)
     #[arg(long)]
     pool_key: Option<String>,
@@ -71,6 +74,8 @@ struct Config {
     #[serde(default)]
     pool_key: String,
     #[serde(default)]
+    pool_id: String,
+    #[serde(default)]
     pool_trust: bool,
     address: String,
     threads: usize,
@@ -82,7 +87,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Config { url: DEFAULT_URL.into(), pool: String::new(), worker: String::new(), pool_key: String::new(), pool_trust: false, address: String::new(), threads: (n / 2).max(1), cpu_percent: 100, light: false, print_time: 30 }
+        Config { url: DEFAULT_URL.into(), pool: String::new(), worker: String::new(), pool_key: String::new(), pool_id: String::new(), pool_trust: false, address: String::new(), threads: (n / 2).max(1), cpu_percent: 100, light: false, print_time: 30 }
     }
 }
 
@@ -220,6 +225,8 @@ fn main() {
     if let Some(v) = cli.address { cfg.address = v }
     if let Some(v) = cli.pool { cfg.pool = v }
     if let Some(v) = cli.worker { cfg.worker = v }
+    if let Some(v) = cli.pool_id { cfg.pool_id = v.trim().to_string() }
+    if !cfg.pool_id.is_empty() && cfg.pool.is_empty() { cfg.pool = "auto".into() }
     let key_from_env = cli.pool_key.is_none() && std::env::var("VEYLON_POOL_KEY").is_ok();
     if let Some(v) = cli.pool_key.or_else(|| std::env::var("VEYLON_POOL_KEY").ok()) { cfg.pool_key = v }
     cfg.pool_trust |= cli.pool_trust;
@@ -577,6 +584,7 @@ fn run_pool(cfg: Config) -> Result<(), String> {
             fails = 0;
         }
         let q = format!("/pool/work?address={}&worker={}{}{}", enc(&cfg.address), enc(&worker), if rate > 0.0 { format!("&hashrate={rate:.2}") } else { String::new() }, if cfg.pool_key.is_empty() { String::new() } else { format!("&key={}", enc(&cfg.pool_key)) });
+        let q = if cfg.pool_id.is_empty() { q } else { format!("{q}&pool={}", enc(&cfg.pool_id)) };
         let mut round = || -> Result<(), String> {
             let t = get(&host, &q)?;
             if auto && t["header"]["chain_id"] != "veylon-mainnet" {

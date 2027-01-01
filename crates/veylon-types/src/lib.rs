@@ -8,6 +8,7 @@ pub mod vault;
 pub mod fastpay;
 pub mod wide;
 pub mod zk;
+pub mod miningpool;
 pub mod modules;
 pub mod xchain;
 pub use xchain::*;
@@ -791,6 +792,11 @@ pub enum Tx {
         #[serde(with = "bytes")]
         sig: Vec<u8>,
     },
+    /// QIP-0044: a private mining pool's signed record, new or changed. No VEY is needed: a proof of
+    /// work and a per-block limit stand in for a fee, as for short names.
+    MiningPool {
+        object: crate::miningpool::SignedPool,
+    },
 }
 
 /// Id of a token made by `TokenLaunch` (there is no fee bundle, so the account nonce makes it unique).
@@ -1369,6 +1375,7 @@ impl Tx {
             Tx::VaultLock { .. } => "vault_lock",
             Tx::VaultClaim { .. } => "vault_claim",
             Tx::VaultExit { .. } => "vault_exit",
+            Tx::MiningPool { .. } => "mining_pool",
         }
     }
     /// The part of this tx's fee that the block's miner may claim in the coinbase

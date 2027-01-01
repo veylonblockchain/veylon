@@ -319,6 +319,8 @@ pub struct PoolServer {
     /// the public pool of the whole network; None for private pools and the old window mode
     pub bank: Option<Bank>,
     pub net: [u8; 6],
+    /// a private invite pool (QIP-0044): its signed record; only members get work
+    pub roster: Option<veylon_types::miningpool::MiningPool>,
     bank_file: Option<std::path::PathBuf>,
     bank_saved: std::cell::Cell<(u64, u64)>,
     /// (tip, bank version) the current `ledger` view was made for
@@ -369,8 +371,64 @@ impl PoolServer {
         let pool_id = format!("{}-{}", cfg.name, tag);
         let ledger = if cfg.ledger { Ledger::new(cfg.ledger_params()).ok() } else { None };
         let bank = if public { Bank::new(cfg.ledger_params()).ok() } else { None };
-        PoolServer { bank, net: sharebank::net_id(chain_id), bank_file: None, bank_saved: Default::default(), view_key: None, cfg, pool_id, jobs: HashMap::new(), window: VecDeque::new(), workers: BTreeMap::new(), found: vec![], total_shares: 0, rejected_shares: 0, started_ms: veylon_now(), clients: HashMap::new(), rate_limited: 0, jobs_refused: 0, ledger, ledger_file: None, ledger_saved_ms: 0, ledger_dirty: Default::default(), members: Default::default(), pending: Default::default(), members_file: None }
+        PoolServer { bank, net: sharebank::net_id(chain_id), bank_file: None, bank_saved: Default::default(), view_key: None, cfg, pool_id, jobs: HashMap::new(), window: VecDeque::new(), workers: BTreeMap::new(), found: vec![], total_shares: 0, rejected_shares: 0, started_ms: veylon_now(), clients: HashMap::new(), rate_limited: 0, jobs_refused: 0, ledger, ledger_file: None, ledger_saved_ms: 0, ledger_dirty: Default::default(), members: Default::default(), pending: Default::default(), members_file: None, roster: None }
     }
+
+    /// The server of one private invite pool. Its books live in `dir` and survive new versions of the
+    /// record, so a changed fee or member list never loses anybody's balance.
+    pub fn private(object: &veylon_types::miningpool::MiningPool, chain_id: &str, node_id: &str, dir: Option<&std::path::Path>) -> Result<PoolServer, String> {
+        let mut c = PoolServerConfig { name: object.name.clone(), ..Default::default() };
+        c.bank_preset();
+        c.fee_bps = u64::from(object.fee_bps);
+        c.fee_address = object.fee_address.clone();
+        let mut bank = Bank::new(c.ledger_params())?;
+        let file = dir.map(|d| d.join("pool-bank.json"));
+        if let Some(mut old) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Bank>(&b).ok()) {
+            old.base.params = bank.base.params.clone();
+            old.reindex();
+            bank = old;
+        }
+        let mut s = PoolServer::new(c, chain_id, node_id);
+        let id = object.id(chain_id);
+        s.pool_id = to_hex(&id);
+        s.net.copy_from_slice(&id[..6]);
+        s.bank = Some(bank);
+        s.bank_file = file;
+        s.set_object(object);
+        Ok(s)
+    }
+
+    /// A newer version of the pool's record.
+    pub fn set_object(&mut self, object: &veylon_types::miningpool::MiningPool) {
+        self.cfg.name = object.name.clone();
+        self.cfg.fee_bps = u64::from(object.fee_bps);
+        self.cfg.fee_address = object.fee_address.clone();
+        let params = self.cfg.ledger_params();
+        if let Some(b) = self.bank.as_mut() {
+            b.base.params = params;
+            b.roster = Some(object.clone());
+            b.version += 1;
+        }
+        self.roster = Some(object.clone());
+        self.view_key = None;
+        // open jobs were made for the old member list
+        self.jobs.clear();
+    }
+
+    /// May `address` mine here on top of block `height`?
+    fn is_member(&self, address: &str, height: u64) -> bool {
+        self.roster.as_ref().map_or(true, |p| Address::decode(address).is_ok_and(|a| p.counts(&a.account_id, height)))
+    }
+
+    pub fn has_job(&self, job_id: &str) -> bool {
+        self.jobs.contains_key(job_id)
+    }
+
+    /// The block and share difficulty of an open job (for the built-in miner).
+    pub fn job_block(&self, job_id: &str) -> Option<(PowBlock, u64)> {
+        self.jobs.get(job_id).map(|j| (j.block.clone(), j.share_diff))
+    }
+
 
     /// Keep the ledger in `dir/pool-ledger.json`: load it when it exists and has the same rules, save it
     /// after every block and every 25 shares, so a restart does not lose anybody's balance.
@@ -713,6 +771,9 @@ impl PoolServer {
             }
         }
         Address::decode(address).map_err(|e| format!("invalid payout address: {e}"))?;
+        if !self.is_member(address, chain.height()) {
+            return Err("this address is not a member of the pool".into());
+        }
         self.admit(address, now)?;
         let worker = clean_worker(worker)?;
         chain.pp.launch_gate(now)?;
@@ -803,6 +864,9 @@ impl PoolServer {
         if self.cfg.max_client_hps > 0 && !self.client_ok(client, now, false) {
             self.rate_limited += 1;
             return Err(self.reject(&s.address, &worker, &format!("rate limit: this open pool credits at most about {} H/s per connection", self.cfg.max_client_hps)));
+        }
+        if !self.is_member(&s.address, chain.height()) {
+            return Err(self.reject(&s.address, &worker, "this address is not a member of the pool"));
         }
         if self.cfg.members_only && !self.members.contains(&s.address) {
             return Err(self.reject(&s.address, &worker, "this address is not a member of the private pool"));
@@ -948,6 +1012,16 @@ impl PoolServer {
             "network_pool": self.bank.is_some(), "ledger": self.ledger_view(None), "members_only": self.cfg.members_only, "members": self.members.len(),
             "network": live, "payout_queue": self.payout_queue(),
         })
+    }
+
+    /// Nobody has mined in this pool.
+    pub fn idle(&self) -> bool {
+        self.bank.as_ref().map_or(true, |b| b.idle())
+    }
+
+    /// What the share bank owes each address right now.
+    pub fn owed_all(&self) -> Vec<(String, u64)> {
+        self.ledger.iter().flat_map(|l| l.balances.iter()).filter(|(_, b)| b.owed > 0).map(|(a, b)| (a.clone(), b.owed as u64)).collect()
     }
 
     /// Who is waiting to be paid, the biggest balances first.

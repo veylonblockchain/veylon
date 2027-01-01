@@ -2,7 +2,7 @@
 <title>Veylon Blockchain Node dashboard</title><meta name="description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
 <meta property="og:title" content="Veylon Blockchain Node dashboard"><meta property="og:description" content="Veylon Blockchain: post-quantum Layer 1 blockchain. Mainnet live since December 2026."><meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.49"><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
+<link rel="stylesheet" href="./assets/site.css?v=3.0.50"><style>.hidden{display:none!important}</style><link rel="manifest" href="./manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
 <main class="wrap">
 
 <div class="hero" style="padding:36px 0 10px"><div class="row"><img src="assets/logo-192.png" width="56" height="56" alt="" style="border-radius:14px"><div><h1 style="font-size:2rem;margin:0">Veylon Blockchain Node</h1><p class="mut" style="margin:0" id="sub">Connecting to the node&hellip;</p></div></div></div>
@@ -16,15 +16,19 @@
   <label>CPU threads: <b id="th-v">2</b></label><input type="range" id="th" min="1" max="16" value="2">
   <label>CPU usage per thread: <b id="cp-v">100</b>%</label><input type="range" id="cp" min="10" max="100" step="10" value="100">
   <div class="row" style="margin-top:14px"><button class="btn" id="m-on">Start mining</button><button class="btn sec" id="m-off">Stop mining</button></div>
+  <p class="small mut" style="margin:14px 0 4px">How to mine</p>
+  <div class="row" id="m-how" role="group" aria-label="How to mine"><button class="btn" type="button" data-how="">On my own</button><button class="btn sec" type="button" data-how="public">Public pool</button><button class="btn sec" type="button" id="m-pools" aria-expanded="false">Pools</button></div>
+  <p class="small mut" id="m-how-note"></p>
   <p class="small mut" id="m-msg"></p></div>
  <div class="card"><h3>Apps</h3><div class="grid" style="grid-template-columns:1fr">
   <a class="btn block" href="wallet/">Open Wallet</a><a class="btn sec block" href="explorer.html">Open Explorer</a><a class="btn sec block" href="forge.html">Open Forge</a></div>
   <p class="small mut" id="about" style="margin-top:12px">This dashboard is served by your own node at <span id="here"></span>. It only talks to this computer.</p>
   <div class="adv"><pre id="raw" style="max-height:200px"></pre></div></div>
 </div></section>
+<div class="card hidden" id="pl-root" data-desktop="1" style="margin-top:12px"></div>
 
 </main>
-<script src="./assets/site.js?v=3.0.49" data-root="./"></script>
+<script src="./assets/site.js?v=3.0.50" data-root="./"></script>
 <script>veyHeader(''); veyFooter();</script>
 <script>
 const $ = id => document.getElementById(id);
@@ -55,8 +59,9 @@ async function tick() {
     $('a-h').textContent = s.height.toLocaleString('en-US'); $('a-p').textContent = s.peers; $('a-m').textContent = s.mempool;
     $('a-hr').textContent = Math.round(m.hashrate.total) + ' H/s'; $('a-bf').textContent = m.blocks_found; $('a-nh').textContent = Math.round(m.network_hashrate) + ' H/s';
     const on = m.enabled && !m.paused;
+    showHow(m);
     if ($('m-st')) {  // the mining controls exist only on your own node's dashboard
-      $('m-st').className = 'pill ' + (on ? 'live' : m.enabled ? 'warn' : ''); $('m-st').textContent = on ? 'mining' : m.enabled ? 'paused: ' + m.paused : 'off';
+      $('m-st').className = 'pill ' + (on ? 'live' : m.enabled ? 'warn' : ''); $('m-st').textContent = on ? 'mining' : !m.enabled ? 'off' : /not a member/i.test(m.paused) ? 'waiting for approval' : 'paused: ' + m.paused;
       $('mcard').classList.toggle('mining-on', on);
       showPayout(m);
       if (!busy) { $('th').value = m.threads; $('th-v').textContent = m.threads; $('cp').value = m.cpu_percent; $('cp-v').textContent = m.cpu_percent; }
@@ -64,9 +69,20 @@ async function tick() {
     const mm = Object.assign({}, m); delete mm.found; mm.address = String(mm.address).slice(0, 24) + '...'; $('raw').textContent = JSON.stringify(mm, null, 1);
   } catch (e) { $('off').style.display = ''; $('off').textContent = 'The node is not answering (' + e.message + '). Start it with "Veylon Node" and this page reconnects automatically.'; $('sub').textContent = 'Not connected'; }
 }
+// How to mine: alone, in the public pool, or in a private pool chosen in the pool card
+function showHow(m) {
+  if (!$('m-how')) return;
+  const how = m.mining_pool || '', priv = how && how !== 'public';
+  window.veyPayout = m.needs_choice ? '' : m.address;
+  for (const b of $('m-how').querySelectorAll('[data-how]')) b.classList.toggle('sec', b.dataset.how !== how);
+  $('m-pools').classList.toggle('sec', !priv);
+  const st = window.veyPool ? window.veyPool.state() : null;
+  $('m-how-note').textContent = !how ? 'A whole block at once, or nothing.' : how === 'public' ? 'Public pool: many small payments, paid by each block straight to the members.'
+    : 'Private pool' + (st && st.pool === how ? ' \u201c' + st.name + '\u201d' : '') + '.' + (m.enabled && /not a member/i.test(m.paused) ? ' Waiting for its owner to approve you.' : '');
+}
 async function setMining(body) {
   busy = true; $('m-msg').textContent = 'Applying...';
-  try { await ownApi('/api/mining', body); typed = false; $('m-msg').textContent = body.enabled === false ? 'Mining stopped.' : 'Mining settings applied. The first start prepares a 2 GB dataset (about 1 minute).'; }
+  try { await ownApi('/api/mining', body); typed = false; $('m-msg').textContent = body.enabled === false ? 'Mining stopped.' : body.enabled === undefined ? 'Saved.' : 'Mining settings applied. The first start prepares a 2 GB dataset (about 1 minute).'; }
   catch (e) { $('m-msg').textContent = 'Could not change mining: ' + e.message; }
   busy = false; tick();
 }
@@ -93,6 +109,14 @@ if ($('m-on')) {
   };
 }
 if ($('m-off')) $('m-off').onclick = () => setMining({enabled: false});
+// The pool card and its signer load only on your own node's dashboard
+if ($('m-how')) {
+  for (const b of $('m-how').querySelectorAll('[data-how]')) b.onclick = () => setMining({pool: b.dataset.how});
+  $('m-pools').onclick = () => { const card = $('pl-root'), open = card.classList.toggle('hidden') === false; $('m-pools').setAttribute('aria-expanded', open); if (open) card.scrollIntoView({behavior: 'smooth'}); };
+  // a pool chosen in the card is the pool this computer mines in
+  window.addEventListener('vey-pool-invite', () => { const st = window.veyPool.state(); if (st.pool) setMining({pool: st.pool}); else if (!st.invite) setMining({pool: 'public'}); });
+  for (const src of ['./wallet/qr.js', './wallet/pools.js']) { const s = document.createElement('script'); s.src = src; s.async = false; document.body.append(s); }
+}
 tick(); setInterval(tick, 5000);
 // opened by the "Veylon Miner" launcher: start mining once, only when you have already chosen where the rewards go
 if (new URLSearchParams(location.search).get('mine') === '1') ownApi('/api/mining').then(m => {

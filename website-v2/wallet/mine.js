@@ -16,7 +16,7 @@ let chainId = 'veylon-mainnet', difficulty = 0, netRate = 0, height = 0;
 let lastTip = '', lastJob = 0, poller = 0, busy = false, wake = null, battery = null;
 const S = {hashes: 0, activeMs: 0, since: 0, accepted: 0, stale: 0, rejected: 0, shares: 0, blocks: 0, pauses: 0, prepareMs: 0, started: null, battStart: null, win: []};
 let mode = localStorage.getItem(KEY_MODE) === 'pool' ? 'pool' : 'solo';
-let run = null;                      // the pool this run works for: {url, key, name, invite}
+let run = null;                      // the pool this run works for: {url, key, name, invite, pool: private pool id}
 let shareDiff = 0, pct = 0, holdUntil = 0, refusals = 0, poolFails = 0;
 const pool = () => (window.veyPool ? window.veyPool.state() : null);
 const usable = p => !!(p && p.url && p.info && p.info.enabled === true && (p.invite || p.info.private !== true));
@@ -51,8 +51,9 @@ function modeNote() {
   if (mode === 'solo') return 'On your own: a whole block at once, or nothing. A phone may wait very long.';
   const p = run || pool();
   if (!p) return 'The pool card on this page is loading.';
-  if (run || usable(p)) return (p.invite ? 'Private pool' : 'Public pool') + (p.name ? ' \u201c' + p.name + '\u201d' : '') + ': many small payments, paid by each block straight to the members.' + (p.invite ? ' The owner approves your address first.' : '');
+  if (run || usable(p)) return (p.invite ? 'Private pool' : 'Public pool') + (p.name ? ' \u201c' + p.name + '\u201d' : '') + ': many small payments, paid by each block straight to the members.' + (p.invite && !(pool() || {}).member ? ' The owner approves you first.' : '');
   if (!p.ready) return 'Looking for a pool\u2026';
+  if (p.pool) return 'No node answers for your private pool right now. Try again in a moment, or use the public pool below.';
   return p.invite ? 'The pool from your invite does not answer. Ask its owner, or go back to the public pool below.' : 'No public pool is reachable right now. Paste an invite to a private pool below, or mine on your own.';
 }
 function paint() {
@@ -107,8 +108,10 @@ async function poolText(path, opt) {
 }
 const waiting = m => /approve your address|not a member/i.test(m);
 function askOwner(yes) {
-  $('copy-addr').classList.toggle('hidden', !yes);
-  if (yes) say('Waiting for the pool owner to approve your address. Send it to them (button below); mining starts by itself after that.');
+  const byHand = yes && !(run && run.pool);   // a private pool receives the request itself
+  $('copy-addr').classList.toggle('hidden', !byHand);
+  if (byHand) say('Waiting for the pool owner to approve your address. Send it to them (button below); mining starts by itself after that.');
+  else if (yes) say('Waiting for the pool owner to approve you. Mining starts by itself after that.');
 }
 async function poolTick(force) {
   if (Date.now() < holdUntil) return;
@@ -118,21 +121,21 @@ async function poolTick(force) {
   if (!force && s.tip === lastTip && Date.now() - lastJob < 20000) return;
   // the speed hint lets the pool hand a slow device easy shares from the first job
   const hint = rate() || 3;
-  const text = await poolText('/pool/work?address=' + encodeURIComponent(payout) + '&worker=' + WORKER + '&hashrate=' + hint.toFixed(1) + (run.key ? '&key=' + encodeURIComponent(run.key) : ''));
+  const text = await poolText('/pool/work?address=' + encodeURIComponent(payout) + '&worker=' + WORKER + '&hashrate=' + hint.toFixed(1) + (run.pool ? '&pool=' + run.pool : '') + (run.key ? '&key=' + encodeURIComponent(run.key) : ''));
   if (phase !== 'running') return;
   lastTip = s.tip; lastJob = Date.now(); askOwner(false); poolFails = 0;
   shareDiff = Number(JSON.parse(text).share_difficulty) || 0;
   send({t: 'pooljob', text, address: payout, worker: WORKER, key: run.key, chain: chainId});
 }
 
-// Public pool only: every node keeps the same books, so when one stops answering another can take
-// over. A private pool lives on its owner's node, so there is nowhere else to go.
+// Every node keeps the books of the public pool and of the private pools, so when one stops answering
+// another can take over. Only a pool on one node with an access key has nowhere else to go.
 function moveDoor() {
-  if (run.invite) return false;
-  if (window.veyPool.refresh) window.veyPool.refresh();   // look for a pool that answers now
+  if (run.invite && !run.pool) return false;
+  if (window.veyPool.refresh) window.veyPool.refresh();   // look for a node that answers now
   const p = pool();
-  if (!usable(p) || p.invite || p.url.replace(/\/$/, '') === run.url) return false;
-  run = {url: p.url.replace(/\/$/, ''), key: '', name: p.name, invite: false};
+  if (!usable(p) || (p.pool || '') !== run.pool || (!run.pool && p.invite) || p.url.replace(/\/$/, '') === run.url) return false;
+  run = Object.assign({}, run, {url: p.url.replace(/\/$/, ''), name: p.name});
   poolFails = 0; holdUntil = 0; lastTip = '';
   say('Mining. The pool node stopped answering, so this device moved to another one.');
   return true;
@@ -303,7 +306,7 @@ async function begin() {
   if (APP && !S.started && !confirm('Mining works the processor hard: the phone gets warm and the battery drains fast. It runs only while the app is open. It is not an income and a reward may never come. Start?')) return;
   if (!S.started) { S.started = new Date(); S.battStart = battery && Math.round(battery.level * 100); }
   const p = pool();
-  run = mode === 'pool' ? {url: p.url.replace(/\/$/, ''), key: p.key, name: p.name, invite: p.invite} : null;
+  run = mode === 'pool' ? {url: p.url.replace(/\/$/, ''), key: p.key, name: p.name, invite: p.invite, pool: p.pool || ''} : null;
   phase = 'running'; S.since = performance.now(); lastTip = ''; holdUntil = 0; refusals = 0; pct = 0; poolFails = 0;
   say('Getting work from the network\u2026');
   send({t: 'run', v: $('effort').value / 100});

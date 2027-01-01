@@ -192,6 +192,8 @@ pub struct PowChain {
     pub stall_override: Option<u64>,
     /// Operator opt-out: do not add the software's own module signals to mined blocks.
     pub no_auto_signal: bool,
+    /// The operator's own vote bits (`--signal`): on every block this node builds, its pool's blocks too.
+    pub signal_bits: u32,
     /// Fast payments: this miner takes its reward as public account credits (one transparent
     /// balance, sendable in one transaction). Only effective once the chain rule is active.
     pub public_payout: bool,
@@ -242,6 +244,7 @@ impl PowChain {
             guard_override: None,
             stall_override: None,
             no_auto_signal: false,
+            signal_bits: 0,
             public_payout: false,
             treasury_yes: vec![],
             ram: Mutex::new(RamCaches::default()),
@@ -882,7 +885,7 @@ impl PowChain {
             txs.push(Tx::Coinbase { height, outputs, extra: self.treasury_extra(height), payouts: vec![] });
         }
         let ts = now_ms.max(self.median_time_past(&parent) + 1);
-        let signal_bits = signal_bits | if self.no_auto_signal { 0 } else { self.state.auto_signal_bits() };
+        let signal_bits = signal_bits | self.signal_bits | if self.no_auto_signal { 0 } else { self.state.auto_signal_bits() };
         let version = self.state.protocol_version | (signal_bits & 0x3fff) << 16;
         let header = PowHeader {
             chain_id: self.genesis.chain_id.clone(),

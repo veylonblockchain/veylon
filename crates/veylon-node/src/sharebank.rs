@@ -20,6 +20,7 @@ use veylon_chain::poolledger::{Ledger, LedgerParams};
 use veylon_chain::PowChain;
 use veylon_crypto::hash::{from_hex32, hash, to_hex, H256};
 use veylon_crypto::keys::Address;
+use veylon_types::miningpool::MiningPool;
 use veylon_pow::Algo;
 use veylon_types::{cbtag, tx_root, verify_tx_inclusion, PowBlock, PowHeader, Tx};
 
@@ -48,6 +49,13 @@ fn tag(net: &[u8; 6], share_diff: u64, account: &H256) -> [u8; 32] {
     t[8..16].copy_from_slice(&share_diff.to_le_bytes());
     t[16..].copy_from_slice(&account[..16]);
     t
+}
+
+/// The pool a coinbase extra belongs to, when it ends in a pool tag.
+pub fn tag_net(extra: &[u8]) -> Option<[u8; 6]> {
+    let t = extra.get(extra.len().checked_sub(32)?..)?;
+    let net: [u8; 6] = t[2..8].try_into().ok()?;
+    (t[..2] == cbtag::POOL_TAG[..]).then_some(net)
 }
 
 /// (share difficulty, first 16 bytes of the miner's account) when the coinbase extra ends in our tag.
@@ -149,11 +157,14 @@ pub struct Bank {
     names: HashMap<H256, String>,
     #[serde(skip)]
     pub version: u64,
+    /// a private pool counts only the shares of its members; None = anyone (the public pool)
+    #[serde(skip)]
+    pub roster: Option<MiningPool>,
 }
 
 impl Bank {
     pub fn new(params: LedgerParams) -> Result<Bank, String> {
-        Ok(Bank { base: Ledger::new(params)?, base_height: 0, started: false, since: None, seen: 0, seen_ms: 0, shares: BTreeMap::new(), names: HashMap::new(), version: 0 })
+        Ok(Bank { base: Ledger::new(params)?, base_height: 0, started: false, since: None, seen: 0, seen_ms: 0, shares: BTreeMap::new(), names: HashMap::new(), version: 0, roster: None })
     }
 
     /// After loading from disk: learn the addresses again.
@@ -195,9 +206,19 @@ impl Bank {
         true
     }
 
+    /// No share and no balance: nobody has mined here.
+    pub fn idle(&self) -> bool {
+        self.shares.is_empty() && self.base.balances.is_empty()
+    }
+
+    /// May this share, built on block `parent_height`, count here?
+    fn counts(&self, r: &Receipt, parent_height: u64) -> bool {
+        self.roster.as_ref().map_or(true, |p| Address::decode(&r.miner).is_ok_and(|a| p.counts(&a.account_id, parent_height)))
+    }
+
     fn apply_height(&self, l: &mut Ledger, chain: &PowChain, net: &[u8; 6], h: u64) {
         if let (Some(m), Some(parent)) = (self.shares.get(&h), chain.best.get(h as usize)) {
-            for r in m.values().filter(|r| r.header.parent == *parent) {
+            for r in m.values().filter(|r| r.header.parent == *parent && self.counts(r, h)) {
                 if let Tx::Coinbase { extra, .. } = &r.coinbase {
                     if let Some((sd, _)) = read_tag(net, extra) {
                         let _ = l.add_share(&r.miner, sd as u128);
@@ -310,7 +331,7 @@ impl Bank {
         let mut work: BTreeMap<&str, (u128, u64)> = BTreeMap::new();
         for (h, m) in self.shares.range(from..) {
             let Some(parent) = chain.best.get(*h as usize) else { continue };
-            for r in m.values().filter(|r| r.header.parent == *parent) {
+            for r in m.values().filter(|r| r.header.parent == *parent && self.counts(r, *h)) {
                 let Tx::Coinbase { extra, .. } = &r.coinbase else { continue };
                 let Some((sd, _)) = read_tag(net, extra) else { continue };
                 let e = work.entry(r.miner.as_str()).or_default();

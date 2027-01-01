@@ -1,10 +1,10 @@
-# Veylon Browser Extension (Manifest V3 — v3.0.9)
+# Veylon Browser Extension (Manifest V3)
 
 Official Post-Quantum Veylon L1 Browser Extension for **Chrome, Brave, Edge, and Firefox**.
 
 ## What it does (and does not)
 - **Status:** block height, peer count and treasury balance read from the live node (`/api/protocol/transparency`); shows "Offline" when no node answers.
-- **Wallet:** a button that opens the real Veylon wallet. The extension never creates, stores or imports keys or recovery phrases. (Versions before 3.0.10 showed made-up addresses without a real key; 3.0.10 removes them on first start.)
+- **Wallet:** buttons that open the real Veylon wallet and its mining pools. The extension never creates, stores or imports keys or recovery phrases. (Versions before 3.0.10 showed made-up addresses without a real key; 3.0.10 removes them on first start.)
 - **Mainnet / Developer Mode:** Developer Mode switches the status view to the testnet (tVEY has no value).
 - **`.vey` HoloGate:** opens a name in the VeilOS page on the website.
 - **Address check:** tells which signature type an address format uses. It does not move, swap or bridge anything.
