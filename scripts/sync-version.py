@@ -54,7 +54,7 @@ for rel in ("apps/browser-extension/popup.js", "website-v2/assets/transparency.j
     edit(rel, lambda t: re.sub(r'(node_version \|\| ")' + VER + '"', rf'\g<1>{V}"', t))
 
 def download(t):
-    t = re.sub(r"(?<![\d.])3\.0\.\d+(?:\.\d+)?(?![\d])", V, t)  # release number text, tag and file names (hex hashes have no dots)
+    t = re.sub(r"(?<![\d.])(?<!From )3\.0\.\d+(?:\.\d+)?(?![\d])", V, t)  # release number text, tag and file names (hex hashes have no dots)
     return t
 edit("website-v2/download.html", download)
 
