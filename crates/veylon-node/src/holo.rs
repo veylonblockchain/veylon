@@ -388,18 +388,22 @@ pub fn start(node: Shared, cfg: HoloConfig, me: String, data_dir: &Path, chain_i
             let next = st.held.lock().unwrap().keys().next_back().map(|e| e + 1).unwrap_or(0).max(cursor);
             let (from, to) = (next * e_len + 1, (next + 1) * e_len);
             let payload = {
-                let n = node.lock().unwrap();
-                if n.chain.height() < to + st.cfg.confirmations {
-                    break;
-                }
-                let blocks: Vec<&PowBlock> = (from..=to).filter_map(|h| n.chain.block_at(h)).collect();
+                let refs: Vec<veylon_chain::BlockRef> = {
+                    let n = node.lock().unwrap();
+                    if n.chain.height() < to + st.cfg.confirmations {
+                        break;
+                    }
+                    (from..=to).filter_map(|h| n.chain.block_ref(h)).collect()
+                };
+                let mut reader = veylon_chain::BodyReader::default();
+                let blocks: Vec<PowBlock> = refs.into_iter().filter_map(|r| reader.load(r)).collect();
                 if blocks.len() as u64 != e_len {
                     // pruned or light node: these bodies are gone, other nodes hold them
                     st.stats.skipped.fetch_add(1, Ordering::Relaxed);
                     cursor = next + 1;
                     continue;
                 }
-                epoch_payload(&blocks)
+                epoch_payload(&blocks.iter().collect::<Vec<_>>())
             };
             match st.archive_epoch(next, from, to, &payload) {
                 Ok(h) => log(&st.me, &format!("holo: epoch {next} (blocks {from}-{to}, {} B) -> manifest {} | keeping shards {:?} of {}", payload.len(), &h.manifest.id_hex()[..16], h.held, h.manifest.total_shards)),
@@ -695,9 +699,13 @@ pub fn replay(genesis: veylon_types::Genesis, dir: &Path, now_ms: u64, blocks_ou
 pub fn local_epoch_bytes(node: &Shared, epoch: u64) -> Option<Vec<u8>> {
     let st = store()?;
     let e = st.cfg.epoch_blocks.max(1);
-    let n = node.lock().unwrap();
-    let blocks: Vec<&PowBlock> = (epoch * e + 1..=(epoch + 1) * e).filter_map(|h| n.chain.block_at(h)).collect();
-    (blocks.len() as u64 == e).then(|| epoch_payload(&blocks))
+    let refs: Vec<veylon_chain::BlockRef> = {
+        let n = node.lock().unwrap();
+        (epoch * e + 1..=(epoch + 1) * e).filter_map(|h| n.chain.block_ref(h)).collect()
+    };
+    let mut reader = veylon_chain::BodyReader::default();
+    let blocks: Vec<PowBlock> = refs.into_iter().filter_map(|r| reader.load(r)).collect();
+    (blocks.len() as u64 == e).then(|| epoch_payload(&blocks.iter().collect::<Vec<_>>()))
 }
 
 /// Fragments of one arbitrary file: manifest.json plus shard-<i>.bin.

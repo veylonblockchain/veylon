@@ -90,15 +90,20 @@ fn common_height(node: &Shared, peer: &str, peer_height: u64) -> Option<u64> {
 }
 
 fn next_batch(node: &Shared, from: u64) -> Vec<PowBlock> {
-    let n = node.lock().unwrap();
+    // places under the lock, reading and measuring outside it
+    let refs: Vec<veylon_chain::BlockRef> = {
+        let n = node.lock().unwrap();
+        (from..from + BATCH as u64).map_while(|h| n.chain.block_ref(h)).collect()
+    };
     let (mut out, mut bytes) = (vec![], 0);
-    for h in from..from + BATCH as u64 {
-        let Some(b) = n.chain.block_at(h) else { break };
-        bytes += serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
+    let mut reader = veylon_chain::BodyReader::default();
+    for r in refs {
+        let Some(b) = reader.load(r) else { break };
+        bytes += serde_json::to_vec(&b).map(|v| v.len()).unwrap_or(0);
         if bytes > BATCH_BYTES && !out.is_empty() {
             break;
         }
-        out.push(b.clone());
+        out.push(b);
     }
     out
 }
@@ -219,7 +224,8 @@ pub fn spawn(node: Shared, net: Arc<Net>, peer: String, their_height: u64) {
         }
         s.running = true;
     }
-    std::thread::spawn(move || {
+    let slot = peer.clone();
+    let started = crate::p2p::spawn_worker(move || {
         let t = Instant::now();
         let r = push(&node, &net.me(), &peer, their_height, net.reads_wire(&peer));
         let (name, height, tip) = {
@@ -244,6 +250,11 @@ pub fn spawn(node: Shared, net: Arc<Net>, peer: String, their_height: u64) {
             }
         }
     });
+    if !started {
+        if let Some(s) = SLOTS.lock().unwrap().get_or_insert_with(HashMap::new).get_mut(&slot) {
+            s.running = false;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -747,5 +758,63 @@ mod tests {
         assert_eq!(right, 5);
         drop(n);
         assert!(restart(&w, "n").lock().unwrap().lost_bodies(16).is_empty(), "the restored block is in the log");
+    }
+
+    // ------------------------------------------------------------ old blocks left in the log
+
+    /// Old block bodies are read from the log, not held in memory: a node started again answers
+    /// peers and wallets as before, a new node joins from it, and a line cut in the middle by a
+    /// stop is dropped without losing the next block.
+    #[test]
+    fn old_bodies_are_served_from_the_log() {
+        // the floor (the deepest reorg + 1), so that a short test chain has old blocks; every node
+        // answers the same with any value, so the other tests are not affected
+        std::env::set_var("QV_HOT_BLOCKS", "101");
+        let w = World::new("cold");
+        let n = w.node("n");
+        let chain = mine(&n, 640);
+        let same = |n: &Shared, why: &str| {
+            let g = n.lock().unwrap();
+            assert_eq!(g.chain.height() as usize, chain.len(), "{why}");
+            for (i, b) in chain.iter().enumerate() {
+                assert_eq!(g.chain.block_at(i as u64 + 1).as_deref(), Some(b), "{why}: block {}", i + 1);
+            }
+            assert!(g.chain.cold_bodies() >= 500, "{why}: {} old blocks are out of memory", g.chain.cold_bodies());
+        };
+        same(&n, "running");
+        drop(n);
+        let n = restart(&w, "n");
+        same(&n, "started again");
+        assert_eq!(wallet_sync(&n), Ok(true));
+
+        let url = listen(&n, false);
+        let first: Vec<PowBlock> = veylon_net::get_json(&url, "/p2p/pow/blocks?from=1&limit=200").unwrap();
+        assert_eq!(first, chain[..200]);
+        let heads: Vec<veylon_chain::prune::HeaderRec> = veylon_net::get_json(&url, "/p2p/pow/headers?from=1&limit=500").unwrap();
+        assert_eq!(heads.len(), 500);
+        assert!(heads.iter().zip(&chain).all(|(h, b)| h.header == b.header && !h.notes.is_empty()));
+        let fresh = w.node("fresh");
+        for _ in 0..10 {
+            pull(&fresh, &Arc::new(MinerStats::default()), &url, head(&fresh).0);
+            if head(&fresh) == head(&n) {
+                break;
+            }
+        }
+        assert_eq!(head(&fresh), head(&n), "a new node joins from it");
+
+        // stopped while writing a line
+        drop(n);
+        let path = w.dir.join("n").join("pow-blocks.jsonl");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"header\":{\"height\":641,\"par").unwrap();
+        drop(f);
+        let n = restart(&w, "n");
+        same(&n, "torn last line");
+        let next = mine(&n, 1);
+        drop(n);
+        let n = restart(&w, "n");
+        assert_eq!(head(&n).0, 641);
+        assert_eq!(n.lock().unwrap().chain.block_at(641).as_deref(), Some(&next[0]));
+        assert!(n.lock().unwrap().lost_bodies(16).is_empty());
     }
 }

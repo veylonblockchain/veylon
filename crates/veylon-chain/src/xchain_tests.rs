@@ -307,7 +307,7 @@ fn t9_testnet_evm_three_contracts_end_to_end() {
     // determinism: replay from genesis on a fresh chain reproduces the exact EVM state
     let mut replay = PowChain::new(t.c.genesis.clone()).unwrap();
     for h in 1..=t.c.height() {
-        replay.add_block(t.c.block_at(h).unwrap().clone(), t.now, true).unwrap();
+        replay.add_block(t.c.block_at(h).unwrap().into_owned(), t.now, true).unwrap();
         if h == 1 {
             // same supply-neutral funding fixture as above
             replay.state.reward_reserve -= 100 * UNIT;

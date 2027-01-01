@@ -150,7 +150,7 @@ fn log_obj(c: &PowChain, l: &veylon_state::EvmLog) -> Value {
         "topics": l.topics,
         "data": l.data,
         "blockNumber": qty(l.block_height as u128),
-        "blockHash": c.block_at(l.block_height).map(|b| data32(&b.hash())),
+        "blockHash": c.hash_at(l.block_height).map(|h| data32(&h)),
         "transactionHash": l.tx_hash,
         "logIndex": qty(l.log_index as u128),
         "removed": false,
@@ -190,13 +190,13 @@ pub fn handle(c: &PowChain, mempool: &[Tx], method: &str, params: &Value) -> Res
         "eth_getBlockByNumber" => {
             let h = block_tag(c, p(0))?;
             let full = p(1).and_then(|x| x.as_bool()).unwrap_or(false);
-            Ok(c.block_at(h).map(|b| block_obj(c, b, full)).unwrap_or(Value::Null))
+            Ok(c.block_at(h).map(|b| block_obj(c, &b, full)).unwrap_or(Value::Null))
         }
         "eth_getBlockByHash" => {
             let h = parse_hash(p(0))?;
             let full = p(1).and_then(|x| x.as_bool()).unwrap_or(false);
             // only blocks on the best chain are returned (side-branch blocks are not "canonical")
-            Ok(c.get(&h).map(|e| &e.block).filter(|b| c.block_at(b.header.height).map(|x| x.hash()) == Some(h)).map(|b| block_obj(c, b, full)).unwrap_or(Value::Null))
+            Ok(c.block_by_hash(&h).filter(|b| c.hash_at(b.header.height) == Some(h)).map(|b| block_obj(c, &b, full)).unwrap_or(Value::Null))
         }
         "eth_getTransactionByHash" => {
             let h = parse_hash(p(0))?;
@@ -259,7 +259,7 @@ pub fn handle(c: &PowChain, mempool: &[Tx], method: &str, params: &Value) -> Res
             Ok(json!({
                 "transactionHash": r.tx_hash,
                 "blockNumber": qty(r.block_height as u128),
-                "blockHash": c.block_at(r.block_height).map(|b| data32(&b.hash())),
+                "blockHash": c.hash_at(r.block_height).map(|h| data32(&h)),
                 "from": r.from,
                 "to": r.to,
                 "contractAddress": r.contract_address,

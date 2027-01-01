@@ -134,7 +134,7 @@ fn t6_pruned_archive_light_nodes() {
     let t_boot = Instant::now();
     let mut nb = PowChain::from_snapshot(g.clone(), hs, snap.clone(), true, m.now).unwrap();
     for h in snap.height + 1..=a.height() {
-        nb.add_block(a.block_at(h).unwrap().clone(), m.now, true).unwrap();
+        nb.add_block(a.block_at(h).unwrap().into_owned(), m.now, true).unwrap();
     }
     let boot_ms = t_boot.elapsed().as_millis();
     assert_eq!(nb.tip(), a.tip());
@@ -146,7 +146,7 @@ fn t6_pruned_archive_light_nodes() {
     let t_light = Instant::now();
     for h in 1..=a.height() {
         let b = a.block_at(h).unwrap();
-        let notes = notes_of(b);
+        let notes = notes_of(&b);
         let hh = l.push_header_only(b.header.clone(), None, Some(notes.clone()), m.now, true).unwrap();
         sl.append_light(&l, &hh, &notes).unwrap();
     }
@@ -163,7 +163,7 @@ fn t6_pruned_archive_light_nodes() {
     forged2.parent = [9u8; 32];
     assert!(l.push_header_only(forged2, None, Some(vec![]), m.now, true).is_err());
     // tx inclusion proof served by the archive node, verified against the light node's header
-    let b = a.block_at(a.height() - 3).unwrap().clone();
+    let b = a.block_at(a.height() - 3).unwrap().into_owned();
     let txh = b.txs[0].hash();
     let proof = a.tx_proof(&txh).unwrap();
     let t_v = Instant::now();

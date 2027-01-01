@@ -77,7 +77,7 @@ impl PowChain {
         self.best.get(height as usize).and_then(|h| self.entries.get(h)).map(|e| &e.block.header)
     }
     pub fn bodies_kept(&self) -> u64 {
-        (1..=self.height()).filter(|&h| self.block_at(h).is_some()).count() as u64
+        (1..=self.height()).filter(|&h| !self.bodyless.contains(&self.best[h as usize])).count() as u64
     }
     pub(crate) fn notes_prefix(&self, c: u64) -> Vec<H256> {
         match &self.light_notes {
@@ -101,7 +101,7 @@ impl PowChain {
         let mut c = if start == 0 { 0 } else { self.cum_notes[&self.best[start as usize]] };
         for x in start + 1..=height {
             let bh = self.best[x as usize];
-            if self.bodyless.contains(&bh) {
+            if self.bodyless.contains(&bh) || self.is_cold(&bh) {
                 return None;
             }
             let add = notes_of(&self.entries.get(&bh)?.block).len() as u64;
@@ -234,17 +234,27 @@ impl PowChain {
         let height = e.height;
         self.bodyless.remove(&h);
         self.prune_cursor = self.prune_cursor.min(height);
+        self.cool_again_from(height);
         true
     }
 
     pub fn tx_proof(&self, txh: &H256) -> Option<TxProof> {
+        let proof = |h: u64, b: &PowBlock| {
+            let i = b.txs.iter().position(|t| t.hash() == *txh)?;
+            Some(TxProof { height: h, block_hash: to_hex(&b.hash()), index: i, tx_hashes: b.txs.iter().map(|t| to_hex(&t.hash())).collect(), tx: b.txs[i].clone() })
+        };
+        // bodies in memory, newest first; those on disk are found by their index, not by reading all
         for h in (1..=self.height()).rev() {
-            let Some(b) = self.block_at(h) else { continue };
-            if let Some(i) = b.txs.iter().position(|t| t.hash() == *txh) {
-                return Some(TxProof { height: h, block_hash: to_hex(&b.hash()), index: i, tx_hashes: b.txs.iter().map(|t| to_hex(&t.hash())).collect(), tx: b.txs[i].clone() });
+            let bh = self.best[h as usize];
+            if self.bodyless.contains(&bh) || self.is_cold(&bh) {
+                continue;
+            }
+            if let Some(p) = self.entries.get(&bh).and_then(|e| proof(h, &e.block)) {
+                return Some(p);
             }
         }
-        None
+        let h = self.cold_tx_height(txh)?;
+        proof(h, self.block_at(h)?.as_ref())
     }
 
     /// Light-node check of a tx inclusion proof against OUR verified header.
@@ -431,7 +441,7 @@ impl DiskStore {
         let mut buf = String::new();
         for h in from..=chain.height() {
             if let Some(b) = chain.block_at(h) {
-                buf.push_str(&serde_json::to_string(b).unwrap());
+                buf.push_str(&serde_json::to_string(b.as_ref()).unwrap());
                 buf.push('\n');
             }
         }

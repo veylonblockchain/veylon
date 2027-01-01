@@ -207,7 +207,7 @@ impl Bank {
         }
         if h < chain.height() {
             if let Some(b) = chain.block_at(h + 1) {
-                self.settle(l, b, net);
+                self.settle(l, &b, net);
             }
         }
     }
@@ -318,7 +318,7 @@ impl Bank {
                 e.1 += 1;
             }
         }
-        let first = chain.block_at(from.max(1)).map(|b| b.header.timestamp_ms).unwrap_or(now_ms);
+        let first = chain.header_at(from.max(1)).map(|h| h.timestamp_ms).unwrap_or(now_ms);
         let secs = (now_ms.saturating_sub(first) as f64 / 1000.0).max((KEEP * chain.pp.target_block_ms) as f64 / 1000.0).max(1.0);
         let total: u128 = work.values().map(|x| x.0).sum();
         let mut members: Vec<(&str, u128, u64)> = work.iter().map(|(a, x)| (*a, x.0, x.1)).collect();

@@ -1303,10 +1303,13 @@ pub fn start(net: Arc<Net>, chain: Arc<dyn ChainView>) {
                 let (genesis, done) = (genesis.clone(), done.clone());
                 next.insert(id.clone(), now + Duration::from_millis(params.next_probe_ms()));
                 asking.insert(id.clone());
-                std::thread::spawn(move || {
+                let key = id.clone();
+                if !crate::p2p::spawn_worker(move || {
                     let result = probe(&genesis, &id, &addr, height, timeout);
                     let _ = done.send((id, addr, result));
-                });
+                }) {
+                    asking.remove(&key);
+                }
             }
             let mut events = vec![];
             for (id, addr, result) in results.try_iter() {

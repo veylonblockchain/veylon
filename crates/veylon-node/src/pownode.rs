@@ -14,8 +14,9 @@ use veylon_pow::Algo;
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -349,13 +350,13 @@ impl crate::trust::ChainView for ChainRead {
     fn snapshot(&self, probe: u64) -> (u64, H256, u128, Option<H256>) {
         let n = self.0.lock().unwrap();
         let c = &n.chain;
-        (c.height(), c.tip(), c.tip_work(), c.block_at(probe).map(|b| b.hash()))
+        (c.height(), c.tip(), c.tip_work(), c.hash_at(probe))
     }
 
     fn pair(&self, height: u64, probe: u64) -> (Option<H256>, Option<H256>) {
         let n = self.0.lock().unwrap();
         let c = &n.chain;
-        (c.block_at(height).map(|b| b.hash()), c.block_at(probe).map(|b| b.hash()))
+        (c.hash_at(height), c.hash_at(probe))
     }
 
     fn work_of(&self, block: &H256) -> Option<(u64, u128)> {
@@ -366,6 +367,29 @@ impl crate::trust::ChainView for ChainRead {
     fn invalid(&self, block: &H256) -> bool {
         self.0.lock().unwrap().chain.is_invalid(block)
     }
+}
+
+/// Cut an unfinished last line off a line log (power cut in the middle of a write).
+fn trim_torn_line(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(path) else { return Ok(()) };
+    let mut end = f.seek(SeekFrom::End(0))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let len = end;
+    while end > 0 {
+        let n = (end as usize).min(buf.len());
+        f.seek(SeekFrom::Start(end - n as u64))?;
+        f.read_exact(&mut buf[..n])?;
+        if let Some(i) = buf[..n].iter().rposition(|&b| b == b'\n') {
+            let keep = end - n as u64 + i as u64 + 1;
+            if keep < len {
+                f.set_len(keep)?;
+            }
+            return Ok(());
+        }
+        end -= n as u64;
+    }
+    f.set_len(0)
 }
 
 pub fn log(name: &str, msg: &str) {
@@ -484,27 +508,47 @@ impl PowNode {
             log(&self.cfg.name, &format!("storage mode {:?}: restored height {} ({} bodies held)", d.mode, self.chain.height(), self.chain.bodies_kept()));
             return Ok(());
         }
+        // a power cut can leave half a line: cut it off, or the next block is written onto it
+        trim_torn_line(&self.blocks_path()).map_err(|e| format!("block log: {e}"))?;
+        // old bodies stay on disk, so memory does not grow with the chain (off: QV_COLD_BODIES=0)
+        if std::env::var_os("QV_COLD_BODIES").map_or(true, |v| v != "0") && self.blocks_path().exists() {
+            self.use_body_log()?;
+        }
         // read line by line: the whole log in memory would not fit next to the chain on a small host
         if let Ok(f) = std::fs::File::open(self.blocks_path()) {
             let total = f.metadata().map(|m| m.len()).unwrap_or(0).max(1);
             let mut read = 0u64;
             let mut seen = Instant::now();
-            for line in std::io::BufRead::lines(std::io::BufReader::new(f)) {
-                let Ok(line) = line else { continue };
-                read += line.len() as u64 + 1;
-                if line.trim().is_empty() {
-                    continue;
+            let mut f = std::io::BufReader::new(f);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let got = std::io::BufRead::read_until(&mut f, b'\n', &mut line).map_err(|e| format!("block log: {e}"))?;
+                if got == 0 {
+                    break;
                 }
-                if let Ok(b) = serde_json::from_str::<PowBlock>(&line) {
-                    if self.chain.known(&b.hash()) {
-                        // already restored from the checkpoint as a header: give it its body back
-                        if self.chain.attach_body(b) {
+                let off = read;
+                read += got as u64;
+                while matches!(line.last(), Some(b'\n' | b'\r')) {
+                    line.pop();
+                }
+                if let Ok(b) = serde_json::from_slice::<PowBlock>(&line) {
+                    let h = b.hash();
+                    if self.chain.known(&h) {
+                        // already restored from the checkpoint as a header: an old body stays on
+                        // disk, a recent one comes back into memory
+                        if self.chain.adopt_cold(&b, off, line.len()) {
+                            n += 1;
+                        } else if self.chain.attach_body(b) {
+                            self.chain.body_stored(h, off, line.len());
                             n += 1;
                         }
                     } else if self.chain.add_block(b, u64::MAX / 4, false).is_ok() {
                         // own storage: skip PoW re-verification (everything else is re-checked)
+                        self.chain.body_stored(h, off, line.len());
                         n += 1;
                     }
+                    self.chain.cool();
                 }
                 LOAD_HEIGHT.store(self.chain.height(), Ordering::Relaxed);
                 LOAD_PERCENT.store((read * 100 / total).min(99), Ordering::Relaxed);
@@ -525,6 +569,10 @@ impl PowNode {
             }
         }
         self.store = Some(std::fs::OpenOptions::new().create(true).append(true).open(self.blocks_path()).map_err(|e| e.to_string())?);
+        // a new node has no log until this moment
+        if std::env::var_os("QV_COLD_BODIES").map_or(true, |v| v != "0") && !self.chain.uses_body_log() {
+            self.use_body_log()?;
+        }
         if self.pool.is_some() {
             self.share_store = std::fs::OpenOptions::new().create(true).append(true).open(self.shares_path()).ok();
         }
@@ -534,6 +582,22 @@ impl PowNode {
         }
         self.fast_checkpoint();
         Ok(())
+    }
+
+    fn use_body_log(&mut self) -> Result<(), String> {
+        let keep = std::env::var("QV_HOT_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(veylon_chain::HOT_BLOCKS);
+        let path = self.blocks_path();
+        self.chain.use_body_log(&path, keep).map_err(|e| format!("block log: {e}"))
+    }
+
+    /// Append one block line to the archive log and remember where it is.
+    fn store_line(&mut self, hash: H256, line: &str) {
+        let Some(f) = self.store.as_mut() else { return };
+        let off = f.seek(std::io::SeekFrom::End(0));
+        let written = writeln!(f, "{line}").is_ok();
+        if let (Ok(off), true) = (off, written) {
+            self.chain.body_stored(hash, off, line.len());
+        }
     }
 
     /// Write the fast-start checkpoint when one is due (archive log only; cheap when not due).
@@ -554,15 +618,16 @@ impl PowNode {
         }
         let line = serde_json::to_string(&b).unwrap_or_default();
         let h = b.header.height;
+        let hash = b.hash();
         let bc = if self.disk.is_some() { Some(b.clone()) } else { None };
         let r = self.chain.add_block(b, now_ms(), verify_pow)?;
         if matches!(r, Added::Tip | Added::Side | Added::Reorg { .. }) {
-            if let (Some(d), Some(bc)) = (self.disk.as_mut(), bc.as_ref()) {
+            if self.disk.is_none() {
+                self.store_line(hash, &line);
+            } else if let (Some(d), Some(bc)) = (self.disk.as_mut(), bc.as_ref()) {
                 if let Err(e) = d.append(&mut self.chain, bc) {
                     log(&self.cfg.name, &format!("storage: {e}"));
                 }
-            } else if let Some(f) = self.store.as_mut() {
-                let _ = writeln!(f, "{line}");
             }
         }
         // Buffered children that this block connected must reach the log too, or a restart loses
@@ -573,15 +638,16 @@ impl PowNode {
                 if let Err(e) = d.append(&mut self.chain, &child) {
                     log(&self.cfg.name, &format!("storage: {e}"));
                 }
-            } else if let Some(f) = self.store.as_mut() {
-                let _ = writeln!(f, "{}", serde_json::to_string(&child).unwrap_or_default());
+                continue;
             }
+            self.store_line(child.hash(), &serde_json::to_string(&child).unwrap_or_default());
         }
         if let Added::Reorg { depth } = r {
             log(&self.cfg.name, &format!("REORG depth {depth} -> height {}", self.chain.height()));
         }
         if matches!(r, Added::Tip | Added::Reorg { .. }) {
             self.fast_checkpoint();
+            self.chain.cool();
             self.prune_mempool();
             if h.is_multiple_of(10) || h < 5 {
                 log(&self.cfg.name, &format!("height {} tip {}", self.chain.height(), &to_hex(&self.chain.tip())[..12]));
@@ -608,12 +674,12 @@ impl PowNode {
         }
         let line = serde_json::to_string(&b).unwrap_or_default();
         let h = b.header.height;
+        let hash = b.hash();
         if !self.chain.attach_body(b) {
             return false;
         }
-        if let Some(f) = self.store.as_mut() {
-            let _ = writeln!(f, "{line}");
-        }
+        self.store_line(hash, &line);
+        self.chain.cool();
         log(&self.cfg.name, &format!("block {h} was missing from the block log and is restored"));
         true
     }
@@ -1313,31 +1379,47 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                 "genesis_hash": to_hex(&n.chain.genesis_hash), "pool_id": n.pool.as_ref().map(|p| p.params.pool_id.clone()), "pool_height": n.pool.as_ref().map(|p| p.height()), "peers": net.public_peers()}))
         }
         ("GET", "/p2p/pow/blocks") => {
+            let Some(_turn) = crate::p2p::history_turn() else { return Response::error(503, "busy; ask again") };
             let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1);
             let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(100usize).min(500);
-            let n = node.lock().unwrap();
-            let v: Vec<&PowBlock> = (from..from + limit as u64).filter_map(|h| n.chain.block_at(h)).collect();
+            // places under the lock; old blocks are read from disk and packed after it is released
+            let refs: Vec<veylon_chain::BlockRef> = {
+                let n = node.lock().unwrap();
+                (from..from.saturating_add(limit as u64)).filter_map(|h| n.chain.block_ref(h)).collect()
+            };
+            let mut reader = veylon_chain::BodyReader::default();
+            let v: Vec<PowBlock> = refs.into_iter().map_while(|r| reader.load(r)).collect();
             json_maybe_compressed(req, &v)
         }
         ("GET", "/p2p/pow/headers") => {
+            let Some(_turn) = crate::p2p::history_turn() else { return Response::error(503, "busy; ask again") };
             let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1).max(1);
             let limit: u64 = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(500u64).min(2000);
-            let mut n = node.lock().unwrap();
+            let refs: Vec<(veylon_chain::BlockRef, u64)> = {
+                let mut n = node.lock().unwrap();
+                let mut refs = vec![];
+                for h in from..from.saturating_add(limit) {
+                    let Some(r) = n.chain.block_ref(h) else { break };
+                    refs.push((r, n.chain.cum_notes_at(h).unwrap_or(0)));
+                }
+                refs
+            };
             let mut v = vec![];
-            for h in from..from + limit {
-                let Some(b) = n.chain.block_at(h).cloned() else { break };
+            let mut reader = veylon_chain::BodyReader::default();
+            for (r, cum) in refs {
+                let Some(b) = reader.load(r) else { break };
                 let notes = veylon_chain::prune::notes_of(&b);
-                let cum = n.chain.cum_notes_at(h).unwrap_or(0);
                 v.push(veylon_chain::prune::HeaderRec { header: b.header, cum_notes: cum, notes: notes.iter().map(|x| to_hex(x)).collect() });
             }
             json_maybe_compressed(req, &v)
         }
         ("GET", "/p2p/pow/snapshot") => {
-            let n = node.lock().unwrap();
-            let snap = n.chain.snapshot().or_else(|| {
-                let p = n.cfg.data_dir.join("pow-snapshot.json");
-                std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok())
-            });
+            let Some(_turn) = crate::p2p::history_turn() else { return Response::error(503, "busy; ask again") };
+            let (held, p) = {
+                let n = node.lock().unwrap();
+                (n.chain.snapshot(), n.cfg.data_dir.join("pow-snapshot.json"))
+            };
+            let snap = held.or_else(|| std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()));
             match snap {
                 Some(s) => match veylon_chain::fast_sync::AuthenticatedSnapshot::from_snapshot(s) {
                     Ok(auth) => json_maybe_compressed(req, &auth),
@@ -1377,7 +1459,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
         ("POST", "/p2p/pow/block") => {
             let Ok(m) = serde_json::from_slice::<BlockMsg>(&req.body) else { return Response::error(400, "bad block msg") };
             let (n2, net2, st2, body) = (node.clone(), net.clone(), stats.clone(), req.body.clone());
-            std::thread::spawn(move || {
+            let started = crate::p2p::spawn_worker(move || {
                 let h = m.block.hash();
                 if !net2.mark_seen_pub(h) {
                     return;
@@ -1401,7 +1483,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                     net2.post_all("/p2p/pow/block", body, Some(&m.from));
                 }
             });
-            Response::json(&json!({"ok": true}))
+            if started { Response::json(&json!({"ok": true})) } else { Response::error(503, "busy") }
         }
         ("POST", "/p2p/pow/blocks") => {
             let Ok(m) = serde_json::from_slice::<crate::backfill::Batch>(&req.body) else { return Response::error(400, "bad batch") };
@@ -1415,7 +1497,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                 stats.template_gen.fetch_add(1, Ordering::SeqCst);
                 let tip = {
                     let n = node.lock().unwrap();
-                    n.chain.block_at(n.chain.height()).cloned()
+                    n.chain.block_at(n.chain.height()).map(Cow::into_owned)
                 };
                 if let Some(b) = tip {
                     net.mark_seen_pub(b.hash());
@@ -1446,7 +1528,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
             }
             let Ok(m) = serde_json::from_slice::<PoolShareMsg>(&req.body) else { return Response::error(400, "bad pool share msg") };
             let (n2, net2, body) = (node.clone(), net.clone(), req.body.clone());
-            std::thread::spawn(move || {
+            let started = crate::p2p::spawn_worker(move || {
                 let id = m.share.id();
                 if m.share.header.height + crate::sharebank::GOSSIP_AGE <= n2.lock().unwrap().chain.height() || !net2.mark_seen_pub(id) {
                     return;
@@ -1457,7 +1539,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                     net2.unmark_seen(id); // the block under it may simply not be here yet
                 }
             });
-            Response::json(&json!({"ok": true}))
+            if started { Response::json(&json!({"ok": true})) } else { Response::error(503, "busy") }
         }
         ("GET", "/p2p/pool/shares") => {
             let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -1502,7 +1584,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
         ("POST", "/p2p/pow/share") => {
             let Ok(m) = serde_json::from_slice::<ShareMsg>(&req.body) else { return Response::error(400, "bad share msg") };
             let (n2, net2, st2, body) = (node.clone(), net.clone(), stats.clone(), req.body.clone());
-            std::thread::spawn(move || {
+            let started = crate::p2p::spawn_worker(move || {
                 let sh = m.share.hash();
                 if !net2.mark_seen_pub(sh) {
                     return;
@@ -1525,7 +1607,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                     net2.post_all("/p2p/pow/share", body, Some(&m.from));
                 }
             });
-            Response::json(&json!({"ok": true}))
+            if started { Response::json(&json!({"ok": true})) } else { Response::error(503, "busy") }
         }
         _ => Response::error(404, "not found"),
     }
@@ -1641,7 +1723,8 @@ pub(crate) fn restore_lost(node: &Shared, peers: &[String]) -> usize {
 /// Ask all peers for their status at the same time, so that one slow peer delays nobody.
 fn peer_statuses(peers: &[String]) -> Vec<(String, Value)> {
     std::thread::scope(|s| {
-        let asked: Vec<_> = peers.iter().map(|p| (p, s.spawn(move || get_json::<Value>(p, "/p2p/pow/status").ok()))).collect();
+        // a peer for which the system has no thread is asked in the next round
+        let asked: Vec<_> = peers.iter().filter_map(|p| Some((p, std::thread::Builder::new().spawn_scoped(s, move || get_json::<Value>(p, "/p2p/pow/status").ok()).ok()?))).collect();
         asked.into_iter().filter_map(|(p, t)| Some((p.clone(), t.join().ok()??))).collect()
     })
 }
@@ -2207,15 +2290,25 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
         }
         ("GET", ["scan"]) => {
             let from: u64 = req.q("from").and_then(|x| x.parse().ok()).unwrap_or(1);
-            let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(500usize).min(2000);
-            let n = node.lock().unwrap();
-            let tip = n.chain.height().saturating_sub(n.cfg.scan_confirmations);
+            let limit: u64 = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(500u64).clamp(1, 2000);
+            // An answer carries up to `limit` blocks and looks at no more than twice as many heights; a
+            // wallet asks on from `to`. Under the lock only the places of the blocks are taken, all from
+            // one state of the chain; old ones are read from disk after it is released.
+            let Some(_turn) = crate::p2p::history_turn() else { return Response::error(503, "busy; ask again") };
+            let (tip, reach, archive, zk, refs) = {
+                let n = node.lock().unwrap();
+                let tip = n.chain.height().saturating_sub(n.cfg.scan_confirmations);
+                let reach = tip.min(from.saturating_add(2 * limit - 1));
+                let refs: Vec<_> = (from..=reach).map(|h| (h, n.chain.block_ref(h))).collect();
+                (tip, reach, n.disk.is_none(), n.chain.state.zk_active(), refs)
+            };
             let mut blocks = vec![];
-            let mut to = tip;
-            for h in from..=tip {
-                let Some(b) = n.chain.block_at(h) else {
+            let mut to = reach;
+            let mut reader = veylon_chain::BodyReader::default();
+            for (h, r) in refs {
+                let Some(b) = r.and_then(|r| reader.load(r)) else {
                     // pruned and light nodes: wallets already recognise them and move on
-                    if n.disk.is_some() || h == 0 {
+                    if !archive || h == 0 {
                         continue;
                     }
                     // An archive node must never answer with a silent gap: a wallet that misses one
@@ -2225,14 +2318,14 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
                 };
                 if let Some(c) = b.compact() {
                     blocks.push(c);
-                    if blocks.len() >= limit {
+                    if blocks.len() as u64 >= limit {
                         to = h;
                         break;
                     }
                 }
             }
             // `zk`: a wallet builds a zero-knowledge payment only while the miners' vote has it on (QIP-0043).
-            Response::json(&json!({"from": from, "to": to, "tip": tip, "blocks": blocks, "zk": n.chain.state.zk_active()}))
+            Response::json(&json!({"from": from, "to": to, "tip": tip, "blocks": blocks, "zk": zk}))
         }
         ("GET", ["orphans"]) => {
             let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(50usize).min(200);
@@ -2240,12 +2333,12 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             let (count, side) = n.chain.side_blocks(limit);
             let blocks: Vec<Value> = side
                 .into_iter()
-                .map(|e| {
-                    let mut v = pow_block_summary(&e.block, false);
+                .filter_map(|e| {
+                    let mut v = pow_block_summary(&*n.chain.block_by_hash(&e.hash)?, false);
                     v["orphan_height"] = json!(e.height);
                     v["orphan_hash"] = json!(to_hex(&e.hash));
                     v["replaced_by"] = json!(n.chain.best.get(e.height as usize).map(|h| to_hex(h)));
-                    v
+                    Some(v)
                 })
                 .collect();
             Response::json(&json!({"count": count, "reason": "a heavier chain replaced these blocks; their rewards do not count", "blocks": blocks}))
@@ -2254,22 +2347,22 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             let limit: u64 = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(20u64).min(200);
             let n = node.lock().unwrap();
             let h = n.chain.height();
-            let v: Vec<Value> = (h.saturating_sub(limit - 1).max(1)..=h).rev().filter_map(|x| n.chain.block_at(x)).map(|b| pow_block_summary(b, false)).collect();
+            let v: Vec<Value> = (h.saturating_sub(limit - 1).max(1)..=h).rev().filter_map(|x| n.chain.block_at(x)).map(|b| pow_block_summary(&b, false)).collect();
             Response::json(&v)
         }
         // full block as signed (handle proofs need the signatures)
         ("GET", ["raw-block", height]) => {
             let n = node.lock().unwrap();
             match height.parse::<u64>().ok().and_then(|h| n.chain.block_at(h)) {
-                Some(b) => Response::json(b),
+                Some(b) => Response::json(&*b),
                 None => Response::error(404, "block not found"),
             }
         }
         ("GET", ["block", id]) => {
             let n = node.lock().unwrap();
             let b = match id.parse::<u64>() {
-                Ok(h) => n.chain.block_at(h).cloned(),
-                Err(_) => from_hex32(id).ok().and_then(|h| n.chain.get(&h).map(|e| e.block.clone())),
+                Ok(h) => n.chain.block_at(h),
+                Err(_) => from_hex32(id).ok().and_then(|h| n.chain.block_by_hash(&h)),
             };
             match b {
                 Some(b) => Response::json(&pow_block_summary(&b, true)),

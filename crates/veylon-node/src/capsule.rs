@@ -992,16 +992,22 @@ impl Hub {
         self.cv.notify_all();
         for (name, ms) in repairs {
             let hub = self.clone();
-            std::thread::spawn(move || hub.repair(&name, ms));
+            crate::p2p::spawn_worker(move || hub.repair(&name, ms));
         }
         for (name, (idx, from, to)) in shares {
             let hub = self.clone();
-            std::thread::spawn(move || {
+            let (back, n) = (self.clone(), name.clone());
+            let started = crate::p2p::spawn_worker(move || {
                 hub.give(&name, idx, &from, &to);
                 if let Some(c) = hub.lock().capsules.get_mut(&name) {
                     c.busy = false;
                 }
             });
+            if !started {
+                if let Some(c) = back.lock().capsules.get_mut(&n) {
+                    c.busy = false;
+                }
+            }
         }
         if last_anchor.elapsed() >= Duration::from_secs(5) {
             *last_anchor = Instant::now();

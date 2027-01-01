@@ -160,7 +160,7 @@ fn reorg_to_heavier_branch() {
     // b = a second node that saw the same first 3 blocks
     let mut b = T::new(pp());
     for h in 1..=3 {
-        b.c.add_block(a.c.block_at(h).unwrap().clone(), a.now, true).unwrap();
+        b.c.add_block(a.c.block_at(h).unwrap().into_owned(), a.now, true).unwrap();
     }
     b.now = a.now;
     // a mines 2 more (alice), b mines 4 more (bob)
@@ -195,7 +195,7 @@ fn checkpoints_and_max_reorg_depth() {
     let bob = Wallet::generate();
     a.mine(&alice, &[]);
     let mut b = T::new(a.c.pp.clone());
-    b.c.add_block(a.c.block_at(1).unwrap().clone(), a.now, true).unwrap();
+    b.c.add_block(a.c.block_at(1).unwrap().into_owned(), a.now, true).unwrap();
     b.now = a.now;
     for _ in 0..2 {
         a.mine(&alice, &[]);
@@ -601,7 +601,7 @@ fn shielded_tx_with_real_stark_mined_and_verified_in_block() {
     // a second node replaying the block from scratch re-verifies the STARK and agrees
     let mut n2 = T::new(pp());
     for h in 1..=t.c.height() {
-        n2.c.add_block(t.c.block_at(h).unwrap().clone(), t.now, true).unwrap();
+        n2.c.add_block(t.c.block_at(h).unwrap().into_owned(), t.now, true).unwrap();
     }
     assert_eq!(n2.c.tip(), t.c.tip());
     // double spend of the same notes is rejected
@@ -1415,7 +1415,7 @@ fn reorg_guard_depth_sweep_and_late_joiner() {
         (a, b)
     }
     fn feed(a: &mut T, b: &T) {
-        let blocks: Vec<PowBlock> = (1..=b.c.height()).filter_map(|h| b.c.block_at(h).cloned()).collect();
+        let blocks: Vec<PowBlock> = (1..=b.c.height()).filter_map(|h| b.c.block_at(h).map(|x| x.into_owned())).collect();
         for blk in blocks {
             if let Err(e) = a.c.add_block(blk, b.now, true) {
                 if !e.contains("already") && !e.contains("known") { eprintln!("feed err: {e}"); }

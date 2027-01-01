@@ -701,7 +701,7 @@ impl PoolServer {
                 let tip_h = chain.height();
                 let from = tip_h.saturating_sub(NET_CAP_BLOCKS);
                 let window = tip_h.min(NET_CAP_BLOCKS).max(1);
-                let mine = self.found.iter().filter(|f| f.height > from && chain.block_at(f.height).map(|b| to_hex(&b.hash()) == f.hash).unwrap_or(false)).count() as u64;
+                let mine = self.found.iter().filter(|f| f.height > from && chain.hash_at(f.height).map(|h| to_hex(&h) == f.hash).unwrap_or(false)).count() as u64;
                 if over_network_share(mine, window, self.cfg.max_network_bps, tip_h, stalled) {
                     self.jobs_refused += 1;
                     return Err("this pool is at its share of the network for now: mine alone or try again in a few minutes".into());
@@ -907,7 +907,7 @@ impl PoolServer {
             *wsum.entry(s.address.as_str()).or_default() += s.difficulty as u128;
         }
         let total_w: u128 = wsum.values().sum();
-        let on_chain = |f: &FoundBlock| chain.block_at(f.height).map(|b| to_hex(&b.hash()) == f.hash).unwrap_or(false);
+        let on_chain = |f: &FoundBlock| chain.hash_at(f.height).map(|h| to_hex(&h) == f.hash).unwrap_or(false);
         let mut paid: BTreeMap<String, u64> = BTreeMap::new();
         for f in self.found.iter().filter(|f| on_chain(f)) {
             for (a, x) in &f.payouts {

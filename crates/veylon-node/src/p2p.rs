@@ -1007,7 +1007,7 @@ impl Net {
             let (b, path) = (body.clone(), path.to_string());
             let binary = wire.clone().filter(|_| self.reads_wire(&p));
             let net = self.clone();
-            std::thread::spawn(move || {
+            spawn_worker(move || {
                 if let Some(w) = binary {
                     match request(&p, "POST", &veylon_net::wire_path(&path), Some(&w), Duration::from_secs(5)) {
                         // 503: the peer is busy, which says nothing about whether it reads the binary form
@@ -1055,11 +1055,60 @@ impl Net {
                 continue;
             }
             let b = body.clone();
-            std::thread::spawn(move || {
+            spawn_worker(move || {
                 let _ = request(&p, "POST", "/p2p/msg", Some(&b), Duration::from_secs(3));
             });
         }
     }
+}
+
+/// A thread for one piece of work (a message to a peer, a block received). False if the system
+/// has no thread to give: the work is then left out and asked for again later. `thread::spawn`
+/// would stop the caller instead, and the caller may be a mining or a sync loop.
+pub(crate) fn spawn_worker(f: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new().name("veylon-work".into()).spawn(f).is_ok()
+}
+
+/// A limit on how many of one kind of costly answer are built at the same time.
+pub(crate) struct Gate {
+    busy: std::sync::Mutex<usize>,
+    free: std::sync::Condvar,
+}
+
+/// One place inside a gate, given back when dropped.
+pub(crate) struct Turn<'a>(&'a Gate);
+
+impl Gate {
+    pub(crate) const fn new() -> Gate {
+        Gate { busy: std::sync::Mutex::new(0), free: std::sync::Condvar::new() }
+    }
+
+    /// Wait for one of `most` places. None: none came free within `wait`.
+    pub(crate) fn enter(&self, most: usize, wait: std::time::Duration) -> Option<Turn<'_>> {
+        let busy = self.busy.lock().unwrap();
+        let (mut busy, _) = self.free.wait_timeout_while(busy, wait, |n| *n >= most).unwrap();
+        if *busy >= most {
+            return None;
+        }
+        *busy += 1;
+        Some(Turn(self))
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.busy.lock().unwrap() -= 1;
+        self.0.free.notify_one();
+    }
+}
+
+/// History (runs of blocks or headers, the wallet scan, the state snapshot) is built from disk and
+/// can be large. Only a few answers are built at once, so a crowd of askers cannot take the node's
+/// memory; the rest wait their turn, and after 20 seconds are told to ask again.
+pub(crate) fn history_turn() -> Option<Turn<'static>> {
+    static HISTORY: Gate = Gate::new();
+    let most = if veylon_chain::small_host() { 2 } else { 6 };
+    HISTORY.enter(most, std::time::Duration::from_secs(20))
 }
 
 pub fn flush(engine: &Shared, net: &Arc<Net>) {

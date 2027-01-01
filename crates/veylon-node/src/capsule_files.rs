@@ -220,12 +220,20 @@ fn hex32(h: &[u8; 32]) -> String {
 /// Transfers to the Genesis Treasury in blocks `from..=tip`: (amount, tx hash). The chain, not this
 /// service, holds the money: nobody here can spend it.
 fn treasury_in(node: &Shared, from: u64) -> (u64, Vec<(u64, String)>) {
-    let n = node.lock().unwrap();
-    let tip = n.chain.height();
-    let vault = veylon_types::treasury::treasury_id(&n.chain.genesis.chain_id);
+    let (tip, vault) = {
+        let n = node.lock().unwrap();
+        (n.chain.height(), veylon_types::treasury::treasury_id(&n.chain.genesis.chain_id))
+    };
     let mut out = vec![];
-    for h in from.max(1)..=tip {
-        if let Some(b) = n.chain.block_at(h) {
+    let mut next = from.max(1);
+    while next <= tip {
+        let end = tip.min(next + 499);
+        let refs: Vec<veylon_chain::BlockRef> = {
+            let n = node.lock().unwrap();
+            (next..=end).filter_map(|h| n.chain.block_ref(h)).collect()
+        };
+        let mut reader = veylon_chain::BodyReader::default();
+        for b in refs.into_iter().filter_map(|r| reader.load(r)) {
             for t in &b.txs {
                 if let veylon_types::Tx::Transfer { to, amount, .. } = t {
                     if *to == vault {
@@ -234,6 +242,7 @@ fn treasury_in(node: &Shared, from: u64) -> (u64, Vec<(u64, String)>) {
                 }
             }
         }
+        next = end + 1;
     }
     (tip, out)
 }
@@ -1118,7 +1127,7 @@ impl Files {
         drop(st);
         let id = c.id.clone();
         let place = c.place.clone();
-        std::thread::spawn(move || {
+        crate::p2p::spawn_worker(move || {
             for (i, row) in place.iter().enumerate() {
                 for (j, n) in row.iter().enumerate() {
                     if let Some(s) = stores.iter().find(|s| &s.0 == n) {

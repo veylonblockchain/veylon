@@ -11,6 +11,19 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use veylon_pow::ram::{Cache, Dataset, RamInput, Source};
 
+mod cold;
+pub use cold::{BlockRef, BodyReader, HOT_BLOCKS};
+
+/// A computer with less than 3 GB of memory. Unknown (no `/proc/meminfo`) counts as not small.
+pub fn small_host() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SMALL.get_or_init(|| std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| mem_total_kb(&t)).is_some_and(|kb| kb < 3 * 1024 * 1024))
+}
+
+fn mem_total_kb(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.split_whitespace().next()?.parse().ok()
+}
+
 /// Light caches (per epoch seed) and state views (per state-epoch block) for QV-RAM.
 #[derive(Default)]
 struct RamCaches {
@@ -66,7 +79,8 @@ pub const STALL_MIN_DOWN_PCT: u64 = 50;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub block: PowBlock,
+    /// Empty `txs` when the body is on disk only: read blocks with `block_at` / `block_by_hash`.
+    pub(crate) block: PowBlock,
     pub hash: H256,
     pub height: u64,
     /// cumulative chain work up to and including this block
@@ -191,6 +205,8 @@ pub struct PowChain {
     /// T6b light node: note commitments of the verified header chain (None = full node)
     pub(crate) light_notes: Option<Vec<H256>>,
     pub(crate) prune_cursor: u64,
+    /// archive nodes: old bodies left in the block log (see `cold`)
+    body_log: Option<cold::BodyLog>,
 }
 
 impl PowChain {
@@ -233,6 +249,7 @@ impl PowChain {
             bodyless: HashSet::new(),
             light_notes: None,
             prune_cursor: 1,
+            body_log: None,
             genesis,
         })
     }
@@ -248,9 +265,6 @@ impl PowChain {
     }
     pub fn get(&self, h: &H256) -> Option<&Entry> {
         self.entries.get(h)
-    }
-    pub fn block_at(&self, height: u64) -> Option<&PowBlock> {
-        self.best.get(height as usize).filter(|h| !self.bodyless.contains(*h)).and_then(|h| self.entries.get(h)).map(|e| &e.block)
     }
     /// Up to `limit` best-chain heights known by header only (no body held), lowest first. On a
     /// pruned node that is by design; on an archive node it is a hole in its block log.
@@ -366,7 +380,7 @@ impl PowChain {
             if let Some((_, v)) = self.ram.lock().unwrap().views.iter().find(|(h, _)| *h == cur) {
                 break v.clone();
             }
-            if self.bodyless.contains(&cur) {
+            if self.bodyless.contains(&cur) || self.is_cold(&cur) {
                 if let Some(&c) = self.cum_notes.get(&cur) {
                     break Arc::new(self.notes_prefix(c));
                 }
@@ -412,8 +426,8 @@ impl PowChain {
         let c = Arc::new(Cache::new(seed, r));
         let mut rc = self.ram.lock().unwrap();
         rc.caches.push_back(c.clone());
-        // QV_RAM_CACHES=1 for low-memory hosts (512 MB): an epoch-boundary reorg then rebuilds (~seconds)
-        let keep = std::env::var("QV_RAM_CACHES").ok().and_then(|v| v.parse().ok()).unwrap_or(2usize).max(1);
+        // one cache on low-memory hosts: an epoch-boundary reorg then rebuilds it (~seconds)
+        let keep = std::env::var("QV_RAM_CACHES").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| if small_host() { 1 } else { 2usize }).max(1);
         while rc.caches.len() > keep {
             rc.caches.pop_front();
         }
@@ -991,6 +1005,8 @@ pub mod poolledger;
 mod tests;
 #[cfg(test)]
 mod prune_tests;
+#[cfg(test)]
+mod cold_tests;
 #[cfg(test)]
 mod xchain_tests;
 #[cfg(test)]

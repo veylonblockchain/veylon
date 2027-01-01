@@ -29,7 +29,7 @@
     table.hidden = true; result = '';
     let big = '';
     state.textContent = 'Loading the proof code\u2026';
-    const w = new Worker('./assets/numbers-worker.js?v=3.0.47', {type: 'module'});
+    const w = new Worker('./assets/numbers-worker.js?v=3.0.48', {type: 'module'});
     const done = text => { state.textContent = text; btn.disabled = false; w.terminate(); };
     w.onerror = () => done('This browser could not run the test. Try the newest version of it.');
     w.onmessage = e => {

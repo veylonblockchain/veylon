@@ -119,7 +119,7 @@ impl Faucet {
             let (blocks, to, to_hash, tip, replaced) = {
                 let n = node.lock().unwrap();
                 let tip = n.chain.height().saturating_sub(n.cfg.scan_confirmations);
-                let replaced = done > 0 && (done > tip || n.chain.block_at(done).map(|b| b.hash()) != self.synced_hash);
+                let replaced = done > 0 && (done > tip || n.chain.hash_at(done) != self.synced_hash);
                 let mut blocks = vec![];
                 let mut to = tip;
                 for h in done + 1..=tip {
@@ -132,7 +132,7 @@ impl Faucet {
                     }
                 }
                 self.wallet.set_zk(n.chain.state.zk_active());
-                (blocks, to, n.chain.block_at(to).map(|b| b.hash()), tip, replaced)
+                (blocks, to, n.chain.hash_at(to), tip, replaced)
             };
             if replaced {
                 self.wallet = Self::fresh(&self.seed, node)?;

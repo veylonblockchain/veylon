@@ -72,8 +72,8 @@ impl T {
     fn proof(&self, name: &str) -> (HandleProof, PowBlock, PowBlock) {
         let v = self.c.state.resolve_handle(name).unwrap().unwrap();
         let rec: HandleProof = serde_json::from_value(serde_json::to_value(&v).unwrap()).unwrap();
-        let claim = self.c.block_at(rec.claimed_height).unwrap().clone();
-        let last = self.c.block_at(rec.updated_height).unwrap().clone();
+        let claim = self.c.block_at(rec.claimed_height).unwrap().into_owned();
+        let last = self.c.block_at(rec.updated_height).unwrap().into_owned();
         (rec, claim, last)
     }
 }
