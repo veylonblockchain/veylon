@@ -8,7 +8,7 @@ use veylon_crypto::mldsa::SigningKey;
 use veylon_crypto::note::{commitment_from_inner, derive_rho, encrypt_note, try_decrypt_note, Note};
 use veylon_crypto::serde_hex::h256;
 use veylon_crypto::tree::CommitmentTree;
-use veylon_proof::{InputWitness, ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, Statement, Witness, MAX_INPUTS};
+use veylon_proof::{InputWitness, ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, StarkZk16ProofSystem, StarkZkProofSystem, Statement, Witness, MAX_INPUTS};
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,10 @@ pub struct WalletData {
     /// Set after a confirmed key migration (QIP-0012).
     #[serde(default)]
     pub account_alg: u8,
+    /// The network accepts zero-knowledge payments now (QIP-0043), as the node reported at the last sync.
+    /// While true, every private payment this wallet builds is zero-knowledge.
+    #[serde(default)]
+    pub zk: bool,
 }
 
 pub struct ScanKeys {
@@ -54,6 +58,9 @@ pub struct Wallet {
     pub scan: ScanKeys,
     pub spend: Option<WalletKeys>,
     pub data: WalletData,
+    /// Set by a device without memory for the 16-coin zero-knowledge proof (about 460 MiB): while zero-knowledge
+    /// is on, a payment then spends at most 4 coins and small coins are merged first. Never stored.
+    pub small_device: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,7 +82,7 @@ impl Wallet {
     pub fn from_seed(seed: H256) -> Self {
         let k = WalletKeys::from_seed(seed);
         let scan = ScanKeys { owner_tag: k.owner_tag, nk: k.nk, account_id: k.account_id(), kem: k.kem.clone() };
-        Wallet { scan, spend: Some(k), data: WalletData::default() }
+        Wallet { scan, spend: Some(k), data: WalletData::default(), small_device: false }
     }
     pub fn generate() -> Self {
         Self::from_seed(random32())
@@ -85,7 +92,7 @@ impl Wallet {
     }
     pub fn from_viewing_key(vk: &ViewingKey) -> Result<Self, String> {
         let kem = vk.kem().ok_or("bad viewing key")?;
-        Ok(Wallet { scan: ScanKeys { owner_tag: vk.owner_tag, nk: vk.nk, account_id: vk.account_id, kem }, spend: None, data: WalletData::default() })
+        Ok(Wallet { scan: ScanKeys { owner_tag: vk.owner_tag, nk: vk.nk, account_id: vk.account_id, kem }, spend: None, data: WalletData::default(), small_device: false })
     }
     pub fn seed_hex(&self) -> Option<String> {
         self.spend.as_ref().map(|k| to_hex(&k.seed))
@@ -227,10 +234,15 @@ impl Wallet {
         b
     }
 
+    /// Record what the node said at sync time: zero-knowledge payments are on or off (QIP-0043).
+    pub fn set_zk(&mut self, on: bool) {
+        self.data.zk = on;
+    }
+
     /// How many notes one transaction may spend on this network now: 16 once the wide scheme (QIP-0039)
     /// is active at the height this wallet has synced to, else 4. The wallet height is never ahead of the node's.
     pub fn input_cap(&self) -> usize {
-        if veylon_types::wide::wide_active(&self.data.chain_id, self.data.synced_height) {
+        if veylon_types::wide::wide_active(&self.data.chain_id, self.data.synced_height) && !(self.data.zk && self.small_device) {
             veylon_types::wide::WIDE_MAX_INPUTS
         } else {
             MAX_INPUTS
@@ -379,10 +391,15 @@ impl Wallet {
             public_out,
             binding_pk_hash: binding_pk_hash(binding.public_key()),
         };
-        // up to 4 inputs: the original (cheaper) scheme; 5..=16: the wide scheme (QIP-0039)
+        // up to 4 inputs: the narrow scheme; 5..=16: the wide scheme (QIP-0039). Each has a zero-knowledge form (QIP-0043).
         let wide = nfs.len() > MAX_INPUTS;
         let w = Witness { inputs: witnesses, outputs: out_notes };
-        let (system, proof) = if wide { (Stark16ProofSystem.id(), Stark16ProofSystem.prove(&st, &w)?) } else { (StarkProofSystem.id(), StarkProofSystem.prove(&st, &w)?) };
+        let (system, proof) = match (self.data.zk, wide) {
+            (false, false) => (StarkProofSystem.id(), StarkProofSystem.prove(&st, &w)?),
+            (false, true) => (Stark16ProofSystem.id(), Stark16ProofSystem.prove(&st, &w)?),
+            (true, false) => (StarkZkProofSystem.id(), StarkZkProofSystem.prove(&st, &w)?),
+            (true, true) => (StarkZk16ProofSystem.id(), StarkZk16ProofSystem.prove(&st, &w)?),
+        };
         let mut bundle = ShieldedBundle {
             anchor,
             nullifiers: nfs,

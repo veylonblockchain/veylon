@@ -27,25 +27,35 @@
     btn.disabled = true; $('copy').hidden = true;
     while (table.rows.length > 1) table.deleteRow(1);
     table.hidden = true; result = '';
+    let big = '';
     state.textContent = 'Loading the proof code\u2026';
-    const w = new Worker('./assets/numbers-worker.js?v=3.0.46', {type: 'module'});
+    const w = new Worker('./assets/numbers-worker.js?v=3.0.47', {type: 'module'});
     const done = text => { state.textContent = text; btn.disabled = false; w.terminate(); };
     w.onerror = () => done('This browser could not run the test. Try the newest version of it.');
     w.onmessage = e => {
       const m = e.data;
       if (m.kind === 'progress') { state.textContent = m.text; return; }
       if (m.kind === 'error') { done('The test failed: ' + m.text); return; }
-      if (m.kind === 'row') {
-        const tr = document.createElement('tr');
-        const prove = Math.round(m.prove) + ' ms', verify = m.verify.toFixed(1) + ' ms', size = (m.bytes / 1024).toFixed(1) + ' KiB';
-        cell(tr, m.label); cell(tr, prove); cell(tr, verify); cell(tr, size);
+      if (m.kind === 'skip') {
+        const tr = document.createElement('tr'), text = 'not used on this device (needs 8 GB of memory); the wallet merges coins instead';
+        cell(tr, m.label); const td = document.createElement('td'); td.colSpan = 4; td.textContent = text; tr.appendChild(td);
         table.appendChild(tr); table.hidden = false;
-        result += m.label + ': prove ' + prove + ', check ' + verify + ', proof ' + size + '\n';
+        result += m.label + ': ' + text + '\n';
         return;
       }
-      result = 'Veylon private payment, ' + m.system + ', median of ' + m.runs + ' runs\n' + result + navigator.userAgent + '\n';
+      if (m.kind === 'row') {
+        if (m.label.includes('16 coins')) big = ' (the 16-coin payment: 1 run)';
+        const tr = document.createElement('tr');
+        const prove = Math.round(m.prove) + ' ms', verify = m.verify.toFixed(1) + ' ms', size = (m.bytes / 1024).toFixed(1) + ' KiB';
+        const memory = (m.memory / 1048576).toFixed(0) + ' MiB';
+        cell(tr, m.label); cell(tr, prove); cell(tr, verify); cell(tr, size); cell(tr, memory);
+        table.appendChild(tr); table.hidden = false;
+        result += m.label + ': prove ' + prove + ', check ' + verify + ', proof ' + size + ', memory ' + memory + '\n';
+        return;
+      }
+      result = 'Veylon private payment, ' + m.system + ', median of ' + m.runs + ' runs' + big + '\n' + result + navigator.userAgent + '\n';
       $('copy').hidden = false;
-      done('Done. Median of ' + m.runs + ' runs, one processor core.');
+      done('Done. Median of ' + m.runs + ' runs' + big + ', one processor core.');
     };
     w.postMessage({runs: 5});
   };

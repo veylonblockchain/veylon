@@ -131,6 +131,7 @@ impl Faucet {
                         }
                     }
                 }
+                self.wallet.set_zk(n.chain.state.zk_active());
                 (blocks, to, n.chain.block_at(to).map(|b| b.hash()), tip, replaced)
             };
             if replaced {

@@ -4,7 +4,7 @@ use veylon_crypto::hash::{to_hex, H256};
 use veylon_crypto::keys::account_id;
 use veylon_crypto::mldsa::verify;
 use veylon_crypto::note::commitment_from_inner;
-use veylon_proof::{ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, Statement, STARK16_ID, STARK_ID};
+use veylon_proof::{ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, StarkZk16ProofSystem, StarkZkProofSystem, Statement, STARK16_ID, STARK_ID, STARK_ZK16_ID, STARK_ZK_ID};
 use veylon_types::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -21,17 +21,49 @@ const SIG_CACHE_MAX: usize = 50_000;
 type SigCache = std::sync::Mutex<(HashMap<H256, veylon_crypto::agility::AlgId>, VecDeque<H256>)>;
 static SIG_CACHE: std::sync::OnceLock<SigCache> = std::sync::OnceLock::new();
 
-fn stark_verified(b: &ShieldedBundle) -> bool {
+/// The four accepted proof systems. Which of them are valid right now is decided in `check_bundle`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProofKind {
+    Narrow = 0,
+    Wide = 1,
+    ZkNarrow = 2,
+    ZkWide = 3,
+}
+
+impl ProofKind {
+    fn of(system: &str) -> Option<ProofKind> {
+        match system {
+            STARK_ID => Some(ProofKind::Narrow),
+            STARK16_ID => Some(ProofKind::Wide),
+            STARK_ZK_ID => Some(ProofKind::ZkNarrow),
+            STARK_ZK16_ID => Some(ProofKind::ZkWide),
+            _ => None,
+        }
+    }
+    fn wide(self) -> bool {
+        matches!(self, ProofKind::Wide | ProofKind::ZkWide)
+    }
+    fn zk(self) -> bool {
+        matches!(self, ProofKind::ZkNarrow | ProofKind::ZkWide)
+    }
+}
+
+fn stark_verified(kind: ProofKind, b: &ShieldedBundle) -> bool {
     let st = Statement::from_bundle(b);
-    let wide = b.proof.system == STARK16_ID;
-    let key = veylon_crypto::hash::hash("veylon.proofcache.v2", &[&st.digest(), &b.proof.bytes, &[wide as u8]]);
+    // The kind is part of the key: the same bytes must never pass as another proof system.
+    let key = veylon_crypto::hash::hash("veylon.proofcache.v2", &[&st.digest(), &b.proof.bytes, &[kind as u8]]);
     let cache = PROOF_CACHE.get_or_init(|| std::sync::Mutex::new((HashSet::new(), VecDeque::new())));
     if let Ok(g) = cache.lock() {
         if g.0.contains(&key) {
             return true;
         }
     }
-    let ok = if wide { Stark16ProofSystem.verify(&st, &b.proof.bytes) } else { StarkProofSystem.verify(&st, &b.proof.bytes) };
+    let ok = match kind {
+        ProofKind::Narrow => StarkProofSystem.verify(&st, &b.proof.bytes),
+        ProofKind::Wide => Stark16ProofSystem.verify(&st, &b.proof.bytes),
+        ProofKind::ZkNarrow => StarkZkProofSystem.verify(&st, &b.proof.bytes),
+        ProofKind::ZkWide => StarkZk16ProofSystem.verify(&st, &b.proof.bytes),
+    };
     if !ok {
         return false;
     }
@@ -375,23 +407,49 @@ pub struct LaterDeployment {
     pub name: &'static str,
     pub target_version: u32,
     pub start_window: u64,
+    /// 0 = never expires
     pub timeout_windows: u64,
+    /// true: blocks mined by this software signal for it by themselves (upgrading is how a miner
+    /// agrees). false: only a miner who sets the bit by hand does (off switches).
+    pub auto_signal: bool,
 }
 
 /// Short names (QIP-0021, owner decision 2026-12-14 02:21 EET: release now): counting starts at
 /// block 6,048, the first window boundary that had not passed when the decision was taken.
-pub const MAINNET_LATER_DEPLOYMENTS: &[LaterDeployment] = &[LaterDeployment {
-    bit: veylon_types::handle::HANDLE_DEPLOYMENT_BIT,
-    name: veylon_types::handle::HANDLE_DEPLOYMENT,
-    target_version: 0,
-    start_window: 3,
-    timeout_windows: 260,
-}];
+/// Zero-knowledge payments (QIP-0043, owner order 2027-01-01): counting starts at block 129,024.
+pub const MAINNET_LATER_DEPLOYMENTS: &[LaterDeployment] = &[
+    LaterDeployment {
+        bit: veylon_types::handle::HANDLE_DEPLOYMENT_BIT,
+        name: veylon_types::handle::HANDLE_DEPLOYMENT,
+        target_version: 0,
+        start_window: 3,
+        timeout_windows: 260,
+        auto_signal: true,
+    },
+    LaterDeployment {
+        bit: veylon_types::zk::ZK_DEPLOYMENT_BIT,
+        name: veylon_types::zk::ZK_DEPLOYMENT,
+        target_version: 0,
+        start_window: 64,
+        timeout_windows: 260,
+        auto_signal: true,
+    },
+    LaterDeployment {
+        bit: veylon_types::zk::ZK_OFF_DEPLOYMENT_BIT,
+        name: veylon_types::zk::ZK_OFF_DEPLOYMENT,
+        target_version: 0,
+        start_window: 64,
+        timeout_windows: 0,
+        auto_signal: false,
+    },
+];
 
 /// Deployments that exist on test chains from genesis.
 pub const TEST_CHAIN_DEPLOYMENTS: &[(u32, &str, u32)] = &[
     (veylon_types::handle::HANDLE_DEPLOYMENT_BIT, veylon_types::handle::HANDLE_DEPLOYMENT, 0),
     (veylon_types::purse::PURSE_DEPLOYMENT_BIT, veylon_types::purse::PURSE_DEPLOYMENT, 0),
+    (veylon_types::zk::ZK_DEPLOYMENT_BIT, veylon_types::zk::ZK_DEPLOYMENT, 0),
+    (veylon_types::zk::ZK_OFF_DEPLOYMENT_BIT, veylon_types::zk::ZK_OFF_DEPLOYMENT, 0),
 ];
 
 /// Lifecycle of a signature algorithm on this chain (docs/CRYPTO_AGILITY.md).
@@ -741,10 +799,15 @@ impl State {
     }
 
     fn check_bundle(&self, b: &ShieldedBundle, kind: &str, extra: &[u8]) -> Result<(), String> {
-        // Wide bundles (QIP-0039): up to 16 inputs, only with the wide proof system and only from the activation height.
-        let wide = b.proof.system == STARK16_ID;
+        // Wide bundles (QIP-0039): up to 16 inputs, only with a wide proof system and only from the activation height.
+        // Zero-knowledge bundles (QIP-0043): only while the miners' vote has them on.
+        let proof_kind = ProofKind::of(&b.proof.system);
+        let wide = proof_kind.is_some_and(ProofKind::wide);
         if wide && !veylon_types::wide::wide_active(&self.chain_id, self.height) {
             return Err("wide (16-input) transactions are not active on this network yet".into());
+        }
+        if proof_kind.is_some_and(ProofKind::zk) && !self.zk_active() {
+            return Err("zero-knowledge transactions are not active on this network".into());
         }
         let max_in = if wide { veylon_types::wide::WIDE_MAX_INPUTS } else { self.params.max_inputs as usize };
         if b.nullifiers.is_empty() || b.nullifiers.len() > max_in {
@@ -772,15 +835,15 @@ impl State {
         if !self.sig_ok(&b.binding_pk, &sh, &b.binding_sig) {
             return Err("bad binding signature".into());
         }
-        if b.proof.system != STARK_ID && !wide {
-            return Err(format!("unsupported proof system {} (only {STARK_ID} is accepted)", b.proof.system));
-        }
+        let Some(proof_kind) = proof_kind else {
+            return Err(format!("unsupported proof system {}", b.proof.system));
+        };
         if b.proof.bytes.len() > MAX_PROOF_BYTES {
             return Err("proof too large".into());
         }
         // real Winterfell STARK verification (range + balance + output-commitment opening,
         // bound to the full statement incl. the binding key that signs the tx sighash)
-        if !stark_verified(b) {
+        if !stark_verified(proof_kind, b) {
             return Err("STARK proof verification failed".into());
         }
         if (self.shielded_pool as u128) < b.fee as u128 + b.public_out as u128 {
@@ -1893,8 +1956,14 @@ impl State {
     /// Bits a block mined by this software sets on its own: upgrading is how a miner agrees.
     pub fn auto_signal_bits(&self) -> u32 {
         later_deployments(&self.chain_id)
-            .filter(|l| self.deployments.get(&l.bit).is_some_and(|d| d.status == "started"))
+            .filter(|l| l.auto_signal && self.deployments.get(&l.bit).is_some_and(|d| d.status == "started"))
             .fold(0, |bits, l| bits | (1 << l.bit))
+    }
+
+    /// Zero-knowledge private payments (QIP-0043): valid once the miners' vote `shielded-zk` is
+    /// active, and until the vote `shielded-zk-off` switches them off again.
+    pub fn zk_active(&self) -> bool {
+        self.pow.is_some() && self.deployment_active(veylon_types::zk::ZK_DEPLOYMENT).is_some() && self.deployment_active(veylon_types::zk::ZK_OFF_DEPLOYMENT).is_none()
     }
 
     pub(crate) fn deployment_active(&self, name: &str) -> Option<u64> {

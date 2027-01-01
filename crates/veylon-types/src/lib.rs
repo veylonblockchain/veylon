@@ -7,6 +7,7 @@ pub mod dex;
 pub mod vault;
 pub mod fastpay;
 pub mod wide;
+pub mod zk;
 pub mod modules;
 pub mod xchain;
 pub use xchain::*;

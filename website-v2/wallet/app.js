@@ -36,6 +36,14 @@ function renderWords(olId, words) {
   const ol = $(olId); ol.textContent = '';
   words.split(' ').forEach((w, i) => { const li = document.createElement('li'); const n = document.createElement('span'); n.className = 'n'; n.textContent = (i + 1) + '. '; li.appendChild(n); li.appendChild(document.createTextNode(w)); ol.appendChild(li); });
 }
+// The note about private payments follows what the network does now (QIP-0043).
+function zkNote(on) {
+  for (const el of document.querySelectorAll('#stark-honesty, [data-zk-note]')) {
+    if (el.dataset.plain === undefined) el.dataset.plain = el.innerHTML;
+    el.innerHTML = on ? el.dataset.plain.replace('and not zero-knowledge yet', 'and use zero-knowledge proofs, without an external audit') : el.dataset.plain;
+  }
+}
+
 async function makeBackup(hex) { return {hex, words: await VeylonBip39.seedHexToMnemonic(hex), addr: W.address()}; }
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); return true; } catch (_) {}
@@ -314,6 +322,7 @@ async function syncNode() {
         if (!r.ok) throw new Error('scan failed: HTTP ' + r.status);
         let txt = await r.text();
         const j = JSON.parse(txt), main = GEN.chain_id === 'veylon-mainnet';
+        if (typeof j.zk === 'boolean' && W.set_zk) { W.set_zk(j.zk); zkNote(j.zk); } // also when there is no new block to read
         // A node without old blocks answers a scan with the blocks it has and skips the rest: the wallet would build a wrong coin
         // tree (no payment could then be accepted). So every page from such a node is checked, and the first page from any node.
         if ((i === 0 || VEY.pruned.has(ep)) && j.tip >= from && !(main && isLost(from))) {

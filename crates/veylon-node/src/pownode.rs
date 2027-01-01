@@ -726,6 +726,11 @@ impl PowNode {
         if matches!(tx, Tx::Coinbase { .. }) {
             return Err("coinbase cannot be submitted".into());
         }
+        // Local off switch (QIP-0043): this node neither relays nor mines zero-knowledge payments. Blocks
+        // from others are still judged by the chain's rules, so it never leaves the chain.
+        if std::env::var("QV_NO_ZK").is_ok_and(|v| v == "1") && tx.bundle().is_some_and(|b| b.proof.system == veylon_proof::STARK_ZK_ID || b.proof.system == veylon_proof::STARK_ZK16_ID) {
+            return Err("zero-knowledge payments are switched off on this node".into());
+        }
         let fee = tx.miner_fee(&self.chain.genesis.chain_id, self.chain.height() + 1);
         let floor = self.fee_floor();
         if fee < floor {
@@ -820,8 +825,9 @@ impl PowNode {
             "pool": self.pool.as_ref().map(|p| json!({"pool_id": p.params.pool_id, "share_height": p.height(), "members": p.members().len()})),
             "health": health,
             "faucet": crate::faucet::faucet_enabled(&c.genesis.chain_id), "halted": self.halted, "uptime_s": self.started.elapsed().as_secs(),
-            "proof_system": veylon_proof::STARK_ID, "role": "full-node",
+            "proof_system": if s.zk_active() { veylon_proof::STARK_ZK_ID } else { veylon_proof::STARK_ID }, "role": "full-node",
         });
+        out["zero_knowledge"] = s.zk_active().into(); // outside the macro above: it is at its recursion limit
         out["congestion"] = json!({ "waiting": self.mempool.len(), "capacity": MEMPOOL_MAX, "congest_target": MEMPOOL_CONGEST_TARGET, "min_fee_now": self.chain.genesis.params.min_fee.max(self.fee_floor()), "evicted": self.evicted });
         if let Some(obj) = out.as_object_mut() {
             let (level, conf, _) = security_level(&c);
@@ -2225,7 +2231,8 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
                     }
                 }
             }
-            Response::json(&json!({"from": from, "to": to, "tip": tip, "blocks": blocks}))
+            // `zk`: a wallet builds a zero-knowledge payment only while the miners' vote has it on (QIP-0043).
+            Response::json(&json!({"from": from, "to": to, "tip": tip, "blocks": blocks, "zk": n.chain.state.zk_active()}))
         }
         ("GET", ["orphans"]) => {
             let limit: usize = req.q("limit").and_then(|x| x.parse().ok()).unwrap_or(50usize).min(200);

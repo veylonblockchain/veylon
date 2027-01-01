@@ -1,12 +1,16 @@
 //! Proof-system interface for shielded transfers.
 //!
-//! `ShieldedProofSystem` is the seam between wallets (prove) and consensus (verify). The only
-//! implementation accepted by consensus is `stark::StarkProofSystem` ("veylon-stark-v2-rp128"),
-//! a real Winterfell STARK (FRI + BLAKE3, no trusted setup) that enforces every part of
-//! `check_relation` in-circuit (T5 Phase 2: membership, nullifier, ownership, opening, rho,
-//! ranges, balance). It is not zero-knowledge (see stark.rs). `stark_zk::StarkZkProofSystem`
-//! ("veylon-stark-v3-zk", testnet only, not yet used by consensus) adds witness hiding; see
-//! docs/REAL-STARK-PLAN.md for what is masked and the remaining limits.
+//! `ShieldedProofSystem` is the seam between wallets (prove) and consensus (verify). Consensus
+//! accepts four real Winterfell STARKs (FRI + BLAKE3, no trusted setup), all enforcing the same
+//! relation as `check_relation` in-circuit (membership, nullifier, ownership, opening, rho,
+//! ranges, balance):
+//!
+//! * `stark` ("veylon-stark-v2-rp128", up to 4 inputs) and `stark16` (up to 16, QIP-0039): not
+//!   zero-knowledge; always valid.
+//! * `stark_zk` ("veylon-stark-v3-zk") and `stark_zk16` ("veylon-stark-v3-zk-in16"): the same
+//!   circuits with witness hiding; valid only while the miners' vote `shielded-zk` is active and
+//!   `shielded-zk-off` is not (QIP-0043). The hiding argument and its limits: stark_zk.rs and
+//!   docs/REAL-STARK-PLAN.md. No external audit.
 //! The former hash-only placeholder proof was removed in T5.
 //!
 //! `stark_demo` contains a small toy winterfell STARK kept as a toolchain smoke test.
@@ -22,12 +26,14 @@ pub mod salted;
 pub mod stark;
 pub mod stark16;
 pub mod stark_zk;
+pub mod stark_zk16;
 #[cfg(feature = "stark-demo")]
 pub mod stark_demo;
 
 pub use stark::{StarkProofSystem, STARK_ID};
 pub use stark16::{Stark16ProofSystem, STARK_ID as STARK16_ID};
 pub use stark_zk::{StarkZkProofSystem, STARK_ID as STARK_ZK_ID};
+pub use stark_zk16::{StarkZk16ProofSystem, STARK_ID as STARK_ZK16_ID};
 
 /// Public inputs of the shielded-transfer relation.
 #[derive(Clone, Debug, PartialEq, Eq)]

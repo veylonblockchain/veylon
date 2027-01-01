@@ -52,6 +52,23 @@ pub struct WebWallet {
     unknown_txs: u64,
 }
 
+#[wasm_bindgen]
+extern "C" {
+    /// Gigabytes of memory the browser reports (Chromium: 0.25 to 8 or more); other browsers have no such value.
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["globalThis", "navigator"], js_name = deviceMemory)]
+    static DEVICE_MEMORY: JsValue;
+}
+
+/// The 16-coin zero-knowledge proof needs about 460 MiB, so only a device that reports 8 GB or more builds it.
+/// Anywhere else a payment spends up to 4 coins (77 MiB) and small coins are merged first.
+fn with_device_limit(mut w: Wallet) -> Wallet {
+    #[cfg(target_arch = "wasm32")]
+    {
+        w.small_device = DEVICE_MEMORY.with(|v| v.as_f64()).unwrap_or(0.0) < 8.0;
+    }
+    w
+}
+
 fn e<E: ToString>(x: E) -> JsValue {
     JsValue::from_str(&x.to_string())
 }
@@ -61,10 +78,10 @@ impl WebWallet {
     /// Create a brand-new wallet with a random seed (OS/browser CSPRNG).
     #[wasm_bindgen(constructor)]
     pub fn new() -> WebWallet {
-        WebWallet { w: Wallet::generate(), unknown_txs: 0 }
+        WebWallet { w: with_device_limit(Wallet::generate()), unknown_txs: 0 }
     }
     pub fn from_seed(seed_hex: &str) -> Result<WebWallet, JsValue> {
-        Ok(WebWallet { w: Wallet::from_seed_hex(seed_hex).map_err(e)?, unknown_txs: 0 })
+        Ok(WebWallet { w: with_device_limit(Wallet::from_seed_hex(seed_hex).map_err(e)?), unknown_txs: 0 })
     }
     /// Number of transactions of kinds unknown to this wallet build that were skipped while syncing
     /// (non-zero => the page should be reloaded to get an updated wallet).
@@ -97,6 +114,10 @@ impl WebWallet {
     pub fn reset_state(&mut self) {
         self.w.data = WalletData::default();
     }
+    /// The node says whether zero-knowledge payments are switched on (`zk` in `/api/scan`).
+    pub fn set_zk(&mut self, on: bool) {
+        self.w.set_zk(on);
+    }
     pub fn ingest_genesis(&mut self, json: &str) -> Result<(), JsValue> {
         let g: Genesis = serde_json::from_str(json).map_err(e)?;
         use veylon_crypto::keys::{addr_net, AddrNet};
@@ -123,8 +144,12 @@ impl WebWallet {
         struct Scan {
             to: u64,
             blocks: Vec<veylon_types::CompactBlock>,
+            zk: Option<bool>,
         }
         let s: Scan = serde_json::from_str(json).map_err(|x| e(x.to_string()))?;
+        if let Some(on) = s.zk {
+            self.w.set_zk(on);
+        }
         self.w.ingest_compact(s.to, &s.blocks).map_err(e)?;
         Ok(self.w.data.synced_height)
     }
@@ -143,8 +168,12 @@ impl WebWallet {
         struct Scan {
             to: u64,
             blocks: Vec<veylon_types::CompactBlock>,
+            zk: Option<bool>,
         }
         let s: Scan = serde_json::from_str(json).map_err(|x| e(x.to_string()))?;
+        if let Some(on) = s.zk {
+            self.w.set_zk(on);
+        }
         let set: std::collections::HashSet<u32> = hits.into_iter().collect();
         self.w.ingest_compact_hinted(s.to, &s.blocks, Some(&set)).map_err(e)?;
         Ok(self.w.data.synced_height)

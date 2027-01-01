@@ -77,6 +77,9 @@ def check_assets(d):
         else: ok(f"sha256 {p.name}")
     for n in listed:
         if not (d / n).exists(): bad(f"SHA256SUMS.txt lists {n} but the file is not in {d}")
+    apk = d / f"veylon-{V}-android.apk"
+    # The page prints the checksum a person compares their download against.
+    if apk.exists(): (ok if sha(apk) in dl else bad)("download.html shows the SHA-256 of this APK")
     covered = set()
     for jn in ("release.json", "updates.json", "android.json"):
         jp = d / jn

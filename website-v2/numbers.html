@@ -3,7 +3,7 @@
 <meta name="description" content="Measured numbers of the Veylon network, with the method and a script to repeat them.">
 <meta name="theme-color" content="#120A2E">
 <link rel="icon" type="image/png" href="./assets/favicon.png"><link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.46"><link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.47"><link rel="manifest" href="./manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon"></head><body>
 <main class="wrap">
 
@@ -27,10 +27,10 @@
     <p class="row"><button class="btn" id="run" type="button">Measure on this device</button> <button class="btn sec" id="copy" type="button" hidden>Copy result</button></p>
     <p class="mut small" id="state" role="status"></p>
     <div class="tscroll"><table id="mine" hidden>
-      <tr><th>Payment</th><th>Prove</th><th>Check</th><th>Proof size</th></tr>
+      <tr><th>Payment</th><th>Prove</th><th>Check</th><th>Proof size</th><th>Memory</th></tr>
     </table></div>
   </div>
-  <p class="mut small">The private payment of today hides amounts and parties from a casual reader, but it is not zero-knowledge yet and has no external audit.</p>
+  <p class="mut small">Zero-knowledge private payments (QIP-0043) start on mainnet with the miners’ vote; the <a href="./explorer.html">Explorer</a> shows whether they are on. Private payments have no external audit.</p>
 </section>
 
 <section id="repeat">
@@ -43,7 +43,7 @@
 </section>
 
 </main>
-<script src="./assets/site.js?v=3.0.46" data-root="./" data-net="mainnet"></script>
+<script src="./assets/site.js?v=3.0.47" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('numbers.html'); veyFooter();</script>
-<script src="./assets/numbers.js?v=3.0.46"></script>
+<script src="./assets/numbers.js?v=3.0.47"></script>
 </body></html>

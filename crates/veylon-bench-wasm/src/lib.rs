@@ -6,7 +6,7 @@ use veylon_crypto::hash::{hash, random32};
 use veylon_crypto::merkle::TREE_DEPTH;
 use veylon_crypto::note::{derive_rho, owner_tag, Note};
 use veylon_crypto::tree::CommitmentTree;
-use veylon_proof::{InputWitness, ShieldedProofSystem, StarkProofSystem, Statement, Witness};
+use veylon_proof::{InputWitness, ShieldedProofSystem, Stark16ProofSystem, StarkProofSystem, StarkZk16ProofSystem, StarkZkProofSystem, Statement, Witness, MAX_INPUTS};
 use wasm_bindgen::prelude::*;
 
 fn fixture(in_vals: &[u64], out_vals: &[u64]) -> (Statement, Witness) {
@@ -48,33 +48,44 @@ fn fixture(in_vals: &[u64], out_vals: &[u64]) -> (Statement, Witness) {
     (st, Witness { inputs, outputs })
 }
 
-/// One prepared transfer: `inputs` notes in (1 or 2), two notes out.
+/// One prepared transfer: 1 to 16 notes in, two notes out, with or without zero-knowledge.
 #[wasm_bindgen]
 pub struct ShieldedBench {
     st: Statement,
     w: Witness,
+    system: Box<dyn ShieldedProofSystem>,
 }
 
 #[wasm_bindgen]
 impl ShieldedBench {
+    /// The same choice of proof system the wallet makes: more than 4 inputs need the wide one.
     #[wasm_bindgen(constructor)]
-    pub fn new(inputs: u32) -> ShieldedBench {
-        let ins: &[u64] = if inputs >= 2 { &[700_000, 300_000] } else { &[1_000_000] };
-        let (st, w) = fixture(ins, &[600_000, 300_000]);
-        ShieldedBench { st, w }
+    pub fn new(inputs: u32, zk: bool) -> ShieldedBench {
+        let n = inputs.clamp(1, 16) as usize;
+        let each = 1_000_000 / n as u64;
+        let mut ins = vec![each; n];
+        ins[0] += 1_000_000 - each * n as u64;
+        let (st, w) = fixture(&ins, &[600_000, 300_000]);
+        let system: Box<dyn ShieldedProofSystem> = match (zk, n > MAX_INPUTS) {
+            (false, false) => Box::new(StarkProofSystem),
+            (false, true) => Box::new(Stark16ProofSystem),
+            (true, false) => Box::new(StarkZkProofSystem),
+            (true, true) => Box::new(StarkZk16ProofSystem),
+        };
+        ShieldedBench { st, w, system }
     }
 
     /// The proof bytes, or an empty list if proving failed.
     pub fn prove(&self) -> Vec<u8> {
-        StarkProofSystem.prove(&self.st, &self.w).unwrap_or_default()
+        self.system.prove(&self.st, &self.w).unwrap_or_default()
     }
 
     pub fn verify(&self, proof: &[u8]) -> bool {
-        StarkProofSystem.verify(&self.st, proof)
+        self.system.verify(&self.st, proof)
     }
 
-    pub fn system() -> String {
-        format!("{} (tree depth {TREE_DEPTH})", StarkProofSystem.id())
+    pub fn system(&self) -> String {
+        format!("{} (tree depth {TREE_DEPTH})", self.system.id())
     }
 }
 
@@ -83,9 +94,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proves_and_verifies_both_shapes() {
-        for inputs in [1, 2] {
-            let b = ShieldedBench::new(inputs);
+    fn proves_and_verifies_all_shapes() {
+        for (inputs, zk) in [(1, false), (2, false), (1, true), (2, true), (16, true)] {
+            let b = ShieldedBench::new(inputs, zk);
             let p = b.prove();
             assert!(p.len() > 10_000, "a real proof, got {} bytes", p.len());
             assert!(b.verify(&p));

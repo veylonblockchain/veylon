@@ -2239,6 +2239,13 @@ export class WebWallet {
         }
     }
     /**
+     * The node says whether zero-knowledge payments are switched on (`zk` in `/api/scan`).
+     * @param {boolean} on
+     */
+    set_zk(on) {
+        wasm.webwallet_set_zk(this.__wbg_ptr, on);
+    }
+    /**
      * One offline payment: `total` (base units) given to `payee` from `purse` so far. Returns the
      * packed cheque as hex, ready for QR or copy and paste.
      * @param {string} purse
@@ -3230,6 +3237,12 @@ function __wbg_get_imports() {
             const ret = arg0 === undefined;
             return ret;
         },
+        __wbg___wbindgen_number_get_934b640d0889af78: function(arg0, arg1) {
+            const obj = arg1;
+            const ret = typeof(obj) === 'number' ? obj : undefined;
+            getDataViewMemory0().setFloat64((arg0 >>> 0) + 8 * 1, isLikeNone(ret) ? 0 : ret, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, !isLikeNone(ret), true);
+        },
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
@@ -3282,6 +3295,10 @@ function __wbg_get_imports() {
             const ret = module.require;
             return ret;
         }, arguments); },
+        __wbg_static_accessor_DEVICE_MEMORY_41263358d9bf5686: function() {
+            const ret = globalThis.navigator.deviceMemory;
+            return ret;
+        },
         __wbg_static_accessor_GLOBAL_THIS_003ee833af9699fc: function() {
             const ret = typeof globalThis === 'undefined' ? undefined : globalThis;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);

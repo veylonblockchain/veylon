@@ -100,6 +100,7 @@ export const webwallet_release_stale_pending: (a: number, b: bigint) => bigint;
 export const webwallet_reset_state: (a: number) => void;
 export const webwallet_scan_hits: (a: number, b: number, c: number) => [number, number, number, number];
 export const webwallet_seed: (a: number) => [number, number];
+export const webwallet_set_zk: (a: number, b: number) => void;
 export const webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
 export const webwallet_sign_l2_tx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint) => [number, number, number, number];
 export const webwallet_swap_btc_claim: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number, number];

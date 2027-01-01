@@ -1,5 +1,5 @@
 /**
- * One prepared transfer: `inputs` notes in (1 or 2), two notes out.
+ * One prepared transfer: 1 to 16 notes in, two notes out, with or without zero-knowledge.
  */
 export class ShieldedBench {
     __destroy_into_raw() {
@@ -13,10 +13,12 @@ export class ShieldedBench {
         wasm.__wbg_shieldedbench_free(ptr, 0);
     }
     /**
+     * The same choice of proof system the wallet makes: more than 4 inputs need the wide one.
      * @param {number} inputs
+     * @param {boolean} zk
      */
-    constructor(inputs) {
-        const ret = wasm.shieldedbench_new(inputs);
+    constructor(inputs, zk) {
+        const ret = wasm.shieldedbench_new(inputs, zk);
         this.__wbg_ptr = ret;
         ShieldedBenchFinalization.register(this, this.__wbg_ptr, this);
         return this;
@@ -34,11 +36,11 @@ export class ShieldedBench {
     /**
      * @returns {string}
      */
-    static system() {
+    system() {
         let deferred1_0;
         let deferred1_1;
         try {
-            const ret = wasm.shieldedbench_system();
+            const ret = wasm.shieldedbench_system(this.__wbg_ptr);
             deferred1_0 = ret[0];
             deferred1_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);

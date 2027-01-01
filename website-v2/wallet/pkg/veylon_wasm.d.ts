@@ -266,6 +266,10 @@ export class WebWallet {
     scan_hits(json: string): Uint32Array;
     seed(): string;
     /**
+     * The node says whether zero-knowledge payments are switched on (`zk` in `/api/scan`).
+     */
+    set_zk(on: boolean): void;
+    /**
      * One offline payment: `total` (base units) given to `payee` from `purse` so far. Returns the
      * packed cheque as hex, ready for QR or copy and paste.
      */
@@ -539,6 +543,7 @@ export interface InitOutput {
     readonly webwallet_reset_state: (a: number) => void;
     readonly webwallet_scan_hits: (a: number, b: number, c: number) => [number, number, number, number];
     readonly webwallet_seed: (a: number) => [number, number];
+    readonly webwallet_set_zk: (a: number, b: number) => void;
     readonly webwallet_sign_cheque: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number, number];
     readonly webwallet_sign_l2_tx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: bigint) => [number, number, number, number];
     readonly webwallet_swap_btc_claim: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number, number];

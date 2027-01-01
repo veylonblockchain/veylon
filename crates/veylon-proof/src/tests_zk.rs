@@ -217,3 +217,193 @@ fn zk_adversarial_proof_inspection() {
     println!("ZK-REPORT masked: trace openings (1472 free randomizer rows/column, Cauchy full rank), composition segments (4 mask columns, alpha*Q), DEEP/FRI layers + remainder (mask column M0), Merkle leaves (32-byte salts), per-proof fresh OS randomness.");
     println!("ZK-REPORT NOT native in winterfell 0.13: no ZK option in Prover/verifier; masking is emulated inside the AIR. Formal HVZK proof is a sketch (docs/REAL-STARK-PLAN.md), not peer-reviewed; public inputs (n_in, n_out, fee, public_out, nullifiers, anchor, output cms) are public by design.");
 }
+
+/// The 16-input (QIP-0039) shape has its own zero-knowledge proof; measure it and attack it.
+#[test]
+fn zk16_wide_proof_metrics_and_forgeries() {
+    use crate::stark_zk16::{self as z16, StarkZk16ProofSystem};
+    let vals: Vec<u64> = (0..16).map(|i| 1_000 + i).collect();
+    let total: u64 = vals.iter().sum();
+    let (st, w, _) = fixture(&vals, &[total - 100, 90], 7, 3);
+    let t0 = Instant::now();
+    let p = StarkZk16ProofSystem.prove(&st, &w).unwrap();
+    let prove_ms = t0.elapsed().as_millis();
+    let t1 = Instant::now();
+    assert!(StarkZk16ProofSystem.verify(&st, &p));
+    let verify_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let (conj, ldr, udr) = z16::security_bits(&p).unwrap();
+    println!("ZK-METRIC veylon-stark-v3-zk-in16 16in/2out: prove_ms={prove_ms} verify_ms={verify_ms:.1} proof_bytes={} security_bits conjectured={conj} proven_ldr={ldr} proven_udr={udr}", p.len());
+    assert!(conj >= 127 && ldr >= 71);
+    // not interchangeable with the 4-input systems
+    assert!(!StarkZkProofSystem.verify(&st, &p));
+    // an unbalanced transfer is refused by the proof itself
+    let mut w2 = w.clone();
+    w2.outputs[0].value += 1;
+    let mut st2 = st.clone();
+    st2.output_cms[0] = w2.outputs[0].commitment();
+    let forged = z16::prove_unchecked(&st2, &w2);
+    assert!(forged.map(|p| !StarkZk16ProofSystem.verify(&st2, &p)).unwrap_or(true), "imbalanced wide proof accepted");
+    // the 16th input with a wrong key is refused
+    let mut w3 = w.clone();
+    w3.inputs[15].ask = random32();
+    let forged = z16::prove_unchecked(&st, &w3);
+    assert!(forged.map(|p| !StarkZk16ProofSystem.verify(&st, &p)).unwrap_or(true), "non-owner wide proof accepted");
+    let mut q = p.clone();
+    let mid = q.len() / 2;
+    q[mid] ^= 1;
+    assert!(!StarkZk16ProofSystem.verify(&st, &q));
+}
+
+/// Every attack the live (non-ZK) circuit is tested against, run against both ZK circuits, plus
+/// attacks on the boundary between the checked rows and the random (unchecked) padding rows.
+macro_rules! zk_attacks {
+    ($name:ident, $m:ident, $sys:ident, $flips:expr) => {
+        mod $name {
+            use crate::tests::fixture;
+            use crate::$m::*;
+            use crate::*;
+            use veylon_crypto::hash::random32;
+            use veylon_crypto::note::{derive_rho, Note};
+            use veylon_crypto::rescue::{self, felts, Felt};
+            use winterfell::math::FieldElement;
+
+            fn rejected(st: &Statement, r: Result<Vec<u8>, String>) -> bool {
+                match r {
+                    Err(_) => true,
+                    Ok(p) => !$sys.verify(st, &p),
+                }
+            }
+
+            #[test]
+            fn forged_note_path_anchor_keys_nullifier_rho_and_imbalance() {
+                let (st, w, tree) = fixture(&[100], &[90], 10, 0);
+                assert!(!rejected(&st, prove_unchecked(&st, &w)), "the honest proof must pass");
+                // a note that was never appended, against the real anchor and another leaf's path
+                let mut f = w.clone();
+                let fake = Note { value: 1_000_000, owner_tag: f.inputs[0].note.owner_tag, rho: random32(), r: random32() };
+                f.inputs[0].note = fake.clone();
+                let mut s = st.clone();
+                s.nullifiers = vec![fake.nullifier(&f.inputs[0].nk)];
+                f.outputs[0].rho = derive_rho(&s.nullifiers[0], 0);
+                f.outputs[0].value = 999_990;
+                s.output_cms = vec![f.outputs[0].commitment()];
+                assert!(rejected(&s, prove_unchecked(&s, &f)), "forged note");
+                // wrong sibling, wrong direction bit, wrong anchor
+                let mut f = w.clone();
+                f.inputs[0].path.siblings[5] = random32();
+                assert!(rejected(&st, prove_unchecked(&st, &f)), "wrong sibling");
+                let mut f = w.clone();
+                f.inputs[0].path.position ^= 1;
+                assert!(rejected(&st, prove_unchecked(&st, &f)), "wrong direction");
+                let mut s = st.clone();
+                let mut t2 = tree.clone();
+                t2.append(random32());
+                s.anchor = t2.root();
+                assert!(rejected(&s, prove_unchecked(&s, &w)), "wrong anchor");
+                // someone else's note
+                let mut f = w.clone();
+                f.inputs[0].ask = random32();
+                assert!(rejected(&st, prove_unchecked(&st, &f)), "wrong ask");
+                let mut f = w.clone();
+                f.inputs[0].nk = random32();
+                let mut s = st.clone();
+                s.nullifiers = vec![f.inputs[0].note.nullifier(&f.inputs[0].nk)];
+                f.outputs[0].rho = derive_rho(&s.nullifiers[0], 0);
+                s.output_cms = vec![f.outputs[0].commitment()];
+                assert!(rejected(&s, prove_unchecked(&s, &f)), "wrong nk");
+                // double spend with a fresh nullifier
+                let mut f = w.clone();
+                let mut s = st.clone();
+                s.nullifiers = vec![rescue::nullifier(&random32(), &random32())];
+                f.outputs[0].rho = derive_rho(&s.nullifiers[0], 0);
+                s.output_cms = vec![f.outputs[0].commitment()];
+                assert!(rejected(&s, prove_unchecked(&s, &f)), "forged nullifier");
+                // output rho not derived from the first nullifier
+                let mut f = w.clone();
+                let mut s = st.clone();
+                f.outputs[0].rho = random32();
+                s.output_cms = vec![f.outputs[0].commitment()];
+                assert!(rejected(&s, prove_unchecked(&s, &f)), "free output rho");
+                // one unit more out than in
+                let mut f = w.clone();
+                let mut s = st.clone();
+                f.outputs[0].value = 91;
+                s.output_cms = vec![f.outputs[0].commitment()];
+                assert!(rejected(&s, prove_unchecked(&s, &f)), "imbalance");
+            }
+
+            #[test]
+            fn field_wraparound_and_bad_public_inputs() {
+                // outputs p-1000 and 1090: balanced in the field, but not 64-bit
+                let (st, w, _) = fixture(&[100], &[50, 50], 10, 0);
+                let pi = PubInputs::from_statement(&st).unwrap();
+                let mut tw = trace_witness(&w, pi.nfs[0]);
+                tw.outs[0].value = -Felt::from(1000u64);
+                tw.outs[0].range_src = 7;
+                tw.outs[1].value = Felt::from(1090u64);
+                tw.outs[1].range_src = 1090;
+                let mut s = st.clone();
+                let o = |slot: &OutSlot, j: u32| {
+                    let rho = felts(&derive_rho(&st.nullifiers[0], j));
+                    let inner = rescue::inner_elems(slot.owner, rho, slot.r);
+                    let mut x = [slot.value, inner[0], inner[1], Felt::ZERO, Felt::new(rescue::DOMAIN_NOTE_CM), Felt::ZERO];
+                    rescue::permute(&mut x);
+                    rescue::digest_to_bytes(&[x[0], x[1]])
+                };
+                s.output_cms = vec![o(&tw.outs[0], 0), o(&tw.outs[1], 1)];
+                let pi = PubInputs::from_statement(&s).unwrap();
+                assert!(rejected(&s, prove_trace(pi, build_trace(&tw, 1, 2))), "wraparound");
+                let (st, _, _) = fixture(&[100, 5], &[95], 10, 0);
+                let mut s = st.clone();
+                s.anchor = [0xff; 32];
+                assert!(PubInputs::from_statement(&s).is_err());
+                let mut s = st.clone();
+                s.nullifiers[1] = s.nullifiers[0];
+                assert!(PubInputs::from_statement(&s).is_err());
+                let mut s = st.clone();
+                s.output_cms[0] = [0xff; 32];
+                assert!(PubInputs::from_statement(&s).is_err());
+            }
+
+            #[test]
+            fn checked_rows_are_enforced_to_both_ends_and_padding_is_free() {
+                let (st, w, _) = fixture(&[100], &[60, 30], 10, 0);
+                let pi = PubInputs::from_statement(&st).unwrap();
+                let tw = trace_witness(&w, pi.nfs[0]);
+                let tamper = |col: usize, row: usize| {
+                    let mut t = build_trace(&tw, pi.n_in, pi.n_out);
+                    let v = winterfell::Trace::main_segment(&t).get(col, row);
+                    t.set(col, row, v + Felt::ONE);
+                    rejected(&st, prove_trace(pi.clone(), t))
+                };
+                // state, balance (col 12) and a key register (col 14) at the first and last checked rows
+                for (col, row) in [(0, 17), (12, 17), (14, 17), (0, ACTIVE_END - 2), (12, ACTIVE_END - 1), (14, ACTIVE_END - 1), (12, ACTIVE_END)] {
+                    assert!(tamper(col, row), "cell ({col},{row}) is not enforced");
+                }
+                // the padding rows only hide the witness: changing them changes nothing
+                for (col, row) in [(0, 3), (12, 3), (0, ACTIVE_END + 5), (TRACE_WIDTH - 12, TRACE_LEN - 1)] {
+                    assert!(!tamper(col, row), "padding cell ({col},{row}) is constrained");
+                }
+            }
+
+            #[test]
+            fn random_bit_flips_are_refused() {
+                let (st, w, _) = fixture(&[100], &[90], 10, 0);
+                let p = $sys.prove(&st, &w).unwrap();
+                let n = if cfg!(debug_assertions) { 60 } else { $flips };
+                let mut seed = random32();
+                for i in 0..n {
+                    seed = veylon_crypto::hash::hash("fuzz", &[&seed]);
+                    let pos = (u64::from_le_bytes(seed[..8].try_into().unwrap()) as usize) % (p.len() * 8);
+                    let mut q = p.clone();
+                    q[pos / 8] ^= 1 << (pos % 8);
+                    assert!(!$sys.verify(&st, &q), "flip {i} at bit {pos} accepted");
+                }
+                assert!(!$sys.verify(&st, &p[..p.len() - 1]));
+                assert!(!$sys.verify(&st, &[]));
+            }
+        }
+    };
+}
+zk_attacks!(attacks_narrow, stark_zk, StarkZkProofSystem, 1500);
+zk_attacks!(attacks_wide, stark_zk16, StarkZk16ProofSystem, 800);

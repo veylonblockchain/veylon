@@ -994,6 +994,8 @@ mod prune_tests;
 #[cfg(test)]
 mod xchain_tests;
 #[cfg(test)]
+mod zk_tests;
+#[cfg(test)]
 mod handle_tests;
 #[cfg(test)]
 mod purse_tests;

@@ -820,11 +820,16 @@ fn scan_from(w: &mut Wallet, rpc: &str) -> Result<(), String> {
         to: u64,
         tip: u64,
         blocks: Vec<veylon_types::CompactBlock>,
+        /// absent on older nodes: keep what is already known
+        zk: Option<bool>,
     }
     loop {
         let from = w.data.synced_height + 1;
         match get_json::<Scan>(rpc, &format!("/api/scan?from={from}&limit=1000")) {
             Ok(s) => {
+                if let Some(on) = s.zk {
+                    w.set_zk(on);
+                }
                 w.ingest_compact(s.to, &s.blocks)?;
                 if s.to >= s.tip {
                     return Ok(());
