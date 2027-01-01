@@ -15,7 +15,7 @@ use veylon_types::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -851,7 +851,7 @@ impl PowNode {
             Some(veylon_chain::prune::StoreMode::Pruned { .. }) => "pruned",
             Some(veylon_chain::prune::StoreMode::Archive) | None => "archive",
         };
-        let chain_disk_bytes = dir_disk_bytes(&self.cfg.data_dir, 3);
+        let chain_disk_bytes = disk_bytes(&self.cfg.data_dir);
         let h = c.height();
         let estimated_light_bytes: u64 = 2 * 1024 * 1024;
         let base_pruned = h.saturating_mul(580).saturating_add(3 * 1024 * 1024);
@@ -921,6 +921,43 @@ impl PowNode {
         }
         out
     }
+}
+
+/// How often the folder of the node is measured again.
+const DISK_SIZE_EVERY: Duration = Duration::from_secs(600);
+
+/// Bytes on disk under the node's folder, for `status`. Listing tens of thousands of files takes
+/// half a minute on a cold disk and `status` runs under the node lock, so the walk has a thread of
+/// its own. The caller gets the last finished walk; only the first call waits for it, and briefly.
+fn disk_bytes(path: &Path) -> u64 {
+    static SIZES: Mutex<BTreeMap<PathBuf, (Arc<AtomicU64>, Instant)>> = Mutex::new(BTreeMap::new());
+    let (size, walk, first) = {
+        let mut sizes = SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        match sizes.get_mut(path) {
+            Some((size, at)) if at.elapsed() < DISK_SIZE_EVERY => (size.clone(), false, false),
+            Some((size, at)) => {
+                *at = Instant::now();
+                (size.clone(), true, false)
+            }
+            None => {
+                let size = Arc::new(AtomicU64::new(0));
+                sizes.insert(path.to_path_buf(), (size.clone(), Instant::now()));
+                (size, true, true)
+            }
+        }
+    };
+    if walk {
+        let (done, wait) = std::sync::mpsc::channel();
+        let (path, out) = (path.to_path_buf(), size.clone());
+        std::thread::spawn(move || {
+            out.store(dir_disk_bytes(&path, 3), Ordering::Relaxed);
+            let _ = done.send(());
+        });
+        if first {
+            let _ = wait.recv_timeout(Duration::from_millis(500));
+        }
+    }
+    size.load(Ordering::Relaxed)
 }
 
 fn dir_disk_bytes(path: &Path, depth: u8) -> u64 {
@@ -3787,6 +3824,18 @@ mod loading_tests {
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn the_folder_is_not_walked_on_every_status() {
+        let dir = std::env::temp_dir().join(format!("veylon-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("one"), [0u8; 100]).unwrap();
+        assert_eq!(disk_bytes(&dir), 100);
+        std::fs::write(dir.join("a").join("two"), [0u8; 50]).unwrap();
+        assert_eq!(disk_bytes(&dir), 100, "the last walk is answered, no new one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_held_node_lock_does_not_silence_the_status() {
