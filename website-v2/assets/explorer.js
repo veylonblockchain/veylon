@@ -253,6 +253,8 @@ async function renderTreasury() {
   const t = await veyApi('/api/treasury').catch(() => null);
   if (!t || !t.active) { box.hidden = true; return; }
   const c = t.card || {}, inn = t.domain_in + t.other_in + t.donated + t.forfeited, out = t.released + t.spent + t.fees_paid;
+  // Anyone may pay the address directly; the treasury counters do not include such payments.
+  const direct = t.balance - (inn - out);
   const recent = (c.recent || []).slice().reverse().slice(0, 5), props = (t.proposals || []).slice(0, 8);
   const canSpend = !!t.rules;
   const cell = (label, value, title) => '<div title="' + esc(title) + '"><b>' + value + '</b><span>' + esc(label) + '</span></div>';
@@ -266,8 +268,8 @@ async function renderTreasury() {
     cell('Spent by vote', esc(amt(t.spent, 3)), 'Sent out after all three circles said yes') + '</div>' +
     kv([
       ['Treasury address', '<span class="k">' + esc(t.address) + '</span>' + copy(t.address) + ' ' + link(t.address, 'Open')],
-      ['Other money in', 'Gifts ' + esc(amt(t.donated)) + ' \u00b7 former burns ' + esc(amt(t.other_in)) + ' \u00b7 lost vote deposits ' + esc(amt(t.forfeited))],
-      ['Check', 'In ' + esc(amt(inn)) + ' \u2212 out ' + esc(amt(out)) + ' = ' + esc(amt(inn - out)) + (inn - out === t.balance ? ' \u2713 matches the balance' : ' \u2717 the balance is ' + esc(amt(t.balance)))],
+      ['Other money in', 'Gifts ' + esc(amt(t.donated)) + ' \u00b7 former burns ' + esc(amt(t.other_in)) + ' \u00b7 lost vote deposits ' + esc(amt(t.forfeited)) + ' \u00b7 sent straight to the address ' + esc(amt(Math.max(0, direct)))],
+      ['Check', 'Counted by the treasury: in ' + esc(amt(inn)) + ' \u2212 out ' + esc(amt(out)) + ' = ' + esc(amt(inn - out)) + (direct >= 0 ? ' \u2713 all of it is in the balance of ' + esc(amt(t.balance)) + (direct > 0 ? '; the other ' + esc(amt(direct)) + ' was sent straight to this address by ordinary payments' : '') : ' \u2717 the balance is only ' + esc(amt(t.balance)))],
       ['Who can spend', canSpend ? 'No key. Only a vote where miners (' + t.rules.miner_pct + '%), nodes (' + t.rules.node_pct + '%) and coin holders (' + t.rules.holder_pct + '%) all say yes.' : 'No key. Voting on spending is not open on mainnet yet, so today nothing can leave the treasury.'],
       canSpend ? ['Node circle', num(t.nodes.counted) + ' counted of ' + num(t.nodes.registered) + ' registered'] : null,
       canSpend ? ['Card sale', !c.lane ? 'closed (no vote has opened it)' : c.frozen ? 'paused' : 'open in test mode \u00b7 limit ' + num((c.buyer_limit_cents || 0) / 100) + ' EUR per buyer a day \u00b7 ' + num(c.queued) + ' waiting'] : null,
