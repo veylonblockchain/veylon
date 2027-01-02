@@ -1,0 +1,71 @@
+# Builds the macOS binaries of one Veylon release (Apple Silicon and Intel) on GitHub's macOS runners.
+# macOS binaries cannot be linked on Windows or Linux (Apple SDK licence), so they are built here and the
+# raw programs are handed back as an artifact. The release is then assembled and signed OFFLINE by
+# packaging/release/assemble-release.py with the release key; the key is NEVER stored in CI.
+name: release-macos-binaries
+# Start it by pushing a branch named macos-build/<anything> that points at the commit to build.
+on:
+  push:
+    branches: ["macos-build/**"]
+jobs:
+  macos:
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: show the commit that is built
+        run: git rev-parse HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - name: build node, miner, wallet
+        run: |
+          . scripts/release-env.sh
+          cargo build --release --locked --target ${{ matrix.target }} -p veylon-node -p veylon-miner -p veylon-wallet
+      - name: build console
+        run: |
+          . scripts/release-env.sh
+          cd apps && cargo build --release --locked --target ${{ matrix.target }} --no-default-features --bin veylon-console
+      - name: gather
+        run: |
+          mkdir -p out/nodes/${{ matrix.target }}/release out/apps/${{ matrix.target }}/release
+          for p in veylon-node veylon-miner veylon-wallet; do cp target/${{ matrix.target }}/release/$p out/nodes/${{ matrix.target }}/release/; done
+          cp apps/target/${{ matrix.target }}/release/veylon-console out/apps/${{ matrix.target }}/release/
+          (cd out && find . -type f -exec shasum -a 256 {} \; > SHA256-${{ matrix.target }}.txt)
+      - name: fail when a program holds an account name or a local path
+        run: python3 scripts/check-no-local-paths.py out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.target }}
+          path: out
+          retention-days: 7
+  # The built programs are run on Apple's systems (GitHub's Mac machines, virtual machines on Mac
+  # hardware): they start, the node joins mainnet like any other node and reaches the tip.
+  mac-joins-mainnet:
+    needs: macos
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "macos-${{ matrix.target }}", path: out }
+      - name: what this machine is
+        run: |
+          sw_vers
+          uname -m
+      - name: the programs start
+        run: |
+          chmod +x out/nodes/${{ matrix.target }}/release/* out/apps/${{ matrix.target }}/release/*
+          for p in veylon-node veylon-miner veylon-wallet; do out/nodes/${{ matrix.target }}/release/$p --version; done
+      - name: join mainnet, reach the tip, compare a block hash
+        run: python3 scripts/ci-mainnet-join.py "$PWD/out/nodes/${{ matrix.target }}/release/veylon-node" https://veylon-gcp.fthelper.app
