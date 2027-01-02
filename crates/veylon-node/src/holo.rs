@@ -211,23 +211,29 @@ impl HoloStore {
     }
 
     pub fn load(cfg: HoloConfig, me: String, data_dir: &Path, chain_id: String) -> Arc<HoloStore> {
+        let st = Self::open(cfg, me, data_dir, chain_id);
+        st.read_held();
+        st
+    }
+
+    /// The store before the records on disk are read (`read_held`).
+    fn open(cfg: HoloConfig, me: String, data_dir: &Path, chain_id: String) -> Arc<HoloStore> {
         let dir = data_dir.join("holo");
         let _ = std::fs::create_dir_all(&dir);
-        let mut held = BTreeMap::new();
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                if let Ok(s) = std::fs::read(e.path().join("meta.json")) {
-                    if let Ok(h) = serde_json::from_slice::<Held>(&s) {
-                        if h.manifest.verify().is_ok() {
-                            let mut h = h;
-                            reconcile(&e.path(), &mut h);
-                            held.insert(h.epoch, h);
-                        }
-                    }
-                }
+        Arc::new(HoloStore { cfg, me, dir, chain_id, held: Mutex::default(), stats: Stats::default(), checks: Mutex::default(), auto: Mutex::default() })
+    }
+
+    /// Read the records of the stored epochs. With thousands of them this takes minutes on a slow disk.
+    fn read_held(&self) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
+        for e in rd.flatten() {
+            let Ok(s) = std::fs::read(e.path().join("meta.json")) else { continue };
+            let Ok(mut h) = serde_json::from_slice::<Held>(&s) else { continue };
+            if h.manifest.verify().is_ok() {
+                reconcile(&e.path(), &mut h);
+                self.held.lock().unwrap().entry(h.epoch).or_insert(h);
             }
         }
-        Arc::new(HoloStore { cfg, me, dir, chain_id, held: Mutex::new(held), stats: Stats::default(), checks: Mutex::default(), auto: Mutex::default() })
     }
 
     /// Encode one epoch and persist ONLY the shards assigned to this member.
@@ -366,19 +372,24 @@ pub(crate) fn own_shards(root: &[u8; 32], me: &str, k: usize, count: usize) -> V
 
 /// background: archive every confirmed, not-yet-archived epoch
 pub fn start(node: Shared, cfg: HoloConfig, me: String, data_dir: &Path, chain_id: String) {
-    let st = HoloStore::load(cfg, me, data_dir, chain_id);
+    let st = HoloStore::open(cfg, me, data_dir, chain_id);
     let _ = HOLO.set(st.clone());
-    if !st.cfg.enabled {
-        return;
-    }
-    if st.cfg.maintain {
-        let m = st.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(m.cfg.maintain_secs.max(1)));
-            m.maintain_step();
-        });
-    }
     std::thread::spawn(move || {
+        // the node starts serving at once; nothing is archived or repaired before the records are read
+        let t = Instant::now();
+        st.read_held();
+        let n = st.held.lock().unwrap().len();
+        log(&st.me, &format!("holo: {n} stored epochs read in {:.1?}", t.elapsed()));
+        if !st.cfg.enabled {
+            return;
+        }
+        if st.cfg.maintain {
+            let m = st.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(m.cfg.maintain_secs.max(1)));
+                m.maintain_step();
+            });
+        }
         let mut cursor = 0u64;
         loop {
         std::thread::sleep(Duration::from_millis(1000));

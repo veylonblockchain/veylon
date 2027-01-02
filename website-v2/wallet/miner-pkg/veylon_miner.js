@@ -132,13 +132,29 @@ export class LightMiner {
         return ret[0];
     }
     /**
-     * @param {string} state
+     * The query of the next `/api/mining/state` request (without the `?`).
+     * @returns {string}
+     */
+    state_query() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.lightminer_state_query(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {Uint8Array | number[]} reply
      * @returns {boolean}
      */
-    set_state(state) {
-        const ptr0 = passStringToWasm0(state, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    take_state(reply) {
+        const ptr0 = passArray8ToWasm0(reply, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.lightminer_set_state(this.__wbg_ptr, ptr0, len0);
+        const ret = wasm.lightminer_take_state(this.__wbg_ptr, ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -233,6 +249,13 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function passArray8ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 1, 1) >>> 0;
+    getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {

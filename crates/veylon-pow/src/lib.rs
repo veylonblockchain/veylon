@@ -11,6 +11,7 @@
 //! half the blocks are CPU blocks and half GPU blocks whatever the hashrate mix: GPUs cannot
 //! crowd CPUs out (same idea as DigiByte/Myriad multi-algo).
 pub mod ram;
+pub mod view;
 use argon2::{Algorithm, Argon2, Params, Version};
 use serde::{Deserialize, Serialize};
 

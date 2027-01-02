@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use veylon_types::pooljob::verify_pool_job;
 use veylon_types::{PowBlock, Tx};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use veylon_pow::view::{self, ViewSync};
 
 #[derive(Parser)]
 #[command(name = "veylon-miner", version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("VEYLON_GIT_HASH"), ")"), about = "Veylon Miner (QV-RAM): solo to your node, or pool mining with --pool")]
@@ -127,6 +129,51 @@ fn get_within(host: &str, path: &str, timeout: Duration) -> Result<Value, String
         return Err(format!("{} (HTTP {st}, {})", v["error"].as_str().unwrap_or("no reason given"), path.split('?').next().unwrap_or(path)));
     }
     Ok(v)
+}
+
+/// The state view kept between two runs, next to the config file: a restart downloads only what is new.
+fn load_view(file: &Path) -> ViewSync {
+    let bytes = std::fs::read(file).unwrap_or_default();
+    // a file cut short is still the start of the list, and the id of the view is checked either way
+    ViewSync::with(bytes.chunks_exact(32).map(|c| c.try_into().unwrap()).collect())
+}
+
+/// Bring the held view up to the one the node works with: only the entries added since are downloaded.
+/// What already arrived is kept when a request fails, so a slow or cut download continues where it stopped.
+fn sync_state(host: &str, held: &mut ViewSync, file: &Path) -> Result<(String, Arc<Vec<[u8; 32]>>), String> {
+    let started = Instant::now();
+    let had = held.len();
+    loop {
+        let (st, body) = veylon_net::request(host, "GET", &format!("/api/mining/state?{}", held.query()), None, Duration::from_secs(60))?;
+        if st != 200 {
+            let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+            return Err(format!("{} (HTTP {st}, /api/mining/state)", v["error"].as_str().unwrap_or("no reason given")));
+        }
+        let done = match view::decode(&body) {
+            Some(part) => {
+                let (id, total) = (part.id, part.total);
+                let list = held.part(part)?;
+                if list.is_none() {
+                    log(&format!("downloading the chain state the miner needs: {:.1} of {:.1} MB", held.len() as f64 * 32e-6, total as f64 * 32e-6));
+                }
+                list.map(|l| (id, l))
+            }
+            // a node that does not send parts: the whole list as JSON
+            None => {
+                let v: Value = serde_json::from_slice(&body).map_err(|e| format!("/api/mining/state: {e}"))?;
+                let id = hex32(v["state_id"].as_str().unwrap_or(""))?;
+                let list = v["state"].as_array().ok_or("bad state")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<Vec<_>, _>>()?;
+                Some((id, held.whole(&id, list)?))
+            }
+        };
+        if let Some((id, list)) = done {
+            if list.len() > had + view::CHUNK {
+                log(&format!("chain state ready: {:.1} MB in {:.1?}", list.len() as f64 * 32e-6, started.elapsed()));
+            }
+            let _ = std::fs::write(file, list.concat());
+            return Ok((hex::encode(id), Arc::new(list)));
+        }
+    }
 }
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8545";
@@ -252,14 +299,15 @@ fn main() {
             std::process::exit(0);
         });
     }
-    let r = if cfg.pool.is_empty() { run(cfg) } else { run_pool(cfg) };
+    let held = Path::new(&cli.config).with_extension("state");
+    let r = if cfg.pool.is_empty() { run(cfg, &held) } else { run_pool(cfg, &held) };
     if let Err(e) = r {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
 }
 
-fn run(cfg: Config) -> Result<(), String> {
+fn run(cfg: Config, view_file: &Path) -> Result<(), String> {
     let (host, _) = split(&cfg.url)?;
     if cfg.address.is_empty() {
         return Err("no payout address: set \"address\" in veylon-miner.json or pass --address vey1...".into());
@@ -281,6 +329,7 @@ fn run(cfg: Config) -> Result<(), String> {
     let mut source: Option<Arc<Source>> = None;
     let mut state_id = String::new();
     let mut state: Arc<Vec<[u8; 32]>> = Arc::new(vec![]);
+    let mut held = load_view(view_file);
     let mut last_print = Instant::now();
     let mut last_h = 0u64;
     let mut last_tip = String::new();
@@ -306,14 +355,20 @@ fn run(cfg: Config) -> Result<(), String> {
                 }
                 let sid = t["state_id"].as_str().unwrap_or("").to_string();
                 if sid != state_id {
-                    let v = get(&host, "/api/mining/state")?;
-                    if v["state_id"].as_str() == Some(&sid) {
-                        state = Arc::new(v["state"].as_array().ok_or("bad state")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?);
-                        state_id = sid;
-                    } else {
-                        std::thread::sleep(Duration::from_millis(300));
-                        continue; // tip moved between the two calls: retry
+                    // the job was made before the download: ask for a fresh one afterwards
+                    match sync_state(&host, &mut held, view_file) {
+                        Ok((id, list)) => {
+                            (state_id, state) = (id, list);
+                            if state_id != sid {
+                                std::thread::sleep(Duration::from_millis(300));
+                            }
+                        }
+                        Err(e) => {
+                            log(&format!("no chain state yet: {e} (retrying)"));
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
                     }
+                    continue;
                 }
                 let tip = t["block"]["header"]["parent"].to_string();
                 let height = t["height"].as_u64().unwrap_or(0);
@@ -513,6 +568,8 @@ struct PoolJob {
     pre: [u8; 32],
     share_diff: u64,
     height: u64,
+    /// the block this job builds on, as the node wrote it
+    parent: Option<String>,
     input: Arc<RamInput>,
     params: RamParams,
 }
@@ -521,7 +578,7 @@ fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-fn run_pool(cfg: Config) -> Result<(), String> {
+fn run_pool(cfg: Config, view_file: &Path) -> Result<(), String> {
     if cfg.address.is_empty() {
         return Err("no payout address: pass --address vey1...".into());
     }
@@ -561,6 +618,8 @@ fn run_pool(cfg: Config) -> Result<(), String> {
     let mut source: Option<Arc<Source>> = None;
     let mut state_id = String::new();
     let mut state: Arc<Vec<[u8; 32]>> = Arc::new(vec![]);
+    let mut held = load_view(view_file);
+    let mut ask_again = false;
     let mut last_print = Instant::now();
     let mut last_log = Instant::now();
     let mut last_h = 0u64;
@@ -626,12 +685,11 @@ fn run_pool(cfg: Config) -> Result<(), String> {
             }
             let sid = t["state_id"].as_str().unwrap_or("").to_string();
             if sid != state_id {
-                let v = get(&host, "/api/mining/state")?;
-                if v["state_id"].as_str() != Some(&sid) {
-                    return Ok(()); // the tip moved between the two calls: ask again
-                }
-                state = Arc::new(v["state"].as_array().ok_or("bad state")?.iter().map(|x| hex32(x.as_str().unwrap_or(""))).collect::<Result<_, _>>()?);
-                state_id = sid;
+                let (id, list) = sync_state(&host, &mut held, view_file)?;
+                // this job was made before the download and may be old by now: ask for a fresh one at once
+                ask_again = id == sid;
+                (state_id, state) = (id, list);
+                return Ok(());
             }
             let height = t["height"].as_u64().unwrap_or(0);
             if height != last_height {
@@ -646,6 +704,7 @@ fn run_pool(cfg: Config) -> Result<(), String> {
                 pre: hex32(t["header_pre_hex"].as_str().unwrap_or(""))?,
                 share_diff: t["share_difficulty"].as_u64().unwrap_or(u64::MAX),
                 height,
+                parent: t["parent"].as_str().map(str::to_string),
                 input: Arc::new(RamInput { src: source.clone().unwrap(), state: state.clone() }),
                 params: rp,
             };
@@ -664,6 +723,9 @@ fn run_pool(cfg: Config) -> Result<(), String> {
                 }
             }
         }
+        if std::mem::take(&mut ask_again) {
+            continue;
+        }
         let el = last_print.elapsed().as_secs_f64();
         if el >= 5.0 {
             let h = hashes.load(Ordering::Relaxed);
@@ -675,7 +737,26 @@ fn run_pool(cfg: Config) -> Result<(), String> {
             last_log = Instant::now();
             log(&format!("speed {rate:.1} H/s   shares accepted {}  rejected {}   blocks {}", P_ACC.load(Ordering::Relaxed), P_REJ.load(Ordering::Relaxed), P_BLK.load(Ordering::Relaxed)));
         }
-        std::thread::sleep(Duration::from_secs(3));
+        let parent = job.read().unwrap().as_ref().and_then(|j| j.parent.clone());
+        wait_for_tip(&host, parent.as_deref());
+    }
+}
+
+/// Wait until it is worth asking for a new pool job: at once when the chain tip of the pool's node
+/// moves (work on the old tip is refused as stale), otherwise after `JOB_REFRESH` for new
+/// transactions and weights. Without a job, or with a node that does not say its tip, wait 3 s.
+fn wait_for_tip(host: &str, parent: Option<&str>) {
+    const LOOK: Duration = Duration::from_millis(700);
+    const JOB_REFRESH: Duration = Duration::from_secs(12);
+    let Some(parent) = parent else { return std::thread::sleep(Duration::from_secs(3)) };
+    let since = Instant::now();
+    while since.elapsed() < JOB_REFRESH {
+        std::thread::sleep(LOOK);
+        match get_within(host, "/p2p/pow/status", Duration::from_secs(5)).ok().and_then(|v| v["tip"].as_str().map(str::to_string)) {
+            Some(tip) if tip == parent => {}
+            Some(_) => return,
+            None => return std::thread::sleep(Duration::from_secs(3).saturating_sub(since.elapsed())),
+        }
     }
 }
 

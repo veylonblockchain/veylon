@@ -26,7 +26,7 @@ async function loop() {
       }
       if (miner.need_state()) {
         const id = miner.wanted_state();
-        if (asked !== id) { asked = id; postMessage({t: 'need-state'}); }
+        if (asked !== id) { asked = id; postMessage({t: 'need-state', q: miner.state_query()}); }
         await sleep(150);
         continue;
       }
@@ -56,7 +56,9 @@ onmessage = async ({data: d}) => {
       try { postMessage({t: 'pool-ok', pct: miner.set_pool_job(d.text, d.address, d.worker, d.key, d.chain)}); }
       catch (e) { asked = ''; postMessage({t: 'refused', msg: String(e && e.message || e)}); }
     }
-    else if (d.t === 'state') { if (!miner.set_state(d.text)) asked = ''; }
+    // one part of the state at a time: false means ask for the next one
+    else if (d.t === 'state') { if (!miner.take_state(new Uint8Array(d.bytes))) asked = ''; }
+    else if (d.t === 'state-failed') setTimeout(() => { asked = ''; }, 3000);
     else if (d.t === 'duty') duty = d.v;
     else if (d.t === 'run') { duty = d.v; miner.drop_job(); asked = ''; running = true; loop(); }
     else if (d.t === 'pause') running = false;

@@ -106,6 +106,22 @@ async function poolText(path, opt) {
   }
   return text;
 }
+// The chain state the miner hashes over, one part at a time: only what was added since the last time
+// is downloaded. All threads ask for the same part, so it is fetched once.
+const parts = new Map();
+function statePart(q) {
+  if (!parts.has(q)) {
+    const got = (async () => {
+      const base = run ? run.url : await veyEndpoint();
+      const r = await fetch(base + '/api/mining/state?' + q, {signal: AbortSignal.timeout(120000), cache: 'no-store'});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    })();
+    parts.set(q, got);
+    got.finally(() => setTimeout(() => parts.delete(q), 2000)).catch(() => {});
+  }
+  return parts.get(q);
+}
 const waiting = m => /approve your address|not a member/i.test(m);
 function askOwner(yes) {
   const byHand = yes && !(run && run.pool);   // a private pool receives the request itself
@@ -195,7 +211,10 @@ function onWorker({data: d}, from) {
   else if (phase !== 'running' && (d.t === 'preparing' || d.t === 'prepared')) { if (d.ms) S.prepareMs = d.ms; }
   else if (d.t === 'preparing') say(`Preparing ${d.mib} MB of work memory (once every few hours)\u2026`);
   else if (d.t === 'prepared') { S.prepareMs = d.ms; S.win = []; say('Mining.'); }
-  else if (d.t === 'need-state') (run ? poolText : getText)('/api/mining/state').then(text => from.postMessage({t: 'state', text}), () => { lastTip = ''; });
+  else if (d.t === 'need-state') {
+    if (d.q.startsWith('after=0&') && phase === 'running') say('Getting the chain data the miner needs\u2026');
+    statePart(d.q).then(bytes => from.postMessage({t: 'state', bytes}), () => { lastTip = ''; from.postMessage({t: 'state-failed'}); });
+  }
   else if (d.t === 'work') { S.hashes += d.n; S.win.push([performance.now(), d.n]); if (phase === 'running' && !/^(Mining|Block|Your share)/.test($('msg').textContent)) say('Mining.'); }
   else if (d.t === 'pool-ok') { pct = d.pct; refusals = 0; }
   else if (d.t === 'refused' && phase === 'running') {

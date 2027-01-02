@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use veylon_crypto::keys::{addr_net_for_chain, set_addr_net, Address};
 use veylon_pow::ram::{hash, Cache, RamInput, RamParams, Source};
+use veylon_pow::view::{self, ViewSync};
 use veylon_types::pooljob::verify_pool_job;
 use veylon_types::{tx_root, PowBlock, PowHeader};
 use wasm_bindgen::prelude::*;
@@ -36,6 +37,8 @@ struct Core {
     cache: Option<(H256, Arc<Source>)>,
     state: Arc<Vec<H256>>,
     state_id: String,
+    /// what already arrived of the state view, so only new entries are downloaded
+    held: ViewSync,
     job: Option<Job>,
     nonce: u64,
     hashes: u64,
@@ -122,21 +125,26 @@ impl Core {
         Ok(())
     }
 
-    /// Take a `/api/mining/state` reply. Returns false if it is for another view (tip moved).
-    fn set_state(&mut self, state: &str) -> Result<bool, String> {
-        let v: serde_json::Value = serde_json::from_str(state).map_err(|_| "unreadable state from node")?;
-        let id = v["state_id"].as_str().unwrap_or("");
-        if self.job.as_ref().is_none_or(|j| j.state_id != id) {
-            return Ok(false);
-        }
-        let list = v["state"].as_array().ok_or("unreadable state from node")?;
-        let mut out = Vec::with_capacity(list.len());
-        for x in list {
-            out.push(h32(x.as_str().unwrap_or(""))?);
-        }
-        self.state = Arc::new(out);
-        self.state_id = id.to_string();
-        Ok(true)
+    /// Take a `/api/mining/state` reply: a binary part, or the whole list as JSON from a node without parts.
+    /// Returns false when the state has to be asked (again): more parts to come, or the tip moved.
+    fn take_state(&mut self, reply: &[u8]) -> Result<bool, String> {
+        let done = match view::decode(reply) {
+            Some(part) => {
+                let id = part.id;
+                self.held.part(part)?.map(|list| (id, list))
+            }
+            None => {
+                let v: serde_json::Value = serde_json::from_slice(reply).map_err(|_| "unreadable state from node")?;
+                let id = h32(v["state_id"].as_str().unwrap_or(""))?;
+                let list = v["state"].as_array().ok_or("unreadable state from node")?;
+                let list = list.iter().map(|x| h32(x.as_str().unwrap_or(""))).collect::<Result<Vec<_>, _>>()?;
+                Some((id, self.held.whole(&id, list)?))
+            }
+        };
+        let Some((id, list)) = done else { return Ok(false) };
+        self.state = Arc::new(list);
+        self.state_id = hex::encode(id);
+        Ok(!self.need_state())
     }
 
     /// Try `count` nonces. Returns the submit body when one meets the difficulty
@@ -228,8 +236,12 @@ impl LightMiner {
     pub fn build_cache(&mut self) -> Result<(), JsValue> {
         self.0.build_cache().map_err(|e| JsValue::from_str(&e))
     }
-    pub fn set_state(&mut self, state: &str) -> Result<bool, JsValue> {
-        self.0.set_state(state).map_err(|e| JsValue::from_str(&e))
+    /// The query of the next `/api/mining/state` request (without the `?`).
+    pub fn state_query(&self) -> String {
+        self.0.held.query()
+    }
+    pub fn take_state(&mut self, reply: &[u8]) -> Result<bool, JsValue> {
+        self.0.take_state(reply).map_err(|e| JsValue::from_str(&e))
     }
     pub fn mine(&mut self, count: u32) -> Result<Option<String>, JsValue> {
         self.0.mine(count).map_err(|e| JsValue::from_str(&e))
@@ -255,7 +267,17 @@ mod tests {
             nonce: 0,
         };
         let p = RamParams { cache_mib: 1, dataset_mib: 4, accesses: 64, ..RamParams::devnet() };
-        serde_json::json!({"block": PowBlock { header, txs: vec![] }, "pow": {"ram": p}, "ram_seed": hex::encode([7u8; 32]), "state_id": "s1"}).to_string()
+        serde_json::json!({"block": PowBlock { header, txs: vec![] }, "pow": {"ram": p}, "ram_seed": hex::encode([7u8; 32]), "state_id": view_of(9)}).to_string()
+    }
+
+    /// The id of the state view with one commitment `[x; 32]`.
+    fn view_of(x: u8) -> String {
+        hex::encode(view::state_id(&[[x; 32]]))
+    }
+
+    /// The JSON reply of a node that sends the whole view with one commitment `[x; 32]`.
+    fn whole(x: u8) -> Vec<u8> {
+        serde_json::json!({"state_id": view_of(x), "state": [hex::encode([x; 32])]}).to_string().into_bytes()
     }
 
     #[test]
@@ -265,8 +287,15 @@ mod tests {
         assert!(c.need_cache() && c.need_state());
         assert!(c.mine(1).is_err(), "no hashing before the cache and state are ready");
         c.build_cache().unwrap();
-        assert!(!c.set_state(r#"{"state_id":"old","state":[]}"#).unwrap(), "state of another view is refused");
-        assert!(c.set_state(&format!(r#"{{"state_id":"s1","state":["{}"]}}"#, hex::encode([9u8; 32]))).unwrap());
+        assert!(!c.take_state(&whole(8)).unwrap(), "state of another view: ask again");
+        assert!(c.need_state() && c.mine(1).is_err());
+        let lie = serde_json::json!({"state_id": view_of(9), "state": [hex::encode([8u8; 32])]}).to_string();
+        assert!(c.take_state(lie.as_bytes()).is_err(), "entries that do not match the id are refused");
+        // in parts: the view is usable only when all of it is here
+        let both = [[9u8; 32]];
+        assert_eq!(c.held.query(), "after=1&limit=32768&bin=1");
+        c.held = ViewSync::default();
+        assert!(c.take_state(&view::encode(&view::state_id(&both), 1, 0, &both)).unwrap());
         let body = (0..200).find_map(|_| c.mine(16).unwrap()).expect("a nonce at difficulty 16");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let b: PowBlock = serde_json::from_value(v["block"].clone()).unwrap();
@@ -287,13 +316,14 @@ mod tests {
         let p = RamParams { cache_mib, dataset_mib: cache_mib * 4, accesses: 64, ..RamParams::devnet() };
         serde_json::json!({"header": header, "header_pre_hex": hex::encode(header.pre_hash()), "height": 5,
             "tx_hashes": [hex::encode(cb.hash())], "coinbase": cb, "payouts": pay.iter().map(|(a, x)| serde_json::json!({"address": a, "amount": x})).collect::<Vec<_>>(),
-            "job_id": "j1", "share_difficulty": share, "ram": p, "ram_seed": hex::encode([7u8; 32]), "state_id": "s1"})
+            "job_id": "j1", "share_difficulty": share, "ram": p, "ram_seed": hex::encode([7u8; 32]), "state_id": view_of(9)})
         .to_string()
     }
 
     fn address() -> String {
         let a = veylon_wallet_core::Wallet::generate().address().unwrap();
-        let parsed = Address::decode_for(&a, AddrNet::Testnet).or_else(|_| Address::decode_for(&a, AddrNet::Mainnet)).unwrap();
+        // the wallet writes the address for whatever network another test set last (or none yet)
+        let parsed = [AddrNet::Testnet, AddrNet::Mainnet, AddrNet::Legacy].into_iter().find_map(|n| Address::decode_for(&a, n).ok()).unwrap();
         parsed.encode_for(AddrNet::Testnet)
     }
 
@@ -304,7 +334,7 @@ mod tests {
         let pct = c.set_pool_job(&pool_job(&me, &other, "veylon-devnet", 4, 1), &me, "phone", "friends-only-key-0123456789", "veylon-devnet").unwrap();
         assert!((pct - 30.0).abs() < 1e-9, "{pct}");
         c.build_cache().unwrap();
-        assert!(c.set_state(&format!(r#"{{"state_id":"s1","state":["{}"]}}"#, hex::encode([9u8; 32]))).unwrap());
+        assert!(c.take_state(&whole(9)).unwrap());
         let mut nonces = vec![];
         for _ in 0..3 {
             let body = (0..200).find_map(|_| c.mine(16).unwrap()).expect("a share at difficulty 4");

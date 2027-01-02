@@ -1201,13 +1201,25 @@ fn miner_thread(idx: u64, algo: Algo, node: Shared, net: Arc<Net>, stats: Arc<Mi
 }
 
 /// Short id of a QV-RAM state view (lets external miners cache it).
-pub fn state_id(state: &[[u8; 32]]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(b"qv-ram-state-view");
-    for c in state {
-        h.update(c);
+pub use veylon_pow::view::state_id;
+
+/// `/api/mining/state`. Without `after` it is the whole view, as always. With `after=N` only the entries
+/// from N on (the view only grows, so a miner that holds the first N needs no more); `limit` caps one
+/// answer; `bin=1` sends the raw entries instead of hex in JSON, which is less than half the bytes.
+fn state_reply(state: &[[u8; 32]], after: Option<&str>, limit: Option<&str>, bin: bool) -> Response {
+    let id = state_id(state);
+    let hex_of = |part: &[[u8; 32]]| part.iter().map(|c| to_hex(c)).collect::<Vec<_>>();
+    let Some(after) = after else {
+        return Response::json(&json!({"state_id": to_hex(&id), "state": hex_of(state)}));
+    };
+    let Ok(after) = after.parse::<usize>() else { return Response::error(400, "after must be a number") };
+    let limit = limit.and_then(|l| l.parse().ok()).unwrap_or(usize::MAX);
+    let r = veylon_pow::view::range(state.len(), after, limit);
+    if bin {
+        Response::bytes(200, "application/octet-stream", veylon_pow::view::encode(&id, state.len(), r.start, &state[r]))
+    } else {
+        Response::json(&json!({"state_id": to_hex(&id), "len": state.len(), "after": r.start, "state": hex_of(&state[r])}))
     }
-    *h.finalize().as_bytes()
 }
 
 /// QV-RAM fast-mode dataset shared by all miner threads (one per epoch seed; 2 GiB on mainnet).
@@ -3126,11 +3138,16 @@ pub(crate) fn api(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>, req: &
             }
         }
         ("GET", ["mining", "state"]) => {
-            let n = node.lock().unwrap();
-            let tip = n.chain.tip();
-            let h = n.chain.height() + 1;
-            match n.chain.ram_job(&tip, h) {
-                Ok(Some(j)) => Response::json(&json!({"state_id": to_hex(&state_id(&j.state)), "state": j.state.iter().map(|c| to_hex(c)).collect::<Vec<_>>()})),
+            // the node is free again before the answer is written: writing millions of bytes of it under
+            // the lock held up every other request
+            let job = {
+                let n = node.lock().unwrap();
+                let tip = n.chain.tip();
+                let h = n.chain.height() + 1;
+                n.chain.ram_job(&tip, h)
+            };
+            match job {
+                Ok(Some(j)) => state_reply(&j.state, req.q("after"), req.q("limit"), req.q("bin") == Some("1")),
                 Ok(None) => Response::error(400, "not a QV-RAM chain"),
                 Err(e) => Response::error(400, &e),
             }
@@ -4711,5 +4728,34 @@ mod queue_tests {
         assert!(Queue::collect(&n.chain, &n.mempool, None, None).1.iter().all(|k| *k));
         println!("queue: filled {MEMPOOL_MAX} in {fill:?}, refusal when full {refused:?}, block with prune {block:?}, left {}", n.mempool.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod state_reply_tests {
+    use super::*;
+
+    fn body(r: Response) -> Value {
+        serde_json::from_slice(&r.body).unwrap()
+    }
+
+    #[test]
+    fn old_miners_get_the_whole_list_and_new_ones_only_what_they_lack() {
+        let state: Vec<[u8; 32]> = (0..10u8).map(|i| [i; 32]).collect();
+        let id = to_hex(&state_id(&state));
+        // a miner that does not ask for parts: the same answer as before
+        let v = body(state_reply(&state, None, None, false));
+        assert_eq!((v["state_id"].as_str(), v["state"].as_array().unwrap().len()), (Some(id.as_str()), 10));
+        assert!(v.get("after").is_none());
+        let v = body(state_reply(&state, Some("7"), None, false));
+        assert_eq!((v["len"].as_u64(), v["after"].as_u64(), v["state"].as_array().unwrap().len()), (Some(10), Some(7), 3));
+        let r = state_reply(&state, Some("2"), Some("3"), true);
+        assert_eq!((r.content_type.as_str(), r.body.len()), ("application/octet-stream", 44 + 3 * 32));
+        let p = veylon_pow::view::decode(&r.body).unwrap();
+        assert_eq!((p.total, p.after, p.entries.as_slice()), (10, 2, &state[2..5]));
+        // past the end (a miner ahead of this node), and nonsense
+        let v = body(state_reply(&state, Some("999"), Some("0"), false));
+        assert_eq!((v["after"].as_u64(), v["state"].as_array().unwrap().len()), (Some(10), 0));
+        assert_eq!(state_reply(&state, Some("-1"), None, false).status, 400);
     }
 }
