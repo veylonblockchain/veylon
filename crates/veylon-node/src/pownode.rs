@@ -1472,9 +1472,15 @@ fn books_sync(node: &Shared, net: &Arc<Net>, pool: Option<[u8; 6]>) {
         (b.base_height, b.since, pool_net, q)
     };
     let with = |path: &str| if q.is_empty() { path.to_string() } else { format!("{path}{}{q}", if path.contains('?') { '&' } else { '?' }) };
+    // A node older than private pools ignores `pool=` and answers with the public pool's books. Only an
+    // answer that names the pool we asked for is about that pool.
+    let about_it = |v: &Value| q.strip_prefix("pool=").map_or(true, |id| v["pool"].as_str() == Some(id));
     let mut older: Vec<String> = vec![];
-    for peer in net.peer_addrs().into_iter().take(if public { 8 } else { 4 }) {
+    for peer in net.peer_addrs().into_iter().take(if public { 8 } else { 16 }) {
         let Ok(v) = get_json::<Value>(&peer, &with(&format!("/p2p/pool/shares?from={from}"))) else { continue };
+        if !about_it(&v) {
+            continue;
+        }
         if v["since"].as_u64().is_some_and(|s| since.map_or(true, |mine| s < mine)) {
             older.push(peer.clone());
         }
@@ -1493,6 +1499,9 @@ fn books_sync(node: &Shared, net: &Arc<Net>, pool: Option<[u8; 6]>) {
     let mut copies: Vec<(Ledger, u64, u64, usize, bool)> = vec![];
     for peer in older {
         let Ok(v) = get_json::<Value>(&peer, &with("/p2p/pool/book")) else { continue };
+        if !about_it(&v) {
+            continue;
+        }
         let (Some(height), Some(s), Ok(book)) = (v["base_height"].as_u64(), v["since"].as_u64(), serde_json::from_value::<Ledger>(v["book"].clone())) else { continue };
         let ours = node.lock().unwrap().chain.best.get(height as usize).map(|h| to_hex(h));
         if ours.is_none() || ours.as_deref() != v["block"].as_str() {
@@ -1788,8 +1797,8 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                 },
             };
             let v = match book.and_then(|p| p.bank.as_ref()) {
-                Some(b) => json!({"since": b.since, "ids": b.ids(&n.chain.best, from)}),
-                None => json!({"since": null, "ids": []}),
+                Some(b) => json!({"pool": req.q("pool"), "since": b.since, "ids": b.ids(&n.chain.best, from)}),
+                None => json!({"pool": req.q("pool"), "since": null, "ids": []}),
             };
             drop(g);
             json_maybe_compressed(req, &v)
@@ -1820,7 +1829,7 @@ pub(crate) fn p2p_handler(node: &Shared, net: &Arc<Net>, stats: &Arc<MinerStats>
                 None => n.public_book(),
             };
             let chain_block = book.and_then(|p| p.bank.as_ref()).map(|b| (b.base_height, b.since, b.base.clone()));
-            let v = chain_block.and_then(|(h, since, book)| Some(json!({"base_height": h, "since": since?, "block": to_hex(n.chain.best.get(h as usize)?), "book": book})));
+            let v = chain_block.and_then(|(h, since, book)| Some(json!({"pool": req.q("pool"), "base_height": h, "since": since?, "block": to_hex(n.chain.best.get(h as usize)?), "book": book})));
             drop(g);
             match v {
                 Some(v) => json_maybe_compressed(req, &v),

@@ -382,7 +382,12 @@ impl PoolServer {
         c.fee_bps = u64::from(object.fee_bps);
         c.fee_address = object.fee_address.clone();
         let mut bank = Bank::new(c.ledger_params())?;
-        let file = dir.map(|d| d.join("pool-bank.json"));
+        // 3.0.50 could copy the public pool's books into a private pool (older nodes answered with them),
+        // so its file is not read again
+        if let Some(d) = dir {
+            let _ = std::fs::remove_file(d.join("pool-bank.json"));
+        }
+        let file = dir.map(|d| d.join("pool-books.json"));
         if let Some(mut old) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Bank>(&b).ok()) {
             old.base.params = bank.base.params.clone();
             old.reindex();

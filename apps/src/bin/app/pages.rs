@@ -568,6 +568,17 @@ impl App {
         });
     }
 
+    /// The two network messages of the updater, in the chosen language.
+    fn plain(&self, e: String) -> String {
+        if e == NO_INTERNET {
+            self.t(NO_INTERNET, "Няма връзка с интернет. Провери я и опитай пак.").into()
+        } else if e == NO_ANSWER {
+            self.t(NO_ANSWER, "Сървърът за обновления не отговаря. Провери връзката с интернет и опитай пак.").into()
+        } else {
+            e
+        }
+    }
+
     /// While checking or installing only this screen is shown, so a restart
     /// can never interrupt something the user is doing. True if it was drawn.
     pub fn update_screen(&mut self, ctx: &egui::Context) -> bool {
@@ -578,7 +589,7 @@ impl App {
                     self.update.busy = None;
                     self.update.message = Some(match r {
                         Ok(()) => (true, format!("{} {APP_VERSION}", self.t("You have the newest version:", "Имаш най-новата версия:"))),
-                        Err(e) => (false, e),
+                        Err(e) => (false, self.plain(e)),
                     });
                 }
                 UpdateMsg::Done(r) => {
@@ -604,7 +615,7 @@ impl App {
                             );
                             self.update.message = Some((false, m.to_string()));
                         }
-                        Err(e) => self.error = Some(e),
+                        Err(e) => self.error = Some(self.plain(e)),
                     }
                 }
             }

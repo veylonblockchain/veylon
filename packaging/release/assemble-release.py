@@ -145,7 +145,11 @@ for plat, ntarget, atarget, gui, both in (
     ents = [(f"veylon-{p}", prog(ntarget, f"veylon-{p}")) for p in ("node", "miner", "wallet")]
     ents.append(("veylon-console", app(atarget, "veylon-console")))
     if gui and (APPS / gui / "release" / "veylon-app").is_file():
-        ents.append(("veylon-app", APPS / gui / "release" / "veylon-app"))
+        window = APPS / gui / "release" / "veylon-app"
+        # a window program left over from an earlier version must never ship under this one
+        if V.encode() not in window.read_bytes():
+            raise SystemExit(f"STALE: {window} is not version {V}; build it again or remove it")
+        ents.append(("veylon-app", window))
     write_tgz(OUT / f"veylon-{plat}.tar.gz", ents)
     if plat.startswith("linux-"):
         # update package read by apps/src/update.rs on a server: the console programs only, in a folder named like the file

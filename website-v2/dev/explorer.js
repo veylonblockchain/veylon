@@ -48,7 +48,7 @@ devShell('explorer.html');
     }
     if (!/^[0-9a-f]{64}$/i.test(q)) return msg('Type a block height, a 64-character hash or a veyt1 address.', true);
     const t = await tryGet('/api/tx/' + q);
-    if (t) { msg(''); return show('Transaction · ' + kind(t.kind), (t.kind === 'shielded' ? '<p class="small mut">Shielded transaction: amounts and addresses are not written openly on the chain. The proof system is not zero-knowledge, so do not treat this as private.</p>' : '') + table(t)); }
+    if (t) { msg(''); return show('Transaction · ' + kind(t.kind), (t.kind === 'shielded' ? '<p class="small mut">Shielded transaction: amounts and addresses are not written openly on the chain. ' + (/-zk(-|$)/.test(t.proof_system || '') ? 'This one carries a zero-knowledge proof; it is experimental and has no external audit.' : 'This test network proof is not zero-knowledge, so do not treat this as private.') + '</p>' : '') + table(t)); }
     const b = await tryGet('/api/block/' + q);
     if (b) return block(b);
     return account(q, 'Account');

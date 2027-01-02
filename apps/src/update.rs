@@ -109,8 +109,22 @@ fn read_manifest(data: &[u8], sig_hex: &str, pk_hex: &str, current: &str, base: 
     Ok(Some(Update { version, base: base.into(), packages }))
 }
 
+/// What the user reads when the update server cannot be reached.
+pub const NO_INTERNET: &str = "No internet connection. Check it and try again.";
+pub const NO_ANSWER: &str = "The update server did not answer. Check the internet connection and try again.";
+
+/// A plain sentence instead of the library's text for a network that is not there.
+fn net_error(e: ureq::Error) -> String {
+    use ureq::ErrorKind as K;
+    match e.kind() {
+        K::Dns => NO_INTERNET.into(),
+        K::ConnectionFailed | K::Io | K::ProxyConnect => NO_ANSWER.into(),
+        _ => e.to_string(),
+    }
+}
+
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let r = ureq::get(url).set("Cache-Control", "no-cache").timeout(Duration::from_secs(6)).call().map_err(|e| e.to_string())?;
+    let r = ureq::get(url).set("Cache-Control", "no-cache").timeout(Duration::from_secs(6)).call().map_err(net_error)?;
     let mut out = Vec::new();
     r.into_reader().take(limit).read_to_end(&mut out).map_err(|e| e.to_string())?;
     Ok(out)
@@ -192,7 +206,7 @@ fn cleanup(dir: &Path) {
 }
 
 fn download(url: &str, p: &Package, to: &Path) -> Result<(), String> {
-    let resp = ureq::get(url).timeout(Duration::from_secs(900)).call().map_err(|e| e.to_string())?;
+    let resp = ureq::get(url).timeout(Duration::from_secs(900)).call().map_err(net_error)?;
     let mut out = fs::File::create(to).map_err(|e| e.to_string())?;
     std::io::copy(&mut resp.into_reader().take(p.size + 1), &mut out).map_err(|e| e.to_string())?;
     drop(out);

@@ -398,6 +398,32 @@ mod tests {
     }
 
     #[test]
+    fn a_private_pool_never_takes_the_books_of_strangers() {
+        use veylon_chain::poolledger::Balance;
+        let c = chain();
+        let (owner, stranger) = (Wallet::generate(), Wallet::generate());
+        let mut reg = PrivatePools::new(None, "test");
+        let pool = new_pool(&owner);
+        let id = to_hex(&pool.id(&c.genesis.chain_id));
+        reg.accept(&c, signed(&c, &owner, pool)).unwrap();
+        let bank = reg.pools.get_mut(&id).unwrap().server.bank.as_mut().unwrap();
+        let empty = bank.base.clone();
+        // what an older node answers with: the public pool's books, full of other miners
+        let mut public = empty.clone();
+        public.add_share(&stranger.address().unwrap(), 100).unwrap();
+        assert!(!bank.adopt(public, 10, 5));
+        let mut owing = empty.clone();
+        owing.balances.insert(stranger.address().unwrap(), Balance { owed: 1, since: 0 });
+        assert!(!bank.adopt(owing, 10, 5));
+        assert!(bank.base.shares.is_empty() && bank.base.balances.is_empty());
+        // books that name only members are taken
+        let mut ours = empty.clone();
+        ours.add_share(&owner.address().unwrap(), 100).unwrap();
+        assert!(bank.adopt(ours, 10, 5));
+        assert_eq!(bank.base.shares.len(), 1);
+    }
+
+    #[test]
     fn one_pool_per_wallet() {
         let c = chain();
         let w = Wallet::generate();

@@ -79,7 +79,7 @@ details.card summary{cursor:pointer}
   <div class="card hidden" id="ios-hint"><b>On iPhone: add the app first</b><p class="small" style="margin:6px 0 0">Tap the Share button in Safari, then <b>Add to Home Screen</b>, and open Veylon from the new icon. Create your wallet there: Safari and the installed app do not share storage.</p></div>
   <img src="../assets/logo-192.png" alt="" width="72" height="72" style="border-radius:18px;box-shadow:0 0 40px rgba(124,58,237,.4)">
   <h1 style="font-size:2rem;margin-top:16px">Your Veylon Blockchain wallet</h1>
-  <p class="mut small" id="stark-honesty" style="border:1px solid #6d4aff55;border-radius:8px;padding:8px 10px;margin:8px 0">Shielded payments are experimental and not zero-knowledge yet: treat them as high risk. <a href="https://aegisai-sol.github.io/veylon-site/review.html" target="_blank" rel="noopener">Security</a></p>
+  <p class="mut small" id="stark-honesty" style="border:1px solid #6d4aff55;border-radius:8px;padding:8px 10px;margin:8px 0">Shielded payments use zero-knowledge proofs from block 133,056. They are experimental, without an external audit: treat them as high risk. <a href="https://aegisai-sol.github.io/veylon-site/review.html" target="_blank" rel="noopener">Security</a></p>
   <p class="mut">Post-quantum keys, created and kept only on this device. Mainnet: coins can have real value, so start with a small amount.</p>
   <p class="mut small hidden" id="legacy-hint">A testnet v2 wallet saved earlier in this browser is kept separately and is not used here. To use the same recovery key on mainnet, choose &ldquo;restore&rdquo;.</p>
   <div class="grid" style="grid-template-columns:1fr">
@@ -165,7 +165,7 @@ details.card summary{cursor:pointer}
     <p class="small" style="margin:6px 0 0"><a href="../holographic.html">What it does on each device</a></p></div>
    <details class="card"><summary>What is not ready yet</summary>
     <ul class="small mut">
-     <li data-zk-note>Shielded (private) payments are experimental and not zero-knowledge yet. Treat them as high risk.</li>
+     <li data-zk-note>Shielded (private) payments use zero-knowledge proofs from block 133,056. They are experimental, without an external audit. Treat them as high risk.</li>
      <li>No external security audit yet.</li>
      <li>This app is a light wallet and light miner. It does not keep the whole chain: it reads balances and blocks from a public node and signs everything on this device.</li>
      <li>Testing of this app on many real phones is still ahead. Start with small amounts.</li>

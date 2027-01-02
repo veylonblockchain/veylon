@@ -69,7 +69,7 @@
     "staking": "scaffold-only",
     "modules_on": [
       "transparent PoW (QV-RAM v1, CPU), ML-DSA-65 accounts, 0 premine",
-      "shielded transactions: enabled at genesis; consensus uses the Winterfell STARK v2 proof system (proof_system veylon-stark-v2-rp128), which is NOT zero-knowledge and NOT externally audited; the zero-knowledge property is unverified; a v3-zk prover exists in code but is NOT in consensus and needs a QIP / coordinated upgrade; Veylon is NOT private by default",
+      "shielded transactions: enabled at genesis; since block 133,056 (QIP-0043, voted by miners) up-to-date wallets send the zero-knowledge form (proof_system veylon-stark-v3-zk); earlier payments used veylon-stark-v2-rp128, which is not zero-knowledge; experimental: not peer-reviewed and NOT externally audited; Veylon is NOT private by default",
       "EVM (EvmDeploy / EvmCall) - NOT externally audited",
       ".vey domains",
       "HTLC atomic swaps (SHA-256 / HASH160 / BLAKE3) - NOT externally audited",
@@ -82,7 +82,7 @@
       "EVM transactions must carry value 0 for now (fees paid in VEY)",
       "bridges_enabled=true but 0 relayer committees and no Ethereum/Solana lock contracts: bridge deposits / withdrawals are rejected",
       "VRC tokens exist in the code, but the tokens / Forge L2 UI is off",
-      "web wallet: scans shielded notes and builds shielded payments (STARK proof, not zero-knowledge); .vey registration spends from the transparent account; unshield, EVM and HTLC are CLI only; no wallet builds a transparent Transfer while shielded transactions are enabled",
+      "web wallet: scans shielded notes and builds shielded payments (STARK proof, zero-knowledge since block 133,056); .vey registration spends from the transparent account; unshield, EVM and HTLC are CLI only; no wallet builds a transparent Transfer while shielded transactions are enabled",
       "Windows bundle tested under Wine only (no native Windows test yet); no macOS build",
       "state_root is not in block headers yet, so light-client account proofs are not trustless yet"
     ],
@@ -92,7 +92,7 @@
       "DoS / Sybil / eclipse test suite",
       "external human security audit of shielded / EVM / bridges / HTLC"
     ],
-    "proof_system": "veylon-stark-v2-rp128",
+    "proof_system": "veylon-stark-v3-zk",
     "firewall_note": "If WebSocket (wss) is blocked, add --bootnode https://veylon-gcp.fthelper.app and the node syncs over plain HTTPS.",
     "seeds_updated_utc": "2026-12-30T17:15:02Z",
     "pq_seed_envelope": "seeds.pq.json",

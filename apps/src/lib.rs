@@ -592,16 +592,16 @@ pub fn loading(status: &Value) -> Option<u64> {
 /// What was wrong and what this version fixes. Shown once after an update.
 pub fn whats_new(bulgarian: bool) -> (&'static str, [&'static str; 3]) {
     if bulgarian {
-        ("Нодове зад рутер се свързват директно", [
-            "Ако си отговорил „Да“ на въпроса дали нодът да е публичен, нодът може да отвори директна връзка с друг нод зад рутер. Публичен нод само помага да се срещнат (пробиване на NAT).",
-            "Ако директна връзка не стане (например при симетричен NAT), остава ретранслацията през обикновени нодове.",
-            "Тествано само в локална лаборатория с два NAT рутера, не през два реални рутера.",
+        ("Частните пулове пазят свои сметки", [
+            "Частен пул за копаене можеше да копира списъка с дялове на публичния пул от стари нодове. Вече пази само дяловете на своите членове.",
+            "Частен пул: стигат име и такса, приятелите влизат с линк или QR код. Бутонът за пуловете е до копаенето.",
+            "Без интернет проверката за нова версия вече го казва с прости думи.",
         ])
     } else {
-        ("Nodes behind routers connect directly", [
-            "If you answered Yes to \"make this node public?\", your node can open a direct connection to another node behind a router. A public node only helps them meet (NAT hole punching).",
-            "When a direct path is not possible (for example symmetric NAT), the relay through ordinary nodes stays as the fallback.",
-            "Tested only in a local lab with two NAT routers, not across two real routers.",
+        ("Private pools keep their own books", [
+            "A private mining pool could copy the public pool's share list from older nodes. It now keeps only its own members' shares.",
+            "A private pool needs a name and a fee; friends join by link or QR code. The Pools button is next to mining.",
+            "Without internet the update check now says so in plain words.",
         ])
     }
 }

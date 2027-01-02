@@ -1,6 +1,6 @@
 {
- "measured": "2026-12-31",
- "version": "3.0.44",
+ "measured": "2027-01-02",
+ "version": "3.0.50",
  "machine": "Computer: Intel(R) Core(TM) i7-8850H CPU @ 2.60GHz, 6 threads, Windows.",
  "rows": [
   {
@@ -8,40 +8,40 @@
    "what": "Transfer between computers",
    "value": "3,405 bytes",
    "how": "Binary form between nodes, real ML-DSA-65 key and signature, sender key already known. wire_bench.",
-   "date": "2026-12-31",
-   "version": "3.0.43"
+   "date": "2027-01-02",
+   "version": "3.0.50"
   },
   {
    "id": "shielded_bytes",
    "what": "Private payment between computers",
-   "value": "73,088 bytes",
-   "how": "The private payment in mainnet block 48724, binary form. wire_bench.",
-   "date": "2026-12-31",
-   "version": "3.0.43"
+   "value": "74,061 bytes",
+   "how": "The private payment in mainnet block 133197, binary form. wire_bench.",
+   "date": "2027-01-02",
+   "version": "3.0.50"
   },
   {
    "id": "prove_ms",
    "what": "Proving a private payment (computer)",
-   "value": "515 ms",
-   "how": "Mainnet proof system, 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench. Not zero-knowledge yet.",
-   "date": "2026-12-31",
-   "version": "3.0.43"
+   "value": "750 ms",
+   "how": "Zero-knowledge proof system (mainnet since block 133,056), 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench --zk.",
+   "date": "2027-01-02",
+   "version": "3.0.50"
   },
   {
    "id": "verify_ms",
    "what": "Checking a private payment (computer)",
-   "value": "6.6 ms",
-   "how": "Mainnet proof system, 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench. Not zero-knowledge yet.",
-   "date": "2026-12-31",
-   "version": "3.0.43"
+   "value": "9.6 ms",
+   "how": "Zero-knowledge proof system (mainnet since block 133,056), 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench --zk.",
+   "date": "2027-01-02",
+   "version": "3.0.50"
   },
   {
    "id": "proof_bytes",
    "what": "Proof size",
-   "value": "65,221 bytes",
-   "how": "Mainnet proof system, 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench. Not zero-knowledge yet.",
-   "date": "2026-12-31",
-   "version": "3.0.43"
+   "value": "66,155 bytes",
+   "how": "Zero-knowledge proof system (mainnet since block 133,056), 1 coin in and 2 out, average of 30 runs, one core of the computer above. stark_bench --zk.",
+   "date": "2027-01-02",
+   "version": "3.0.50"
   },
   {
    "id": "tps",
@@ -62,10 +62,10 @@
   {
    "id": "nodes",
    "what": "Nodes",
-   "value": "11 connected, 0 not answering",
+   "value": "9 connected, 0 not answering",
    "how": "Different node identities in the peer list of one full node, itself included (/api/peers). Not a count of the whole network.",
-   "date": "2026-12-31",
-   "version": "3.0.43"
+   "date": "2027-01-02",
+   "version": "3.0.50"
   }
  ]
 }

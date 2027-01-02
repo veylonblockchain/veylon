@@ -73,12 +73,12 @@ def sizes(a, rows):
 
 
 def proofs(a, rows):
-    out = run_example("veylon-proof", "stark_bench", [str(a.runs)], a.stark_bench)
+    out = run_example("veylon-proof", "stark_bench", [str(a.runs), "--zk"], a.stark_bench)
     m = re.search(r"^1-in/2-out: prove avg ([\d.]+) ms.*?verify avg ([\d.]+) ms.*?proof (\d+) bytes", out, re.M)
     if not m:
         raise SystemExit("stark_bench printed no 1-in/2-out line")
     prove, verify, size = float(m[1]), float(m[2]), int(m[3])
-    how = f"Mainnet proof system, 1 coin in and 2 out, average of {a.runs} runs, one core of the computer above. stark_bench. Not zero-knowledge yet."
+    how = f"Zero-knowledge proof system (mainnet since block 133,056), 1 coin in and 2 out, average of {a.runs} runs, one core of the computer above. stark_bench --zk."
     row(rows, "prove_ms", "Proving a private payment (computer)", f"{prove:.0f} ms", how)
     row(rows, "verify_ms", "Checking a private payment (computer)", f"{verify:.1f} ms", how)
     row(rows, "proof_bytes", "Proof size", f"{size:,} bytes", how)

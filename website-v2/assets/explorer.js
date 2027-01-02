@@ -347,7 +347,7 @@ async function txView(hash) {
       d.domain && d.kind !== 'domain_subdomain' ? ['Name', link(d.domain, d.domain) + ' for ' + num(d.terms) + ' term(s), ' + (Number(d.to_treasury) > 0 ? esc(amt(d.to_treasury)) + ' to the Genesis Treasury, nothing burned' : esc(amt(d.burned)) + ' burned')] : null,
       d.domain && d.kind === 'domain_subdomain' ? ['Name', link(d.domain, d.domain) + (d.removed ? ' removed' : ' opened')] : null,
       d.nonce != null && d.kind !== 'coinbase' ? ['Account sequence', '<span class="num">' + num(d.nonce) + '</span>'] : null,
-      d.proof_system ? ['Proof', '<span class="k">' + esc(d.proof_system) + '</span> &middot; ' + num(d.proof_bytes) + ' bytes<br><span class="mut small">' + esc(d.proof_note || '') + '</span>'] : null,
+      d.proof_system ? ['Proof', '<span class="k">' + esc(d.proof_system) + '</span> &middot; ' + num(d.proof_bytes) + ' bytes<br><span class="mut small">' + esc(/-zk(-|$)/.test(d.proof_system) ? 'Winterfell STARK, zero-knowledge form (QIP-0043): in-circuit Merkle membership, nullifiers and ownership. Experimental: not peer-reviewed and not externally audited.' : d.proof_note || '') + '</span>'] : null,
       d.nullifiers ? ['Notes', num(d.nullifiers.length) + ' spent &middot; ' + num((d.commitments || []).length) + ' created'] : null,
       ['Size', '<span class="num">' + num(d.size_bytes) + ' bytes</span>']
     ]) + raw(d);

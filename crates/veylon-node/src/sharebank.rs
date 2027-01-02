@@ -309,9 +309,21 @@ impl Bank {
         self.shares.values().flat_map(|m| ids.iter().filter_map(|i| m.get(i))).cloned().collect()
     }
 
+    /// A private pool's books may name only its members and its fee address. A copy that names
+    /// anybody else is another pool's books.
+    fn foreign(&self, l: &Ledger) -> bool {
+        let Some(p) = &self.roster else { return false };
+        let member = |a: &str| Address::decode(a).is_ok_and(|x| p.members.contains(&x.account_id) || p.removed.iter().any(|r| r.account == x.account_id));
+        l.shares.iter().any(|s| !member(&s.addr)) || l.balances.iter().any(|(a, b)| b.owed > 0 && *a != p.fee_address && !member(a))
+    }
+
     /// Take the settled books of a node that has kept them longer. The recent shares stay.
     pub fn adopt(&mut self, base: Ledger, base_height: u64, since: u64) -> bool {
         if base.params != self.base.params || self.since.is_some_and(|s| s <= since) {
+            return false;
+        }
+        // a private pool never takes books of strangers, nor books that settled fewer of its blocks
+        if self.foreign(&base) || (self.roster.is_some() && base.seq < self.base.seq) {
             return false;
         }
         self.shares = self.shares.split_off(&base_height);

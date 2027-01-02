@@ -6,7 +6,7 @@
 <meta property="og:title" content="Veylon Blockchain Whitepaper">
 <meta property="og:description" content="A post-quantum proof-of-work Layer 1: what is live, what is test only, what is a design.">
 <meta property="og:image" content="./assets/logo-512.png">
-<link rel="stylesheet" href="./assets/site.css?v=3.0.50"><link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./assets/site.css?v=3.0.51"><link rel="manifest" href="./manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Veylon">
 <style>
 .wp-toc{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:12px}
@@ -61,7 +61,7 @@
     <tbody>
       <tr><td><strong>Proof of work (<code>qv-ram-v1</code>)</strong></td><td><span class="pill live">Live on mainnet</span></td><td>10 second block target, locked genesis.</td></tr>
       <tr><td><strong>Post-quantum signatures and encryption</strong></td><td><span class="pill live">Live on mainnet</span></td><td><code>ML-DSA-65</code>, <code>ML-KEM-768</code>, <code>BLAKE3</code>.</td></tr>
-      <tr><td><strong>Shielded payments</strong></td><td><span class="pill warn">Live, experimental</span></td><td>A STARK proof checks ownership, double spending and balance. It is not fully zero-knowledge yet: do not rely on it for secrecy.</td></tr>
+      <tr><td><strong>Shielded payments</strong></td><td><span class="pill warn">Live, experimental</span></td><td>A STARK proof checks ownership, double spending and balance. From block 133,056 (<a href="https://github.com/veylonblockchain/veylon/blob/main/docs/QIP-0043-ZERO-KNOWLEDGE-SHIELDED.md">QIP-0043</a>, voted by miners) up-to-date wallets send the zero-knowledge form of the proof: it does not reveal amounts, addresses or which coins are spent. The fee, the number of coins in and out and amounts leaving the private pool stay public. Earlier payments are not zero-knowledge. Experimental: not peer-reviewed and no outside audit.</td></tr>
       <tr><td><strong>Mining pools</strong></td><td><span class="pill live">Live on mainnet</span></td><td>One public pool and private invite-only pools. Payouts follow the work done. The record of a private pool goes into the chain after a miner vote.</td></tr>
       <tr><td><strong><code>.vey</code> names</strong></td><td><span class="pill live">Live on mainnet</span></td><td>Signed records on chain.</td></tr>
       <tr><td><strong>Tokens, swap pools, liquidity lock</strong></td><td><span class="pill live">Live since block 58,000</span></td><td>New. Liquidity is small or none.</td></tr>
@@ -188,6 +188,6 @@
 </section>
 
 </main>
-<script src="./assets/site.js?v=3.0.50" data-root="./" data-net="mainnet"></script>
+<script src="./assets/site.js?v=3.0.51" data-root="./" data-net="mainnet"></script>
 <script>veyHeader('whitepaper.html'); veyFooter();</script>
 </body></html>

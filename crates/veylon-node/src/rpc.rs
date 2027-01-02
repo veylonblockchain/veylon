@@ -17,6 +17,15 @@ pub type Shared = Arc<Mutex<Engine>>;
 
 /// Shown with every shielded transaction, on every network, so it must not name one.
 const PROOF_NOTE: &str = "Winterfell STARK (in-circuit Merkle membership, nullifiers and ownership). Not zero-knowledge. Not externally audited.";
+const PROOF_NOTE_ZK: &str = "Winterfell STARK, zero-knowledge form (QIP-0043): in-circuit Merkle membership, nullifiers and ownership. Experimental: not peer-reviewed and not externally audited.";
+
+fn proof_note(system: &str) -> &'static str {
+    if system == veylon_proof::STARK_ZK_ID || system == veylon_proof::STARK_ZK16_ID {
+        PROOF_NOTE_ZK
+    } else {
+        PROOF_NOTE
+    }
+}
 
 pub fn tx_summary(tx: &Tx) -> Value {
     let size = serde_json::to_vec(tx).map(|v| v.len()).unwrap_or(0);
@@ -29,7 +38,7 @@ pub fn tx_summary(tx: &Tx) -> Value {
         v["proof_system"] = json!(b.proof.system);
         v["proof_bytes"] = json!(b.proof.bytes.len());
         v["proof_verified"] = json!(true);
-        v["proof_note"] = json!(PROOF_NOTE);
+        v["proof_note"] = json!(proof_note(&b.proof.system));
         v["binding_sig_bytes"] = json!(b.binding_sig.len());
     }
     match tx {

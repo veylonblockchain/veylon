@@ -1,11 +1,11 @@
 // Times the private payment proof away from the page, so the screen does not freeze.
-import init, {ShieldedBench} from '../bench/pkg/veylon_bench_wasm.js?v=3.0.50';
+import init, {ShieldedBench} from '../bench/pkg/veylon_bench_wasm.js?v=3.0.51';
 
 const median = v => { const s = [...v].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 
 onmessage = async e => {
   try {
-    const wasm = await init({module_or_path: '../bench/pkg/veylon_bench_wasm_bg.wasm?v=3.0.50'});
+    const wasm = await init({module_or_path: '../bench/pkg/veylon_bench_wasm_bg.wasm?v=3.0.51'});
     const runs = Math.max(1, Math.min(20, e.data.runs | 0));
     let system = [];
     // the last shape (a large payment from 16 coins) is slow, so it is proven once and not warmed up
